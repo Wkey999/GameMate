@@ -1,0 +1,1093 @@
+import { Badge, Banner, Button, Card, Divider, EmptyState, Heading, HStack, ProgressBar, SegmentedControl, SegmentedControlItem, StatusDot, Switch, Text, TextInput, Token, VStack } from '@astryxdesign/core';
+import { getVersion } from '@tauri-apps/api/app';
+import { useEffect, useRef, useState } from 'react';
+import appIcon from '../assets/app-icon.svg';
+import { CHARACTER_ROSTER, getCharacterProfile } from '../data/characters';
+import { parseFishVoiceId } from '../data/fishVoiceId';
+import { useCompanionArtwork } from '../data/useCompanionArtwork';
+import type { CompanionArtwork, SubtitleStyleConfig } from '../services/coreBridge';
+import { useAppearance } from '../theme/ThemeProvider';
+import type {
+  AdvancedSettings,
+  AudioConfig,
+  GameAttachStatus,
+  ListeningMode,
+  PersonaConfig,
+  QaFailure,
+  SnapshotStatus,
+  VoicePhase,
+} from '../types/protocol';
+import { PartnerHall } from './PartnerHall';
+import { GameLauncherDialog } from './GameLauncherDialog';
+import {
+  IconCaptions,
+  IconHome,
+  IconPalette,
+  IconPeople,
+  IconShield,
+  IconTray,
+  IconWaveform,
+} from './NavIcons';
+import { WindowControls } from './WindowControls';
+import {
+  AppearanceSettingsPanel,
+  ModelsAndVoicePanel,
+  SafetySettingsPanel,
+  SubtitleSettingsPanel,
+  type SaveSettingsHandler,
+} from './SettingsPanels';
+
+const DECK_TABS = [
+  'home',
+  'roster',
+  'models',
+  'subtitle',
+  'appearance',
+  'safety',
+] as const;
+
+const CHAT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+function readImageBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const encoded = typeof reader.result === 'string' ? reader.result.split(',')[1] : undefined;
+      if (encoded) resolve(encoded);
+      else reject(new Error('Empty image data'));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+type DeckTab = (typeof DECK_TABS)[number];
+
+const TAB_TITLES: Record<DeckTab, string> = {
+  home: '伴随主台',
+  roster: '搭档大厅',
+  models: '模型与语音',
+  subtitle: '电影字幕',
+  appearance: '外观',
+  safety: '反作弊与安全',
+};
+
+const QA_FAILURE_LABELS: Record<QaFailure, string> = {
+  missing_key: '缺少模型 Key',
+  key_unreadable: '无法读取 Key',
+  authentication: '模型 Key 验证失败',
+  balance: '模型账户余额不足',
+  service_access: '服务拒绝请求',
+  rate_limited: '模型服务限流',
+  service_unavailable: '模型服务暂不可用',
+  connection: '模型连接失败',
+  request_failed: '模型请求失败',
+  empty_reply: '模型未返回内容',
+  speech_recognition: '语音识别失败',
+};
+
+interface ControlDeckProps {
+  status: SnapshotStatus;
+  trayNotice: string | null;
+  commandError: string | null;
+  onDismissCommandError: () => void;
+  isBrowserPreview: boolean;
+  sessionPending: boolean;
+  subtitleEnabled: boolean;
+  subtitleStyle: SubtitleStyleConfig;
+  onToggleSubtitle: () => void;
+  onSubtitleStyleChange: (next: SubtitleStyleConfig) => void;
+  onPreviewSubtitle: () => void;
+  onResetSubtitleStyle: () => void;
+  onSaveSettings: SaveSettingsHandler;
+  onSavePlayerPreferences: (preferences: string) => Promise<boolean>;
+  onResolveMemorySuggestion: (id: string, accept: boolean) => Promise<void>;
+  onOpenNewsArticle: (url: string) => Promise<void>;
+  onToggleSession: () => void;
+  onInterruptSpeech: () => void;
+  onClearConversation: () => void;
+  onLaunchEldenRingMod: () => Promise<boolean>;
+  onCheckGameInstallation: () => Promise<boolean>;
+  onTestDeathTease: () => void;
+  onPreviewVoice?: () => void;
+  onAskQuestion: (question: string, imageBase64?: string) => Promise<boolean>;
+  onHideToTray: () => void;
+  onAudioChange: (next: AudioConfig) => void;
+  onPersonaChange: (next: PersonaConfig) => void;
+  onSaveCustomCompanion: (name: string, voiceId: string, artwork: CompanionArtwork) => Promise<void>;
+}
+
+function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean): string {
+  if (provider === 'fish-tts') {
+    if (voice && voice !== 'auto' && !voice.startsWith('zh-')) {
+      return `Fish Audio · 云端ID`;
+    }
+    return mimoReady ? 'Fish Audio · 母带已就绪' : 'Fish Audio · 降级Edge';
+  }
+  if (provider === 'mimo-tts') {
+    return mimoReady ? '小米 MiMo · 母带已就绪' : '小米 MiMo · 降级Edge';
+  }
+  if (provider === 'minimax-tts') {
+    return voice && voice !== 'auto' ? `MiniMax · ${voice}` : 'MiniMax 云配音 · 随角色';
+  }
+  if (provider === 'openai-tts') {
+    return voice && voice !== 'auto' ? `OpenAI TTS · ${voice}` : 'OpenAI 兼容 TTS';
+  }
+  if (provider === 'local-sapi' || provider === 'local-sherpa') {
+    return 'SAPI 5 离线兜底';
+  }
+  return voice && voice !== 'auto' ? `Edge · ${voice}` : 'Edge 免费神经语音';
+}
+
+function formatVoicePhase(
+  phase: VoicePhase,
+  running: boolean,
+): {
+  label: string;
+  variant: 'success' | 'warning' | 'error' | 'accent' | 'neutral';
+  pulsing: boolean;
+} {
+  if (!running || phase === 'idle') {
+    return { label: '待机中', variant: 'neutral', pulsing: false };
+  }
+  switch (phase) {
+    case 'listening':
+      return { label: '正在监听', variant: 'success', pulsing: true };
+    case 'transcribing':
+      return { label: '识别语音中', variant: 'accent', pulsing: true };
+    case 'retrieving':
+      return { label: '查档与检索中', variant: 'accent', pulsing: true };
+    case 'preparing_speech':
+      return { label: '准备语音', variant: 'accent', pulsing: true };
+    case 'speaking':
+      return { label: '正在播报', variant: 'accent', pulsing: true };
+    case 'interrupted':
+      return { label: '已打断闭嘴', variant: 'neutral', pulsing: false };
+    default:
+      return { label: '运行中', variant: 'success', pulsing: false };
+  }
+}
+
+function summarizeGameStatus(gameStatus: GameAttachStatus): {
+  title: string;
+  badge: string;
+  variant: 'success' | 'warning' | 'neutral' | 'info';
+} {
+  if (gameStatus === 'no_game' || (typeof gameStatus === 'object' && 'no_game' in gameStatus)) {
+    return {
+      title: '未检测到游戏 · 可先聊天，或从 Steam 库启动游戏',
+      badge: '待命',
+      variant: 'neutral',
+    };
+  }
+  if ('paused_for_pvp' in gameStatus) {
+    return {
+      title: `PvP 安全休眠（${gameStatus.paused_for_pvp.process_name}）`,
+      badge: '休眠中',
+      variant: 'warning',
+    };
+  }
+  return {
+    title: gameStatus.attached.display_name,
+    badge: '游戏中',
+    variant: 'success',
+  };
+}
+
+export function ControlDeck({
+  status,
+  trayNotice,
+  commandError,
+  onDismissCommandError,
+  isBrowserPreview,
+  sessionPending,
+  subtitleEnabled,
+  subtitleStyle,
+  onToggleSubtitle,
+  onSubtitleStyleChange,
+  onPreviewSubtitle,
+  onResetSubtitleStyle,
+  onSaveSettings,
+  onSavePlayerPreferences,
+  onResolveMemorySuggestion,
+  onOpenNewsArticle,
+  onToggleSession,
+  onInterruptSpeech,
+  onClearConversation,
+  onLaunchEldenRingMod,
+  onCheckGameInstallation,
+  onTestDeathTease,
+  onPreviewVoice,
+  onAskQuestion,
+  onHideToTray,
+  onAudioChange,
+  onPersonaChange,
+  onSaveCustomCompanion,
+}: ControlDeckProps) {
+  // gm_tab 查询参数用于回归截图直接打开指定页，运行时仍从主台开始。
+  const [activeTab, setActiveTab] = useState<DeckTab>(() => {
+    const tab = new URLSearchParams(window.location.search).get('gm_tab');
+    return (DECK_TABS as readonly string[]).includes(tab ?? '') ? (tab as DeckTab) : 'home';
+  });
+  const [quickQuestion, setQuickQuestion] = useState('');
+  const [chatImage, setChatImage] = useState<{ file: File; preview: string } | null>(null);
+  const [chatImageError, setChatImageError] = useState<string | null>(null);
+  const [isSubmittingQuestion, setSubmittingQuestion] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const submittingQuestion = useRef(false);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [gameLauncherOpen, setGameLauncherOpen] = useState(false);
+
+  useEffect(() => {
+    if (!chatImage) return;
+    return () => URL.revokeObjectURL(chatImage.preview);
+  }, [chatImage]);
+
+  useEffect(() => {
+    if (isBrowserPreview) return;
+    let active = true;
+    void getVersion().then((version) => {
+      if (active) setAppVersion(version);
+    }, () => {});
+    return () => { active = false; };
+  }, [isBrowserPreview]);
+
+  const phaseMeta = formatVoicePhase(status.voice_phase, status.running);
+  const gameSummary = summarizeGameStatus(status.game_status);
+  const noGame = status.game_status === 'no_game';
+  const attachedGame = typeof status.game_status === 'object' && 'attached' in status.game_status
+    ? status.game_status.attached : null;
+  const currentSave = status.save_summary?.game_id === attachedGame?.game_id ? status.save_summary : null;
+  const isEldenRingAttached =
+    typeof status.game_status === 'object' &&
+    status.game_status !== null &&
+    'attached' in status.game_status &&
+    status.game_status.attached.game_id === 'elden_ring';
+  const evidenceFeed = status.recent_qa;
+  const memorySuggestion = status.memory_suggestion;
+  const micPercent = Math.round(Math.min(100, Math.max(0, status.mic_level * 100)));
+  const custom = status.persona_config.custom_companion;
+  const customArtwork = useCompanionArtwork(custom?.artwork_id);
+  const activeCharacter = getCharacterProfile(status.persona_config.tone, custom, customArtwork);
+  const activeCustom = activeCharacter.id === 'custom' ? custom : undefined;
+  const savedVoiceOverride =
+    (status.advanced_settings.api.character_voice_overrides?.[status.persona_config.tone] ?? '').trim();
+  const activeCharVoiceOverride =
+    status.advanced_settings.api.tts_provider !== 'fish-tts' && parseFishVoiceId(savedVoiceOverride)
+      ? ''
+      : savedVoiceOverride;
+  const activeFishOptions = status.fish_voice_options?.[status.persona_config.tone] ?? [];
+  const defaultFishRefId =
+    activeFishOptions.find((o) => o.recommended)?.id ?? activeFishOptions[0]?.id ?? '';
+  const globalTtsVoice = status.advanced_settings.api.tts_voice.trim();
+  const effectiveVoiceForBadge =
+    activeCharVoiceOverride === 'auto'
+      ? 'auto'
+      : activeCharVoiceOverride ||
+        (status.advanced_settings.api.tts_provider === 'fish-tts' &&
+        (!globalTtsVoice || globalTtsVoice === 'auto') &&
+        defaultFishRefId
+          ? defaultFishRefId
+          : status.advanced_settings.api.tts_voice);
+  const activeMimoReady = (status.mimo_master_personas ?? []).includes(status.persona_config.tone);
+
+  function selectChatImage(file: File) {
+    if (submittingQuestion.current) return;
+    if (!/\.(png|jpe?g|webp)$/i.test(file.name) && !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setChatImageError('请选择 PNG、JPG 或 WebP 图片。');
+      return;
+    }
+    if (file.size === 0 || file.size > CHAT_IMAGE_MAX_BYTES) {
+      setChatImageError(file.size === 0 ? '这张图片是空文件。' : '图片不能超过 8 MB，请缩小后重试。');
+      return;
+    }
+    setChatImageError(null);
+    setChatImage({ file, preview: URL.createObjectURL(file) });
+  }
+
+  async function submitQuickQuestion() {
+    const trimmed = quickQuestion.trim();
+    if ((!trimmed && !chatImage) || submittingQuestion.current || status.voice_phase === 'retrieving') return;
+    submittingQuestion.current = true;
+    setSubmittingQuestion(true);
+    setChatImageError(null);
+    try {
+      const imageBase64 = chatImage ? await readImageBase64(chatImage.file) : undefined;
+      if (await onAskQuestion(trimmed, imageBase64)) {
+        setQuickQuestion((current) => current === quickQuestion ? '' : current);
+        setChatImage(null);
+      }
+    } catch {
+      setChatImageError('无法读取这张图片，请重新选择。');
+    } finally {
+      submittingQuestion.current = false;
+      setSubmittingQuestion(false);
+    }
+  }
+
+  return (
+    <div className="gm-shell">
+      <aside className="gm-sidebar">
+        <div className="gm-sidebar-brand" data-tauri-drag-region>
+          <img src={appIcon} alt="GameMate" width={30} height={30} draggable={false} />
+          <span className="gm-sidebar-title" data-tauri-drag-region>GameMate</span>
+          {appVersion && <Text type="supporting" size="sm" color="secondary">v{appVersion}</Text>}
+        </div>
+
+        <nav className="gm-nav" aria-label="主导航">
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'home' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'home' ? 'page' : undefined}
+            onClick={() => setActiveTab('home')}
+          >
+            <IconHome />
+            <span className="gm-nav-label">伴随主台</span>
+            {status.running && <Badge variant="success" label="ON" />}
+          </button>
+
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'roster' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'roster' ? 'page' : undefined}
+            onClick={() => setActiveTab('roster')}
+          >
+            <IconPeople />
+            <span className="gm-nav-label">搭档大厅</span>
+            <Badge variant="neutral" label={`${CHARACTER_ROSTER.length}`} />
+          </button>
+
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'models' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'models' ? 'page' : undefined}
+            onClick={() => setActiveTab('models')}
+          >
+            <IconWaveform />
+            <span className="gm-nav-label">模型与语音</span>
+            {!status.advanced_settings.api.api_key_configured && (
+              <Badge variant="warning" label="缺 Key" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'subtitle' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'subtitle' ? 'page' : undefined}
+            onClick={() => setActiveTab('subtitle')}
+          >
+            <IconCaptions />
+            <span className="gm-nav-label">电影字幕</span>
+            <Badge
+              variant={subtitleEnabled ? 'success' : 'neutral'}
+              label={subtitleEnabled ? 'ON' : 'OFF'}
+            />
+          </button>
+
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'appearance' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'appearance' ? 'page' : undefined}
+            onClick={() => setActiveTab('appearance')}
+          >
+            <IconPalette />
+            <span className="gm-nav-label">外观</span>
+          </button>
+
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'safety' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'safety' ? 'page' : undefined}
+            onClick={() => setActiveTab('safety')}
+          >
+            <IconShield />
+            <span className="gm-nav-label">反作弊与安全</span>
+          </button>
+        </nav>
+
+        {/* Bottom Pinned Partner Switcher */}
+        <div className="gm-sidebar-footer">
+          <button
+            type="button"
+            className="gm-mini-partner-btn"
+            onClick={() => setActiveTab('roster')}
+            title="点击前往搭档大厅更换出战 AI 娘"
+          >
+            <img
+              src={activeCharacter.avatar}
+              alt={activeCharacter.name}
+              className={activeCharacter.avatarIsPixelArt ? 'gm-pixel-avatar' : undefined}
+              width={48}
+              height={48}
+              style={{
+                borderRadius: '50%',
+                border: `2px solid ${activeCharacter.accentColor}`,
+                objectFit: 'cover',
+                flexShrink: 0,
+              }}
+            />
+            <VStack gap={0}>
+              <Text size="sm" weight="semibold">
+                {activeCharacter.name}
+              </Text>
+              <Text type="supporting" size="xsm">
+                {activeCharacter.shortTag} · 换人
+              </Text>
+            </VStack>
+          </button>
+        </div>
+      </aside>
+
+      <main className="gm-pane">
+        <header className="gm-toolbar" data-tauri-drag-region>
+          <h1 className="gm-toolbar-title" data-tauri-drag-region>{TAB_TITLES[activeTab]}</h1>
+          <div className="gm-toolbar-trailing">
+            <StatusDot
+              variant={phaseMeta.variant}
+              label={phaseMeta.label}
+              isPulsing={phaseMeta.pulsing}
+            />
+            <span className="gm-toolbar-phase">{phaseMeta.label}</span>
+            <button
+              type="button"
+              className="gm-icon-btn"
+              onClick={onHideToTray}
+              title="收起到系统托盘"
+              aria-label="收起到系统托盘"
+            >
+              <IconTray />
+            </button>
+            <WindowControls />
+          </div>
+        </header>
+
+        {commandError ? (
+          <Banner status="error" container="section" title={commandError}
+            isDismissable dismissLabel="关闭错误提示" onDismiss={onDismissCommandError} />
+        ) : isBrowserPreview ? (
+          <Banner status="info" container="section" title="浏览器预览 · 操作使用模拟数据" />
+        ) : null}
+
+        <div key={activeTab} className={`gm-pane-body ${activeTab === 'home' ? 'is-fixed' : ''}`}>
+          {activeTab === 'home' && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px',
+                height: '100%',
+                minHeight: 0,
+                overflow: 'hidden',
+              }}
+            >
+              {/* Compact Single Status Bar */}
+              <Card variant="muted" padding={3}>
+                <HStack justify="between" align="center" wrap="wrap" gap={2}>
+                  <HStack gap={2} align="center" wrap="wrap">
+                    <Badge variant={gameSummary.variant} label={gameSummary.badge} />
+                    <Text size="sm" weight="semibold">
+                      {gameSummary.title}
+                    </Text>
+                    {attachedGame && (
+                      <Text size="sm" color="secondary">
+                        {isEldenRingAttached ? (status.live_telemetry ? '离线伴随' : '法环攻略') : '通用陪伴'}
+                      </Text>
+                    )}
+                    {currentSave && <Token size="sm" color="blue" label={currentSave.summary_line} />}
+                    {isEldenRingAttached && status.live_telemetry && (
+                      <Token
+                        size="sm"
+                        color="green"
+                        label={`T0+ 实时遥测 · ${status.live_telemetry.region_name ?? status.live_telemetry.map_id_str ?? '在线'}`}
+                      />
+                    )}
+                    {isEldenRingAttached && status.live_telemetry?.nearby_threats &&
+                      status.live_telemetry.nearby_threats.length > 0 && (
+                        <Token
+                          size="sm"
+                          color="orange"
+                          label={`⚠ ${status.live_telemetry.nearby_threats[0].name} · ${status.live_telemetry.nearby_threats[0].bearing} ${Math.round(status.live_telemetry.nearby_threats[0].distance_m)}m`}
+                        />
+                      )}
+                  </HStack>
+
+                  <HStack gap={2} align="center">
+                    <Button
+                      variant={noGame ? 'primary' : 'secondary'}
+                      size="sm"
+                      label="游戏启动台"
+                      onClick={() => {
+                        setGameLauncherOpen(true);
+                        if (!isBrowserPreview) void onCheckGameInstallation();
+                      }}
+                    />
+                    {!status.advanced_settings.api.api_key_configured && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        label="先配 API Key"
+                        onClick={() => setActiveTab('models')}
+                      />
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      label="隐身托盘"
+                      onClick={onHideToTray}
+                    />
+                  </HStack>
+                </HStack>
+                {trayNotice && (
+                  <Text type="supporting" size="xsm">
+                    {trayNotice}
+                  </Text>
+                )}
+                {noGame && status.last_launcher_notice && (
+                  <Text type="supporting" size="xsm">
+                    {status.last_launcher_notice}
+                  </Text>
+                )}
+                {status.last_tts_notice && (
+                  <Text type="supporting" size="xsm">
+                    ⚠ 语音引擎提示：{status.last_tts_notice}
+                  </Text>
+                )}
+              </Card>
+
+              {/* Main 2-Column Stage: Left Active Hero Launch + Right Live Dialogue Feed */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(290px, 330px) minmax(0, 1fr)',
+                  gridTemplateRows: 'minmax(0, 1fr)',
+                  gap: '16px',
+                  flex: 1,
+                  minHeight: 0,
+                  overflow: 'hidden',
+                  alignItems: 'stretch',
+                }}
+              >
+                {/* Left Hero Launch Card */}
+                <div className="gm-home-col">
+                <Card padding={3}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      height: '100%',
+                      minHeight: 0,
+                      overflowY: 'auto',
+                      paddingRight: '2px',
+                      gap: '10px',
+                    }}
+                  >
+                    {/* Atmospheric Standing Portrait Showcase */}
+                    <div
+                      style={{
+                        position: 'relative',
+                        height: '176px',
+                        flexShrink: 0,
+                        borderRadius: '12px',
+                        overflow: 'hidden',
+                        background: `radial-gradient(circle at 50% 42%, ${activeCharacter.auraColor} 0%, var(--gm-hero-fade) 76%)`,
+                        border: activeCustom ? '1px solid var(--gm-border-subtle)' : `1px solid ${activeCharacter.accentColor}55`,
+                        display: 'flex',
+                        alignItems: 'flex-end',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <img
+                        src={activeCharacter.portrait}
+                        alt={`${activeCharacter.name}立绘`}
+                        style={{
+                          height: '170px',
+                          width: 'auto',
+                          objectFit: 'contain',
+                          filter: `drop-shadow(0 10px 20px ${activeCharacter.auraColor})`,
+                        }}
+                      />
+
+                      <div style={{ position: 'absolute', top: 8, left: 8 }}>
+                        <Badge variant="info" label={activeCharacter.shortTag} />
+                      </div>
+
+                      <div style={{ position: 'absolute', top: 6, right: 6 }}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label="换搭档"
+                          onClick={() => setActiveTab('roster')}
+                        />
+                      </div>
+
+                      <div
+                        className="gm-hero-card-nameplate"
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                        }}
+                      >
+                        <VStack gap={0}>
+                          <Text weight="semibold" color="inherit">{activeCharacter.name}</Text>
+                          <Text type="supporting" size="xsm" color="inherit">
+                            {formatTtsBadgeLabel(
+                              activeCustom ? 'fish-tts' : status.advanced_settings.api.tts_provider,
+                              activeCustom?.fish_voice_id ?? effectiveVoiceForBadge,
+                              activeMimoReady,
+                            )}
+                          </Text>
+                        </VStack>
+                      </div>
+                    </div>
+
+                    {/* Primary CTA & Quick Controls */}
+                    <VStack gap={2}>
+                      <Button
+                        variant={status.running ? 'destructive' : 'primary'}
+                        label={status.running ? '停止语音伴随' : '启动语音伴随'}
+                        isDisabled={sessionPending}
+                        onClick={onToggleSession}
+                      />
+
+                      <HStack gap={2}>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          label="试听台词"
+                          onClick={onPreviewVoice ?? onTestDeathTease}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label="音色设置"
+                          onClick={() => setActiveTab('models')}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label={`闭嘴 ${status.audio_config.stop_hotkey && status.audio_config.stop_hotkey !== 'None' ? status.audio_config.stop_hotkey : ''}`.trim()}
+                          onClick={onInterruptSpeech}
+                        />
+                      </HStack>
+
+                      <ProgressBar
+                        label={
+                          status.audio_config.mode === 'push_to_talk'
+                            ? `麦克风电平（按住 ${status.audio_config.ptt_hotkey || 'F8'} 说话）`
+                            : '麦克风实时电平'
+                        }
+                        value={micPercent}
+                        max={100}
+                        variant={status.running ? 'success' : 'neutral'}
+                        hasValueLabel
+                      />
+
+                      <SegmentedControl
+                        label="触发模式"
+                        size="sm"
+                        layout="fill"
+                        value={status.audio_config.mode}
+                        onChange={(val) =>
+                          onAudioChange({
+                            ...status.audio_config,
+                            mode: val as ListeningMode,
+                          })
+                        }
+                      >
+                        <SegmentedControlItem value="auto_jarvis" label="全自动" />
+                        <SegmentedControlItem value="wake_name_only" label="喊名字" />
+                        <SegmentedControlItem value="push_to_talk" label="按键" />
+                      </SegmentedControl>
+
+                      <Divider />
+
+                      <TextInput
+                        label="唤醒称呼"
+                        value={status.audio_config.wake_name}
+                        placeholder="大肥鱼 / 贾维斯"
+                        width="100%"
+                        onChange={(val) =>
+                          onAudioChange({
+                            ...status.audio_config,
+                            wake_name: val,
+                          })
+                        }
+                      />
+
+                      <VStack gap={1.5}>
+                        <Switch
+                          label="说话自动压低游戏音量"
+                          value={status.audio_config.audio_ducking_enabled}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onAudioChange({
+                              ...status.audio_config,
+                              audio_ducking_enabled: checked,
+                            })
+                          }
+                        />
+                        <Switch
+                          label="开黑麦自动保护"
+                          value={status.audio_config.auto_protect_coop_voice}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onAudioChange({
+                              ...status.audio_config,
+                              auto_protect_coop_voice: checked,
+                            })
+                          }
+                        />
+                        <Switch
+                          label="提问 0.1s 提示音"
+                          value={status.audio_config.earcon_enabled}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onAudioChange({
+                              ...status.audio_config,
+                              earcon_enabled: checked,
+                            })
+                          }
+                        />
+                        <Switch
+                          label="阵亡触发吐槽"
+                          value={status.persona_config.death_tease_enabled}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onPersonaChange({
+                              ...status.persona_config,
+                              death_tease_enabled: checked,
+                            })
+                          }
+                        />
+                        <Switch
+                          label="探索主动雷达报点"
+                          value={status.persona_config.proactive_radar_enabled ?? true}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onPersonaChange({
+                              ...status.persona_config,
+                              proactive_radar_enabled: checked,
+                            })
+                          }
+                        />
+                        <Switch
+                          label="防剧透模式（不剧透结局）"
+                          value={status.persona_config.spoiler_policy === 'progressive_anti_trap'}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onPersonaChange({
+                              ...status.persona_config,
+                              spoiler_policy: checked ? 'progressive_anti_trap' : 'direct_full',
+                            })
+                          }
+                        />
+                      </VStack>
+                    </VStack>
+                  </div>
+                </Card>
+                </div>
+
+                {/* Right Live Dialogue & Evidence Stream */}
+                <div className="gm-home-col">
+                <Card padding={3}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      height: '100%',
+                      minHeight: 0,
+                      gap: '12px',
+                    }}
+                  >
+                    <HStack justify="between" align="center" wrap="wrap" gap={2}>
+                      <HStack gap={2} align="center">
+                        <Heading level={4}>实时对话</Heading>
+                        <Badge variant="neutral" label={`${evidenceFeed.length}`} />
+                        {status.conversation_turns > 0 && (
+                          <Badge variant="info" label={`连续记忆 ${status.conversation_turns} 轮`} />
+                        )}
+                      </HStack>
+                      <HStack gap={1}>
+                        {(status.conversation_turns > 0 || evidenceFeed.length > 0) && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            label="开启新话题"
+                            onClick={onClearConversation}
+                          />
+                        )}
+                      </HStack>
+                    </HStack>
+
+                    {memorySuggestion && (
+                      <Card padding={2} variant="muted">
+                        <VStack gap={1}>
+                          <Text weight="semibold">要记住这条偏好吗？</Text>
+                          <Text size="sm" wordBreak="break-word">{memorySuggestion.text}</Text>
+                          <HStack gap={1} wrap="wrap">
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              label="记住"
+                              onClick={() => void onResolveMemorySuggestion(memorySuggestion.id, true)}
+                            />
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              label="不用记"
+                              onClick={() => void onResolveMemorySuggestion(memorySuggestion.id, false)}
+                            />
+                          </HStack>
+                        </VStack>
+                      </Card>
+                    )}
+
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        overflowY: 'auto',
+                        paddingRight: '4px',
+                      }}
+                    >
+                      {evidenceFeed.length === 0 ? (
+                        <div
+                          style={{
+                            height: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <EmptyState
+                            isCompact
+                            title={`${activeCharacter.name} 正在待命`}
+                            description={noGame
+                              ? '启动语音伴随后可以直接聊，也可以在下方发文字。'
+                              : '点击左侧“启动语音伴随”后直接开口，或在下方输入问题测试截屏识图 + 语音播报。'}
+                          />
+                        </div>
+                      ) : (
+                        <VStack gap={3}>
+                          {evidenceFeed.map((item) => {
+                            // 历史消息锁定当时的发言角色，避免切换搭档后旧气泡头像/昵称跟着变。
+                            const speaker = item.persona_tone
+                              ? getCharacterProfile(item.persona_tone, custom, customArtwork)
+                              : activeCharacter;
+                            const latency = item.latency;
+                            const resultLabel = item.failure ? QA_FAILURE_LABELS[item.failure] : item.refused ? '模型未作答' : null;
+                            const origin = latency?.asr_ms != null ? '说完' : '发送';
+                            const timingLabel = latency?.playback_start_ms != null
+                              ? `${origin}到播报 ${latency.playback_start_ms} ms`
+                              : latency
+                                ? `${origin}到答复 ${latency.reply_ready_ms} ms`
+                                : item.first_token_ms > 1
+                                  ? `模型首字 ${item.first_token_ms} ms`
+                                  : '本地反馈';
+                            const stages = [
+                              latency?.fish_streaming ? 'Fish Audio 流式' : null,
+                              latency?.asr_ms != null ? `识别 ${latency.asr_ms} ms` : null,
+                              latency && item.first_token_ms > 0 ? `模型首字 ${item.first_token_ms} ms` : null,
+                            ].filter(Boolean).join(' · ');
+                            return (
+                              <Card key={item.id} variant="muted" padding={3}>
+                                <VStack gap={2}>
+                                  <HStack justify="between" align="center" wrap="wrap" gap={1}>
+                                    <HStack gap={1.5} align="center" wrap="wrap">
+                                      <img
+                                        src={speaker.avatar}
+                                        alt={speaker.name}
+                                        className={speaker.avatarIsPixelArt ? 'gm-pixel-avatar' : undefined}
+                                        width={22}
+                                        height={22}
+                                        style={{ borderRadius: '6px', objectFit: 'cover' }}
+                                      />
+                                      <Token
+                                        size="sm"
+                                        color={resultLabel ? 'orange' : 'green'}
+                                        label={resultLabel ?? timingLabel}
+                                      />
+                                      {stages && <Text type="supporting" size="xsm">{stages}</Text>}
+                                    </HStack>
+                                    <Text type="supporting" size="xsm">
+                                      {new Date(item.timestamp_ms).toLocaleTimeString()}
+                                    </Text>
+                                  </HStack>
+
+                                  <Text weight="semibold" size="sm">
+                                    你：{item.question}
+                                  </Text>
+                                  <Text size="sm">
+                                    {item.failure ? 'GameMate' : speaker.name}：{item.answer}
+                                  </Text>
+                                  {!!item.news_references?.length && (
+                                    <VStack gap={1}>
+                                      {item.news_references.map((source) => (
+                                        <HStack key={source.url} gap={1} wrap="wrap" align="center" justify="between">
+                                          <VStack gap={0.5}>
+                                            <Text size="sm" wordBreak="break-word">{source.title}</Text>
+                                            <Text type="supporting" size="xsm">
+                                              {[source.official ? '官方' : '媒体', source.source, source.published_date,
+                                                source.fetched_at === 0 ? '内置公告'
+                                                  : source.cached ? `缓存于 ${new Date(source.fetched_at * 1000).toLocaleString()}` : '刚查到',
+                                              ].join(' · ')}
+                                            </Text>
+                                          </VStack>
+                                          <Button size="sm" variant="ghost" label="打开原文" onClick={() => void onOpenNewsArticle(source.url)} />
+                                        </HStack>
+                                      ))}
+                                    </VStack>
+                                  )}
+                                </VStack>
+                              </Card>
+                            );
+                          })}
+                        </VStack>
+                      )}
+                    </div>
+
+                    <section onPaste={(event) => {
+                      const file = Array.from(event.clipboardData.files).find((item) => item.type.startsWith('image/'));
+                      if (file) {
+                        event.preventDefault();
+                        selectChatImage(file);
+                      }
+                    }}>
+                      <VStack gap={1} paddingBlockStart={1}>
+                        {chatImage && (
+                          <HStack gap={2} vAlign="center">
+                            <img
+                              src={chatImage.preview}
+                              alt="待发送的图片"
+                              style={{ width: 'var(--spacing-10)', height: 'var(--spacing-10)', objectFit: 'contain' }}
+                              onError={() => {
+                                if (submittingQuestion.current) return;
+                                setChatImage((current) => current === chatImage ? null : current);
+                                setChatImageError('无法预览这张图片，请选一张可打开的图片。');
+                              }}
+                            />
+                            <VStack style={{ flex: 1, minWidth: 0 }}>
+                              <Text size="sm" maxLines={1}>{chatImage.file.name}</Text>
+                              <Text size="sm" color="secondary">发送后交给当前模型识图</Text>
+                            </VStack>
+                            <Button size="sm" variant="ghost" label="移除图片" isDisabled={isSubmittingQuestion}
+                              onClick={() => { setChatImage(null); setChatImageError(null); }} />
+                          </HStack>
+                        )}
+                        {chatImageError && <output aria-live="polite"><Text size="sm">{chatImageError}</Text></output>}
+                        <input
+                          ref={fileInput}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                          hidden
+                          onChange={(event) => {
+                            const file = event.currentTarget.files?.[0];
+                            if (file) selectChatImage(file);
+                            event.currentTarget.value = '';
+                          }}
+                        />
+                        <HStack gap={2} vAlign="end">
+                          <VStack style={{ flex: 1, minWidth: 0 }}>
+                            <TextInput
+                              label={attachedGame ? `问 ${attachedGame.display_name.replace(/[《》]/g, '')}` : '文字聊天'}
+                              value={quickQuestion}
+                              placeholder={chatImage ? '可以问图里的内容…' : '输入问题…'}
+                              width="100%"
+                              onChange={setQuickQuestion}
+                              onEnter={submitQuickQuestion}
+                            />
+                          </VStack>
+                          <Button label="添加图片" tooltip="选择图片，也可以粘贴截图" isDisabled={isSubmittingQuestion}
+                            onClick={() => fileInput.current?.click()} />
+                          <Button
+                            variant="primary"
+                            label={!isEldenRingAttached || chatImage ? '发送' : '抓帧提问'}
+                            isDisabled={(!quickQuestion.trim() && !chatImage) || status.voice_phase === 'retrieving'}
+                            isLoading={isSubmittingQuestion}
+                            onClick={submitQuickQuestion}
+                          />
+                        </HStack>
+                      </VStack>
+                    </section>
+                  </div>
+                </Card>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'roster' && (
+            <PartnerHall
+              status={status}
+              customArtwork={customArtwork}
+              onSaveCustomCompanion={onSaveCustomCompanion}
+              onPersonaChange={onPersonaChange}
+              onTestVoice={onPreviewVoice ?? onTestDeathTease}
+              onCustomizeVoice={() => setActiveTab('models')}
+              onQuickSaveAdvancedSettings={(next: AdvancedSettings) =>
+                onSaveSettings(next, null, null, null)
+              }
+            />
+          )}
+
+          {activeTab === 'models' && (
+            <ModelsAndVoicePanel
+              status={status}
+              onSaveSettings={onSaveSettings}
+              onSavePlayerPreferences={onSavePlayerPreferences}
+            />
+          )}
+
+          {activeTab === 'subtitle' && (
+            <SubtitleSettingsPanel
+              subtitleEnabled={subtitleEnabled}
+              subtitleStyle={subtitleStyle}
+              onToggleSubtitle={onToggleSubtitle}
+              onSubtitleStyleChange={onSubtitleStyleChange}
+              onPreviewSubtitle={onPreviewSubtitle}
+              onResetSubtitleStyle={onResetSubtitleStyle}
+            />
+          )}
+
+          {activeTab === 'appearance' && <AppearanceSettingsPanel />}
+
+          {activeTab === 'safety' && (
+            <SafetySettingsPanel status={status} onSaveSettings={onSaveSettings} />
+          )}
+        </div>
+      </main>
+      {gameLauncherOpen && (
+        <GameLauncherDialog
+          isDesktop={!isBrowserPreview}
+          isEldenRingRunning={isEldenRingAttached}
+          isPvpPaused={typeof status.game_status === 'object' && 'paused_for_pvp' in status.game_status}
+          launcherPath={status.advanced_settings.save.elden_ring_mod_launcher_path}
+          launcherNotice={status.last_launcher_notice}
+          setup={status.env_health}
+          onClose={() => setGameLauncherOpen(false)}
+          onLaunchMod={onLaunchEldenRingMod}
+          onCheckInstallation={onCheckGameInstallation}
+          onSelectLauncher={(path) => onSaveSettings({
+            ...status.advanced_settings,
+            save: { ...status.advanced_settings.save, elden_ring_mod_launcher_path: path },
+          }, null, null, null)}
+        />
+      )}
+    </div>
+  );
+}

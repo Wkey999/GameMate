@@ -1,0 +1,372 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { isTauri } from '../theme/native';
+import type { CoreCommand, CoreEvent, SnapshotStatus } from '../types/protocol';
+
+const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
+  running: false,
+  game_status: 'no_game',
+  hdr_tonemap_active: false,
+  coop_voice_active: false,
+  last_capture_summary: null,
+  voice_phase: 'idle',
+  mic_level: 0,
+  cpu_percent_estimate: 0.2,
+  vram_mb: 0,
+  audio_config: {
+    mode: 'auto_jarvis',
+    wake_name: '贾维斯',
+    audio_ducking_enabled: true,
+    ducking_percent: 35,
+    earcon_enabled: true,
+    auto_protect_coop_voice: true,
+    ptt_hotkey: 'F8',
+    stop_hotkey: 'F9',
+  },
+  persona_config: {
+    tone: 'tsundere_tease',
+    spoiler_policy: 'progressive_anti_trap',
+    death_tease_enabled: false,
+    death_tease_cooldown_secs: 300,
+  },
+  advanced_settings: {
+    api: {
+      base_url: 'https://api.deepseek.com/v1',
+      vision_model: 'deepseek-flash',
+      tts_provider: 'edge-tts',
+      tts_base_url: '',
+      tts_model: 'FunAudioLLM/CosyVoice2-0.5B',
+      tts_voice: 'auto',
+      character_voice_overrides: {},
+      tts_api_key_configured: false,
+      asr_mode: 'local_cpu_low_priority',
+      asr_base_url: 'https://api.siliconflow.cn/v1',
+      asr_model: 'FunAudioLLM/SenseVoiceSmall',
+      asr_api_key_configured: false,
+      api_key_configured: false,
+    },
+    save: {
+      auto_detect_steam_vdf: true,
+      elden_ring_save_path: '',
+      phantom_blade_zero_save_dir: '',
+      elden_ring_mod_launcher_path: 'D:\\ModEngine-2.1.0.0-win64\\launchmod_eldenring.bat',
+      pvp_auto_sleep_enabled: true,
+      live_search_whitelist_enabled: true,
+    },
+  },
+  save_summary: null,
+  wiki_entry_count: 13,
+  death_count: 0,
+  conversation_turns: 0,
+  mimo_master_personas: [],
+  fish_voice_options: {},
+  prewarm_cached_count: 0,
+  prewarm_total_count: 0,
+  recent_qa: [],
+};
+
+let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
+
+export interface CompanionArtwork {
+  portrait: string;
+  avatar: string;
+}
+
+const FISH_VOICE_LIBRARY = 'https://fish.audio/zh-CN/app/voice-library/';
+let previewArtwork: CompanionArtwork | undefined;
+
+export async function saveCustomCompanion(
+  name: string,
+  fishVoiceId: string,
+  artwork: CompanionArtwork,
+): Promise<SnapshotStatus> {
+  if (isTauri()) return invoke('save_custom_companion', { name, fishVoiceId, artwork });
+  previewArtwork = artwork;
+  return applyCommandInMemory({
+    cmd: 'update_persona_config',
+    payload: {
+      ...browserPreviewState.persona_config,
+      tone: 'custom',
+      custom_companion: { name, fish_voice_id: fishVoiceId, artwork_id: crypto.randomUUID().replaceAll('-', '') },
+    },
+  });
+}
+
+export async function loadCompanionArtwork(id: string): Promise<CompanionArtwork | undefined> {
+  return isTauri() ? invoke('load_companion_artwork', { id }) : previewArtwork;
+}
+
+export async function openFishVoiceLibrary(): Promise<void> {
+  if (isTauri()) await invoke('open_fish_voice_library');
+  else window.open(FISH_VOICE_LIBRARY, '_blank', 'noopener,noreferrer');
+}
+
+export async function openNewsArticle(url: string): Promise<void> {
+  if (isTauri()) return invoke('open_news_article', { url });
+  if (new URL(url).protocol !== 'https:') throw new Error('无效的原文地址');
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function launchEldenRingInSteam(): Promise<void> {
+  return invoke('open_elden_ring_in_steam');
+}
+
+export async function openModEngineDownload(): Promise<void> {
+  if (isTauri()) return invoke('open_mod_engine_download');
+  window.open('https://github.com/soulsmods/ModEngine2/releases', '_blank', 'noopener,noreferrer');
+}
+
+export async function selectEldenRingModLauncher(): Promise<string | null> {
+  return invoke('select_elden_ring_mod_launcher');
+}
+
+export async function openEldenRingModPackage(): Promise<void> {
+  return invoke('open_elden_ring_mod_package');
+}
+
+function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
+  switch (cmd.cmd) {
+    case 'start_session':
+      browserPreviewState = {
+        ...browserPreviewState,
+        running: true,
+        voice_phase: 'listening',
+      };
+      break;
+    case 'stop_session':
+      browserPreviewState = {
+        ...browserPreviewState,
+        running: false,
+        voice_phase: 'idle',
+        mic_level: 0,
+      };
+      break;
+    case 'update_audio_config':
+      browserPreviewState = {
+        ...browserPreviewState,
+        audio_config: cmd.payload,
+      };
+      break;
+    case 'update_persona_config':
+      browserPreviewState = {
+        ...browserPreviewState,
+        persona_config: cmd.payload,
+      };
+      break;
+    case 'update_advanced_settings': {
+      const hasNewKey = Boolean(cmd.payload.new_api_key?.trim());
+      const hasNewTtsKey = Boolean(cmd.payload.new_tts_api_key?.trim());
+      const hasNewAsrKey = Boolean(cmd.payload.new_asr_api_key?.trim());
+      browserPreviewState = {
+        ...browserPreviewState,
+        advanced_settings: {
+          ...cmd.payload.settings,
+          player_preferences: browserPreviewState.advanced_settings.player_preferences,
+          api: {
+            ...cmd.payload.settings.api,
+            api_key_configured: hasNewKey
+              ? true
+              : browserPreviewState.advanced_settings.api.api_key_configured,
+            tts_api_key_configured: hasNewTtsKey
+              ? true
+              : browserPreviewState.advanced_settings.api.tts_api_key_configured,
+            asr_api_key_configured: hasNewAsrKey
+              ? true
+              : browserPreviewState.advanced_settings.api.asr_api_key_configured,
+          },
+        },
+      };
+      break;
+    }
+    case 'interrupt_speech':
+      browserPreviewState = {
+        ...browserPreviewState,
+        voice_phase: browserPreviewState.running ? 'listening' : 'idle',
+      };
+      break;
+    case 'clear_conversation':
+      browserPreviewState = {
+        ...browserPreviewState,
+        conversation_turns: 0,
+        memory_suggestion: null,
+      };
+      break;
+    case 'resolve_memory_suggestion':
+      if (browserPreviewState.memory_suggestion?.id === cmd.payload.id) {
+        browserPreviewState = { ...browserPreviewState, memory_suggestion: null };
+      }
+      break;
+    case 'update_player_preferences':
+      browserPreviewState = {
+        ...browserPreviewState,
+        advanced_settings: {
+          ...browserPreviewState.advanced_settings,
+          player_preferences: cmd.payload.trim(),
+        },
+      };
+      break;
+    case 'ask_text_question':
+      browserPreviewState = {
+        ...browserPreviewState,
+        recent_qa: [
+          {
+            id: `preview-${Date.now()}`,
+            timestamp_ms: Date.now(),
+            question: cmd.payload.question || '这张图里有什么？',
+            answer: '浏览器预览模式：请在 pnpm tauri dev 桌面端测试真实抓帧 + WinHTTP 大模型 + SAPI 语音播报。',
+            screenshot_thumb_path: null,
+            evidence_sources: ['浏览器本地回退'],
+            first_token_ms: 0,
+            refused: true,
+          },
+          ...browserPreviewState.recent_qa,
+        ].slice(0, 20),
+      };
+      break;
+    case 'test_earcon':
+      break;
+    case 'test_screen_capture':
+      browserPreviewState = {
+        ...browserPreviewState,
+        last_capture_summary: '浏览器预览模式：请在 pnpm tauri dev 桌面端测试真实无感抓帧',
+      };
+      break;
+    case 'test_death_tease':
+      browserPreviewState = {
+        ...browserPreviewState,
+        death_count: browserPreviewState.death_count + 1,
+      };
+      break;
+    case 'preview_persona_voice':
+    case 'prewarm_persona_voice_cache':
+    case 'clear_persona_voice_cache':
+      break;
+    case 'sync_save_now':
+    case 'reload_knowledge_base':
+      break;
+    case 'launch_elden_ring_mod':
+      browserPreviewState = {
+        ...browserPreviewState,
+        last_launcher_notice:
+          '浏览器预览模式：请在 Tauri 桌面端点击以通过 ModEngine 2 启动离线《艾尔登法环》',
+      };
+      break;
+    case 'get_snapshot_status':
+      break;
+  }
+  return structuredClone(browserPreviewState);
+}
+
+export async function dispatchCoreCommand(cmd: CoreCommand): Promise<SnapshotStatus> {
+  if (!isTauri()) return applyCommandInMemory(cmd);
+  return invoke<SnapshotStatus>('dispatch_core_command', { cmd });
+}
+
+export async function subscribeCoreEvents(
+  onEvent: (event: CoreEvent) => void,
+): Promise<() => void> {
+  try {
+    const unlisten = await listen<CoreEvent>('jarvis-core-event', (msg) => {
+      onEvent(msg.payload);
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
+export async function hideWindowToTray(): Promise<boolean> {
+  try {
+    await invoke('hide_to_tray');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface SubtitleStyleConfig {
+  fontSize: number;
+  fontWeight: number;
+  opacity: number;
+  bottomOffset: number;
+  bgOpacity: number;
+}
+
+export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
+  fontSize: 18,
+  fontWeight: 400,
+  opacity: 90,
+  bottomOffset: 46,
+  bgOpacity: 0,
+};
+
+const SUBTITLE_STYLE_STORAGE_KEY = 'gamemate_subtitle_style';
+
+export function loadSubtitleStyle(): SubtitleStyleConfig {
+  try {
+    const raw = localStorage.getItem(SUBTITLE_STYLE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SUBTITLE_STYLE };
+    const parsed = JSON.parse(raw) as Partial<SubtitleStyleConfig>;
+    return {
+      fontSize: typeof parsed.fontSize === 'number' ? parsed.fontSize : DEFAULT_SUBTITLE_STYLE.fontSize,
+      fontWeight:
+        typeof parsed.fontWeight === 'number' ? parsed.fontWeight : DEFAULT_SUBTITLE_STYLE.fontWeight,
+      opacity: typeof parsed.opacity === 'number' ? parsed.opacity : DEFAULT_SUBTITLE_STYLE.opacity,
+      bottomOffset:
+        typeof parsed.bottomOffset === 'number'
+          ? parsed.bottomOffset
+          : DEFAULT_SUBTITLE_STYLE.bottomOffset,
+      bgOpacity:
+        typeof parsed.bgOpacity === 'number' ? parsed.bgOpacity : DEFAULT_SUBTITLE_STYLE.bgOpacity,
+    };
+  } catch {
+    return { ...DEFAULT_SUBTITLE_STYLE };
+  }
+}
+
+export function saveSubtitleStyle(style: SubtitleStyleConfig): void {
+  try {
+    localStorage.setItem(SUBTITLE_STYLE_STORAGE_KEY, JSON.stringify(style));
+  } catch {
+    // Ignore storage write errors.
+  }
+}
+
+export async function setSubtitleOverlayEnabled(enabled: boolean): Promise<boolean> {
+  try {
+    return await invoke<boolean>('set_subtitle_overlay_enabled', { enabled });
+  } catch {
+    return enabled;
+  }
+}
+
+export async function getSubtitleOverlayEnabled(): Promise<boolean> {
+  try {
+    return await invoke<boolean>('get_subtitle_overlay_enabled');
+  } catch {
+    return true;
+  }
+}
+
+export async function updateSubtitleOverlayStyle(
+  style: SubtitleStyleConfig,
+  showPreview = false,
+): Promise<void> {
+  try {
+    await invoke('update_subtitle_overlay_style', {
+      bottomOffset: style.bottomOffset,
+      styleJson: JSON.stringify(style),
+      showPreview,
+    });
+  } catch {
+    // Browser preview fallback ignores Tauri invoke.
+  }
+}
+
+export async function previewSubtitleOverlay(): Promise<void> {
+  try {
+    await invoke('preview_subtitle_overlay');
+  } catch {
+    // Browser preview fallback ignores Tauri invoke.
+  }
+}

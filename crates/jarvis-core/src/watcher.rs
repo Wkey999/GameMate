@@ -1,0 +1,485 @@
+use crate::protocol::GameAttachStatus;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+#[path = "steam_games.rs"]
+mod steam_games;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessWatchSnapshot {
+    pub game_status: GameAttachStatus,
+    pub attached_pid: Option<u32>,
+    pub coop_voice_active: bool,
+    pub confirmed_launch: Option<String>,
+}
+
+const PVP_BLOCKLIST: &[&str] = &[
+    "r5apex.exe",
+    "cs2.exe",
+    "valorant-win64-shipping.exe",
+    "tslgame.exe",
+    "overwatch.exe",
+    "league of legends.exe",
+    "cod.exe",
+    "bf6.exe",
+];
+
+const COMPETITIVE_STEAM_APPS: &[u32] = &[730, 1172470, 1568590, 1938090, 2807960, 4809930];
+
+const SUPPORTED_GAMES: &[(&str, &str, &str, &str)] = &[
+    (
+        "eldenring.exe",
+        "elden_ring",
+        "《艾尔登法环》",
+        "T0 · ER-Save-Lib 只读",
+    ),
+    (
+        "phantombladezero.exe",
+        "phantom_blade_zero",
+        "《影之刃零》",
+        "T0 · UE5 SaveGames 监控",
+    ),
+    (
+        "pb0-win64-shipping.exe",
+        "phantom_blade_zero",
+        "《影之刃零》",
+        "T0 · UE5 SaveGames 监控",
+    ),
+    (
+        "sgame-win64-shipping.exe",
+        "phantom_blade_zero",
+        "《影之刃零》",
+        "T0 · UE5 SaveGames 监控",
+    ),
+    (
+        "nightreign.exe",
+        "elden_ring_nightreign",
+        "《艾尔登法环：黑夜君临》",
+        "T1 · 视觉与地图模式",
+    ),
+    (
+        "b1-win64-shipping.exe",
+        "black_myth_wukong",
+        "《黑神话：悟空》",
+        "T0 · UE5 SaveGames 监控",
+    ),
+    ("gow.exe", "god_of_war", "《战神》", "T1 · 视觉与地图模式"),
+    (
+        "gowr.exe",
+        "god_of_war_ragnarok",
+        "《战神：诸神黄昏》",
+        "T1 · 视觉与地图模式",
+    ),
+];
+
+const COOP_VOICE_APPS: &[&str] = &["discord.exe", "kook.exe", "yy.exe", "ts3client_win64.exe"];
+
+pub fn classify_processes(procs: &[(u32, String)], pvp_auto_sleep: bool) -> ProcessWatchSnapshot {
+    let mut coop_voice_active = false;
+    let mut pvp_hit: Option<String> = None;
+    let mut game_hit: Option<(u32, GameAttachStatus)> = None;
+
+    for (pid, raw_name) in procs {
+        let lower = raw_name.to_ascii_lowercase();
+        if COOP_VOICE_APPS.contains(&lower.as_str()) {
+            coop_voice_active = true;
+        }
+        if pvp_auto_sleep && pvp_hit.is_none() && PVP_BLOCKLIST.contains(&lower.as_str()) {
+            pvp_hit = Some(raw_name.clone());
+        }
+        if game_hit.is_none() {
+            if let Some((_, game_id, display_name, save_tier)) =
+                SUPPORTED_GAMES.iter().find(|(exe, _, _, _)| *exe == lower)
+            {
+                game_hit = Some((
+                    *pid,
+                    GameAttachStatus::Attached {
+                        game_id: (*game_id).to_string(),
+                        display_name: (*display_name).to_string(),
+                        save_tier: (*save_tier).to_string(),
+                    },
+                ));
+            }
+        }
+    }
+
+    if let Some(process_name) = pvp_hit {
+        return ProcessWatchSnapshot {
+            game_status: GameAttachStatus::PausedForPvp { process_name },
+            attached_pid: None,
+            coop_voice_active,
+            confirmed_launch: None,
+        };
+    }
+
+    if let Some((pid, game_status)) = game_hit {
+        return ProcessWatchSnapshot {
+            game_status,
+            attached_pid: Some(pid),
+            coop_voice_active,
+            confirmed_launch: None,
+        };
+    }
+
+    ProcessWatchSnapshot {
+        game_status: GameAttachStatus::NoGame,
+        attached_pid: None,
+        coop_voice_active,
+        confirmed_launch: None,
+    }
+}
+
+#[cfg(windows)]
+pub fn enumerate_processes() -> Vec<(u32, String)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut result = Vec::new();
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return result;
+    }
+
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+
+    let mut has_next = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while has_next {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+        result.push((entry.th32ProcessID, name));
+        has_next = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_processes() -> Vec<(u32, String)> {
+    Vec::new()
+}
+
+#[derive(Clone, Copy)]
+struct VisibleWindow {
+    pid: u32,
+    foreground: bool,
+    id: usize,
+}
+
+#[cfg(windows)]
+fn visible_windows() -> Vec<VisibleWindow> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindow,
+        GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        WS_EX_TOOLWINDOW,
+    };
+    use windows_sys::core::BOOL;
+    struct Collection {
+        foreground: HWND,
+        windows: Vec<VisibleWindow>,
+    }
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+        let collection = unsafe { &mut *(data as *mut Collection) };
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let visible = unsafe {
+            IsWindowVisible(hwnd) != 0
+                && GetWindow(hwnd, GW_OWNER).is_null()
+                && GetWindowTextLengthW(hwnd) > 0
+                && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
+                && GetClientRect(hwnd, &mut rect) != 0
+        };
+        if visible
+            && (rect.right - rect.left >= 480 && rect.bottom - rect.top >= 270
+                || unsafe { IsIconic(hwnd) != 0 })
+        {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != 0 {
+                collection.windows.push(VisibleWindow {
+                    pid,
+                    foreground: hwnd == collection.foreground,
+                    id: hwnd as usize,
+                });
+            }
+        }
+        1
+    }
+    let mut collection = Collection {
+        foreground: unsafe { GetForegroundWindow() },
+        windows: Vec::new(),
+    };
+    unsafe { EnumWindows(Some(collect), &mut collection as *mut Collection as LPARAM) };
+    collection.windows
+}
+
+#[cfg(not(windows))]
+fn visible_windows() -> Vec<VisibleWindow> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn executable_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buffer = vec![0u16; 32_768];
+    let mut length = buffer.len() as u32;
+    let succeeded =
+        unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) } != 0;
+    unsafe { CloseHandle(handle) };
+    succeeded.then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize])))
+}
+
+#[cfg(not(windows))]
+fn executable_path(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+#[derive(Default)]
+struct LaunchTracker {
+    initialized: bool,
+    seen: HashSet<u32>,
+    last_foreground: Option<(u32, usize)>,
+}
+
+impl LaunchTracker {
+    fn observe(&mut self, alive: &HashSet<u32>, foreground: Option<(u32, usize)>) -> bool {
+        let stable = self.last_foreground == foreground;
+        self.last_foreground = foreground;
+        if !self.initialized {
+            self.initialized = true;
+            self.seen.extend(alive);
+            return false;
+        }
+        self.seen.retain(|pid| alive.contains(pid));
+        stable && foreground.is_some_and(|(pid, _)| self.seen.insert(pid))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GameProcessWatcher {
+    steam_games: Vec<steam_games::InstalledGame>,
+    library_refresh: Option<Instant>,
+    executable_paths: HashMap<u32, Option<PathBuf>>,
+    last_game: Option<u32>,
+    launches: LaunchTracker,
+}
+
+impl GameProcessWatcher {
+    pub(crate) fn scan(&mut self, pvp_auto_sleep: bool) -> Option<ProcessWatchSnapshot> {
+        let processes = enumerate_processes();
+        if processes.is_empty() {
+            return None;
+        }
+        let alive: HashSet<_> = processes.iter().map(|(pid, _)| *pid).collect();
+        self.executable_paths.retain(|pid, _| alive.contains(pid));
+        let by_pid: HashMap<_, _> = processes
+            .iter()
+            .map(|(pid, name)| (*pid, name.to_ascii_lowercase()))
+            .collect();
+        let coop_voice_active = by_pid
+            .values()
+            .any(|name| COOP_VOICE_APPS.contains(&name.as_str()));
+        let mut snapshot = ProcessWatchSnapshot {
+            game_status: GameAttachStatus::NoGame,
+            attached_pid: None,
+            coop_voice_active,
+            confirmed_launch: None,
+        };
+        if pvp_auto_sleep
+            && let Some((_, name)) = processes
+                .iter()
+                .find(|(_, name)| PVP_BLOCKLIST.contains(&name.to_ascii_lowercase().as_str()))
+        {
+            snapshot.game_status = GameAttachStatus::PausedForPvp {
+                process_name: name.clone(),
+            };
+            self.last_game = None;
+            self.launches.observe(&alive, None);
+            return Some(snapshot);
+        }
+        if self
+            .library_refresh
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(45))
+        {
+            let roots = ["ProgramFiles(x86)", "ProgramFiles"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(|root| PathBuf::from(root).join("Steam"));
+            let running_steam = by_pid
+                .iter()
+                .find(|(_, name)| *name == "steam.exe")
+                .and_then(|(pid, _)| executable_path(*pid))
+                .and_then(|path| path.parent().map(PathBuf::from));
+            self.steam_games = steam_games::load_libraries(roots.chain(running_steam));
+            self.library_refresh = Some(Instant::now());
+        }
+        let mut windows = visible_windows();
+        windows.sort_by_key(|window| (!window.foreground, Some(window.pid) != self.last_game));
+        let mut attached = None;
+        for window in windows {
+            let Some(exe) = by_pid.get(&window.pid) else {
+                continue;
+            };
+            if let Some((_, game_id, display_name, save_tier)) =
+                SUPPORTED_GAMES.iter().find(|(name, ..)| *name == exe)
+            {
+                attached.get_or_insert((
+                    window,
+                    GameAttachStatus::Attached {
+                        game_id: (*game_id).into(),
+                        display_name: (*display_name).into(),
+                        save_tier: (*save_tier).into(),
+                    },
+                ));
+                continue;
+            }
+            if [
+                "launcher",
+                "bootstrap",
+                "crashreport",
+                "anticheat",
+                "protected_game",
+                "uninstall",
+                "steamwebhelper",
+            ]
+            .iter()
+            .any(|part| exe.contains(part))
+            {
+                continue;
+            }
+            let Some(path) = self
+                .executable_paths
+                .entry(window.pid)
+                .or_insert_with(|| executable_path(window.pid))
+                .as_deref()
+            else {
+                continue;
+            };
+            let Some(game) = steam_games::identify(&self.steam_games, path) else {
+                continue;
+            };
+            if COMPETITIVE_STEAM_APPS.contains(&game.appid) {
+                if pvp_auto_sleep {
+                    snapshot.game_status = GameAttachStatus::PausedForPvp {
+                        process_name: exe.clone(),
+                    };
+                    self.last_game = None;
+                    self.launches.observe(&alive, None);
+                    return Some(snapshot);
+                }
+                continue;
+            }
+            attached.get_or_insert((
+                window,
+                GameAttachStatus::Attached {
+                    game_id: format!("steam:{}", game.appid),
+                    display_name: game.name.clone(),
+                    save_tier: "通用陪伴".into(),
+                },
+            ));
+        }
+        let foreground_pid = attached
+            .as_ref()
+            .filter(|(window, _)| window.foreground)
+            .map(|(window, _)| (window.pid, window.id));
+        let launched = self.launches.observe(&alive, foreground_pid);
+        if let Some((window, game_status)) = attached {
+            if launched && let GameAttachStatus::Attached { display_name, .. } = &game_status {
+                snapshot.confirmed_launch =
+                    Some(display_name.trim_matches(['《', '》']).to_string());
+            }
+            snapshot.game_status = game_status;
+            snapshot.attached_pid = Some(window.pid);
+        }
+        self.last_game = snapshot.attached_pid;
+        Some(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_waits_for_foreground_and_never_repeats_until_exit() {
+        let mut tracker = LaunchTracker::default();
+        assert!(!tracker.observe(&HashSet::from([1, 2]), Some((2, 20))));
+        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), None));
+        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 29))));
+        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
+        assert!(tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
+        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((2, 20))));
+        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
+        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
+        assert!(!tracker.observe(&HashSet::from([1, 2]), None));
+        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 31))));
+        assert!(tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 31))));
+    }
+
+    #[test]
+    fn pvp_takes_priority_over_singleplayer() {
+        let procs = vec![
+            (100, "eldenring.exe".to_string()),
+            (200, "r5apex.exe".to_string()),
+            (300, "Discord.exe".to_string()),
+        ];
+        let snap = classify_processes(&procs, true);
+        assert_eq!(
+            snap.game_status,
+            GameAttachStatus::PausedForPvp {
+                process_name: "r5apex.exe".to_string()
+            }
+        );
+        assert_eq!(snap.attached_pid, None);
+        assert!(snap.coop_voice_active);
+    }
+
+    #[test]
+    fn detects_elden_ring_and_phantom_blade_zero() {
+        let er = classify_processes(&[(42, "EldenRing.exe".to_string())], true);
+        assert_eq!(er.attached_pid, Some(42));
+        assert!(matches!(
+            er.game_status,
+            GameAttachStatus::Attached { ref game_id, .. } if game_id == "elden_ring"
+        ));
+
+        let pb0 = classify_processes(
+            &[
+                (77, "PB0-Win64-Shipping.exe".to_string()),
+                (88, "KOOK.exe".to_string()),
+            ],
+            true,
+        );
+        assert_eq!(pb0.attached_pid, Some(77));
+        assert!(pb0.coop_voice_active);
+        assert!(matches!(
+            pb0.game_status,
+            GameAttachStatus::Attached { ref game_id, .. } if game_id == "phantom_blade_zero"
+        ));
+    }
+}

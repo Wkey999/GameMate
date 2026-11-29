@@ -1,0 +1,404 @@
+import { Button, EmptyState, Spinner, VStack } from '@astryxdesign/core';
+import { useEffect, useRef, useState } from 'react';
+import { ControlDeck } from './components/ControlDeck';
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  dispatchCoreCommand,
+  hideWindowToTray,
+  loadSubtitleStyle,
+  openNewsArticle,
+  saveCustomCompanion,
+  type CompanionArtwork,
+  previewSubtitleOverlay,
+  saveSubtitleStyle,
+  setSubtitleOverlayEnabled,
+  subscribeCoreEvents,
+  updateSubtitleOverlayStyle,
+  type SubtitleStyleConfig,
+} from './services/coreBridge';
+import type {
+  AdvancedSettings,
+  AudioConfig,
+  CoreCommand,
+  CoreEvent,
+  PersonaConfig,
+  SnapshotStatus,
+} from './types/protocol';
+import { useAppearance } from './theme/ThemeProvider';
+import { isTauri, revealMainWindow } from './theme/native';
+
+const CORE_ERROR_MESSAGES = new Map([
+  ['mic_unavailable', '无法开启麦克风。请检查输入设备和 Windows 麦克风权限。'],
+  ['settings_write_failed', '无法写入本地设置。请检查配置目录是否可写。'],
+  ['conversation_write_failed', '无法更新本地对话记录。当前话题已保留，请重试。'],
+  ['memory_suggestion_unavailable', '这条记忆建议已经结束。'],
+  ['player_preferences_full', '长期偏好已满，请先在「模型与语音」删掉几条。'],
+  ['model_key_write_failed', '大模型 API Key 保存失败。'],
+  ['tts_key_write_failed', '语音播报 API Key 保存失败。'],
+  ['asr_key_write_failed', '语音识别 API Key 保存失败。'],
+  ['chat_question_busy', '上一条问题还在处理，请稍后再发送。'],
+  ['chat_image_too_large', '图片不能超过 8 MB，请缩小后重试。'],
+  ['chat_image_invalid', '无法读取图片。请选择有效的 PNG、JPG 或 WebP。'],
+  ['chat_model_cannot_read_images', '当前模型无法读取图片，请在「模型与语音」选择支持识图的模型。'],
+]);
+
+const CONVERSATION_WRITE_NOTICE = '暂时无法写入本地对话记录。后续回复时会自动重试。';
+
+function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
+  switch (ev.event) {
+    case 'conversation_turns_changed':
+      return { ...prev, conversation_turns: ev.payload };
+    case 'conversation_storage_failed':
+    case 'conversation_storage_recovered':
+      return prev;
+    case 'memory_suggestion_changed':
+      return { ...prev, memory_suggestion: ev.payload };
+    case 'player_preferences_updated':
+      return {
+        ...prev,
+        advanced_settings: { ...prev.advanced_settings, player_preferences: ev.payload },
+      };
+    case 'game_state_changed':
+      return {
+        ...prev,
+        game_status: ev.payload,
+        ...(typeof ev.payload === 'object' && ev.payload !== null && 'attached' in ev.payload
+          ? { last_launcher_notice: null }
+          : {}),
+      };
+    case 'voice_phase_changed':
+      return {
+        ...prev,
+        voice_phase: ev.payload.phase,
+        mic_level: ev.payload.mic_level,
+      };
+    case 'diagnostics_updated':
+      return {
+        ...prev,
+        hdr_tonemap_active: ev.payload.hdr_tonemap_active,
+        coop_voice_active: ev.payload.coop_voice_active,
+        last_capture_summary: ev.payload.last_capture_summary,
+        last_tts_notice: ev.payload.last_tts_notice ?? null,
+        prewarm_cached_count:
+          ev.payload.prewarm_cached_count ?? prev.prewarm_cached_count ?? 0,
+        prewarm_total_count:
+          ev.payload.prewarm_total_count ?? prev.prewarm_total_count ?? 0,
+      };
+    case 'qa_completed':
+      return {
+        ...prev,
+        recent_qa: [ev.payload, ...prev.recent_qa].slice(0, 20),
+      };
+    case 'qa_playback_started':
+      return {
+        ...prev,
+        recent_qa: prev.recent_qa.map((item) =>
+          item.id === ev.payload.id && item.latency
+            ? { ...item, latency: {
+                ...item.latency,
+                playback_start_ms: ev.payload.playback_start_ms,
+                fish_streaming: ev.payload.fish_streaming,
+              } }
+            : item,
+        ),
+      };
+    case 'save_synced':
+      return prev;
+    case 'telemetry_updated':
+      return { ...prev, live_telemetry: ev.payload };
+  }
+}
+
+export default function App() {
+  const [status, setStatus] = useState<SnapshotStatus | null>(null);
+  const [startupFailed, setStartupFailed] = useState(false);
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [commandError, setCommandError] = useState<string | null>(null);
+  const [sessionPending, setSessionPending] = useState(false);
+  const [trayNotice, setTrayNotice] = useState<string | null>(null);
+  const [subtitleEnabled, setSubtitleEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gamemate_subtitle_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleConfig>(() =>
+    loadSubtitleStyle(),
+  );
+
+  useEffect(() => {
+    void setSubtitleOverlayEnabled(subtitleEnabled);
+  }, [subtitleEnabled]);
+
+  useEffect(() => {
+    void updateSubtitleOverlayStyle(subtitleStyle, false);
+  }, []);
+
+  // 性能护栏：游戏附着状态交给外观 Provider（配合"自动降级"开关切到 data-perf="low"）。
+  const { setGameAttached } = useAppearance();
+  const gameAttached =
+    status !== null &&
+    typeof status.game_status === 'object' &&
+    status.game_status !== null &&
+    'attached' in status.game_status;
+
+  useEffect(() => {
+    setGameAttached(gameAttached);
+  }, [gameAttached, setGameAttached]);
+
+  // 首次连接成功或失败后显示窗口，让用户可以看到连接错误并重试。
+  const revealed = useRef(false);
+  useEffect(() => {
+    if ((status || startupFailed) && !revealed.current) {
+      revealed.current = true;
+      revealMainWindow();
+    }
+  }, [status, startupFailed]);
+
+  useEffect(() => {
+    let active = true;
+    void dispatchCoreCommand({ cmd: 'get_snapshot_status' }).then(
+      (fresh) => { if (active) setStatus(fresh); },
+      () => { if (active) setStartupFailed(true); },
+    );
+    return () => { active = false; };
+  }, [connectionAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void subscribeCoreEvents((ev) => {
+      if (!active) return;
+      if (ev.event === 'conversation_storage_failed') {
+        setCommandError(CONVERSATION_WRITE_NOTICE);
+        return;
+      }
+      if (ev.event === 'conversation_storage_recovered') {
+        setCommandError((previous) => previous === CONVERSATION_WRITE_NOTICE ? null : previous);
+        return;
+      }
+      if (ev.event === 'save_synced') {
+        void dispatchCoreCommand({ cmd: 'get_snapshot_status' }).then(
+          (fresh) => { if (active) setStatus(fresh); },
+          () => { if (active) setCommandError('无法刷新存档状态，界面保留上次收到的信息。'); },
+        );
+        return;
+      }
+      setStatus((prev) => (prev ? applyCoreEvent(prev, ev) : prev));
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  if (!status) {
+    return (
+      <VStack height="100%" justify="center" align="center" gap={3}>
+        {startupFailed ? (
+          <EmptyState
+            isCompact
+            title="无法连接 GameMate 核心引擎"
+            description="请重试连接。如果问题持续，请重新打开 GameMate。"
+            actions={<Button label="重试连接" onClick={() => {
+              setStartupFailed(false);
+              setConnectionAttempt((attempt) => attempt + 1);
+            }} />}
+          />
+        ) : (
+          <><Spinner /><EmptyState isCompact title="正在连接 GameMate 核心引擎..." /></>
+        )}
+      </VStack>
+    );
+  }
+
+  async function runCoreCommand(command: CoreCommand, failureMessage: string): Promise<boolean> {
+    setCommandError(null);
+    try {
+      const snapshot = await dispatchCoreCommand(command);
+      // Desktop questions finish through events; a submission snapshot may predate a local reply.
+      if (command.cmd !== 'ask_text_question' || !isTauri()) setStatus(snapshot);
+      return true;
+    } catch (error) {
+      const detail = typeof error === 'string' ? CORE_ERROR_MESSAGES.get(error) : undefined;
+      setCommandError(detail ?? failureMessage);
+      return false;
+    }
+  }
+
+  async function handleToggleSession() {
+    if (!status || sessionPending) return;
+    setSessionPending(true);
+    try {
+      await (status.running
+        ? runCoreCommand({ cmd: 'stop_session' }, '无法停止语音伴随，请重试。')
+        : runCoreCommand({ cmd: 'start_session' }, '无法启动语音伴随，请重试。'));
+    } finally {
+      setSessionPending(false);
+    }
+  }
+
+  async function handleInterruptSpeech() {
+    await runCoreCommand({ cmd: 'interrupt_speech' }, '无法打断播报，请重试。');
+  }
+
+  async function handleClearConversation() {
+    await runCoreCommand({ cmd: 'clear_conversation' }, '无法清除对话，请重试。');
+  }
+
+  async function handleSavePlayerPreferences(preferences: string) {
+    return runCoreCommand({ cmd: 'update_player_preferences', payload: preferences }, '无法保存长期偏好，请重试。');
+  }
+
+  async function handleResolveMemorySuggestion(id: string, accept: boolean) {
+    await runCoreCommand({ cmd: 'resolve_memory_suggestion', payload: { id, accept } }, '无法更新这条记忆建议，请重试。');
+  }
+
+  async function handleOpenNewsArticle(url: string) {
+    try {
+      await openNewsArticle(url);
+    } catch {
+      setCommandError('无法在浏览器打开这条原文。');
+    }
+  }
+
+  async function handleLaunchEldenRingMod() {
+    return runCoreCommand({ cmd: 'launch_elden_ring_mod' }, '无法启动《艾尔登法环》，请重试。');
+  }
+
+  async function handleCheckGameInstallation() {
+    return runCoreCommand({ cmd: 'get_snapshot_status' }, '无法检查 Mod 安装状态，请重试。');
+  }
+
+  async function handleTestDeathTease() {
+    await runCoreCommand({ cmd: 'test_death_tease' }, '无法测试阵亡台词，请重试。');
+  }
+
+  async function handlePreviewPersonaVoice() {
+    await runCoreCommand({ cmd: 'preview_persona_voice' }, '无法试听当前声线，请重试。');
+  }
+
+  async function handleAskQuestion(question: string, imageBase64?: string) {
+    const trimmed = question.trim();
+    if (!trimmed && !imageBase64) return false;
+    return runCoreCommand({
+      cmd: 'ask_text_question',
+      payload: { question: trimmed, include_screenshot: !imageBase64, image_base64: imageBase64 },
+    }, '未能提交问题，请重试。');
+  }
+
+  async function handleAudioChange(cfg: AudioConfig) {
+    await runCoreCommand({ cmd: 'update_audio_config', payload: cfg }, '无法保存语音设置，请重试。');
+  }
+
+  async function handlePersonaChange(cfg: PersonaConfig) {
+    await runCoreCommand({ cmd: 'update_persona_config', payload: cfg }, '无法保存搭档设置，请重试。');
+  }
+
+  async function handleSaveCustomCompanion(name: string, voiceId: string, artwork: CompanionArtwork) {
+    setStatus(await saveCustomCompanion(name, voiceId, artwork));
+  }
+
+  async function handleSaveSettings(
+    settings: AdvancedSettings,
+    newApiKey: string | null,
+    newTtsApiKey: string | null,
+    newAsrApiKey: string | null,
+  ) {
+    return runCoreCommand({
+      cmd: 'update_advanced_settings',
+      payload: {
+        settings,
+        new_api_key: newApiKey,
+        new_tts_api_key: newTtsApiKey,
+        new_asr_api_key: newAsrApiKey,
+      },
+    }, '无法保存模型与语音设置，请重试。');
+  }
+
+  async function handleHideToTray() {
+    const hidden = await hideWindowToTray();
+    if (!hidden) {
+      if (isTauri()) setCommandError('无法收起到系统托盘，请重试。');
+      else setTrayNotice('收起到系统托盘需要使用 GameMate 桌面端。');
+    }
+  }
+
+  function handleToggleSubtitle() {
+    setSubtitleEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('gamemate_subtitle_enabled', String(next));
+      } catch {
+        // Ignore storage write errors.
+      }
+      return next;
+    });
+  }
+
+  function handleSubtitleStyleChange(next: SubtitleStyleConfig) {
+    setSubtitleStyle(next);
+    saveSubtitleStyle(next);
+    void updateSubtitleOverlayStyle(next, true);
+  }
+
+  function handlePreviewSubtitle() {
+    if (!subtitleEnabled) {
+      setSubtitleEnabled(true);
+      try {
+        localStorage.setItem('gamemate_subtitle_enabled', 'true');
+      } catch {
+        // Ignore storage write errors.
+      }
+      return;
+    }
+    void updateSubtitleOverlayStyle(subtitleStyle, false);
+    void previewSubtitleOverlay();
+  }
+
+  function handleResetSubtitleStyle() {
+    handleSubtitleStyleChange({ ...DEFAULT_SUBTITLE_STYLE });
+  }
+
+  return (
+    <ControlDeck
+      status={status}
+      trayNotice={trayNotice}
+      commandError={commandError}
+      onDismissCommandError={() => setCommandError(null)}
+      isBrowserPreview={!isTauri()}
+      sessionPending={sessionPending}
+      subtitleEnabled={subtitleEnabled}
+      subtitleStyle={subtitleStyle}
+      onToggleSubtitle={handleToggleSubtitle}
+      onSubtitleStyleChange={handleSubtitleStyleChange}
+      onPreviewSubtitle={handlePreviewSubtitle}
+      onResetSubtitleStyle={handleResetSubtitleStyle}
+      onSaveSettings={handleSaveSettings}
+      onSavePlayerPreferences={handleSavePlayerPreferences}
+      onResolveMemorySuggestion={handleResolveMemorySuggestion}
+      onOpenNewsArticle={handleOpenNewsArticle}
+      onToggleSession={handleToggleSession}
+      onInterruptSpeech={handleInterruptSpeech}
+      onClearConversation={handleClearConversation}
+      onLaunchEldenRingMod={handleLaunchEldenRingMod}
+      onCheckGameInstallation={handleCheckGameInstallation}
+      onTestDeathTease={handleTestDeathTease}
+      onPreviewVoice={handlePreviewPersonaVoice}
+      onAskQuestion={handleAskQuestion}
+      onHideToTray={handleHideToTray}
+      onAudioChange={handleAudioChange}
+      onPersonaChange={handlePersonaChange}
+      onSaveCustomCompanion={handleSaveCustomCompanion}
+    />
+  );
+}

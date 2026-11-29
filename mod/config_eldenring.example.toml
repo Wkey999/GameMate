@@ -1,0 +1,13 @@
+[modengine]
+# 仅限离线单机 / 无缝联机（自动禁用 EAC），切勿带进官方联机
+debug = false
+
+# 请将编译出来的 gamemate_er_telemetry.dll 放到 ModEngine 2 同级目录（或写绝对路径）
+external_dlls = [
+    "gamemate_er_telemetry.dll"
+]
+
+[extension.mod_loader]
+enabled = true
+loose_params = false
+mods = []

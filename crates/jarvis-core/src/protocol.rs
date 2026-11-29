@@ -1,0 +1,526 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use crate::save::SaveProgressSummary;
+use crate::telemetry::LiveTelemetrySnapshot;
+
+/// Audio trigger & isolation strategy.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ListeningMode {
+    /// Default J.A.R.V.I.S. always-on mode with local directed-speech filtering.
+    AutoJarvis,
+    /// Require custom wake name (auto-enforced when Discord/KOOK/YY voice chat is active).
+    WakeNameOnly,
+    /// Optional push-to-talk fallback for noisy speaker environments.
+    PushToTalk,
+}
+
+/// Companion personality tone (MUST NEVER alter factual game mechanics/values).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonaTone {
+    PureTool,
+    GentleBuddy,
+    TsundereTease,
+    SavageRoast,
+    ClaudeGentle,
+    QwenLively,
+    GeminiQuirky,
+    GlmFox,
+    KimiMoon,
+    LlamaSleepy,
+    ThanosBro,
+    Custom,
+}
+
+impl PersonaTone {
+    pub(crate) fn into_selectable_companion(self) -> Self {
+        if self == Self::PureTool {
+            Self::TsundereTease
+        } else {
+            self
+        }
+    }
+
+    /// Stable snake_case identifier matching serde representation and character roster IDs.
+    pub fn as_id(&self) -> &'static str {
+        match self {
+            Self::PureTool => "pure_tool",
+            Self::GentleBuddy => "gentle_buddy",
+            Self::TsundereTease => "tsundere_tease",
+            Self::SavageRoast => "savage_roast",
+            Self::ClaudeGentle => "claude_gentle",
+            Self::QwenLively => "qwen_lively",
+            Self::GeminiQuirky => "gemini_quirky",
+            Self::GlmFox => "glm_fox",
+            Self::KimiMoon => "kimi_moon",
+            Self::LlamaSleepy => "llama_sleepy",
+            Self::ThanosBro => "thanos_bro",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+/// Spoiler policy for exploration vs. boss fights.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpoilerPolicy {
+    /// Progressive disclosure: warn irreversible traps/missables first, never spoil plot.
+    ProgressiveAntiTrap,
+    /// Direct full guide answers.
+    DirectFull,
+}
+
+/// Local vs. cloud ASR execution mode (strict 0 MB VRAM invariant in local mode).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AsrRuntimeMode {
+    /// CPU-only Silero VAD + SenseVoiceSmall int8 (<= 2 threads, BELOW_NORMAL priority).
+    LocalCpuLowPriority,
+    /// Use local SenseVoice first during a session, and cloud ASR when it is unavailable or fails.
+    CloudLightFallback,
+}
+
+fn default_ptt_hotkey() -> String {
+    "F8".to_string()
+}
+
+fn default_stop_hotkey() -> String {
+    "F9".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioConfig {
+    pub mode: ListeningMode,
+    pub wake_name: String,
+    pub audio_ducking_enabled: bool,
+    pub ducking_percent: u8,
+    pub earcon_enabled: bool,
+    pub auto_protect_coop_voice: bool,
+    #[serde(default = "default_ptt_hotkey")]
+    pub ptt_hotkey: String,
+    #[serde(default = "default_stop_hotkey")]
+    pub stop_hotkey: String,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            mode: ListeningMode::AutoJarvis,
+            wake_name: "贾维斯".to_string(),
+            audio_ducking_enabled: true,
+            ducking_percent: 35,
+            earcon_enabled: true,
+            auto_protect_coop_voice: true,
+            ptt_hotkey: default_ptt_hotkey(),
+            stop_hotkey: default_stop_hotkey(),
+        }
+    }
+}
+
+fn default_proactive_radar() -> bool {
+    true
+}
+
+fn default_proactive_radar_range_m() -> u32 {
+    115
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomCompanion {
+    pub name: String,
+    pub fish_voice_id: String,
+    pub artwork_id: String,
+}
+
+impl CustomCompanion {
+    pub(crate) fn is_valid(&self) -> bool {
+        let name = self.name.trim();
+        !name.is_empty()
+            && name.chars().count() <= 24
+            && !name.chars().any(char::is_control)
+            && self.fish_voice_id.len() == 32
+            && self.fish_voice_id.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.artwork_id.len() == 32
+            && self.artwork_id.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonaConfig {
+    pub tone: PersonaTone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_companion: Option<CustomCompanion>,
+    pub spoiler_policy: SpoilerPolicy,
+    pub death_tease_enabled: bool,
+    pub death_tease_cooldown_secs: u32,
+    #[serde(default = "default_proactive_radar")]
+    pub proactive_radar_enabled: bool,
+    #[serde(default = "default_proactive_radar_range_m")]
+    pub proactive_radar_range_m: u32,
+}
+
+impl PersonaConfig {
+    pub(crate) fn normalize_selection(&mut self) {
+        self.tone = self.tone.clone().into_selectable_companion();
+        if self.custom_companion.as_ref().is_some_and(|profile| !profile.is_valid()) {
+            self.custom_companion = None;
+        }
+        if self.tone == PersonaTone::Custom && self.custom_companion.is_none() {
+            self.tone = PersonaTone::TsundereTease;
+        }
+    }
+}
+
+impl Default for PersonaConfig {
+    fn default() -> Self {
+        Self {
+            tone: PersonaTone::TsundereTease,
+            custom_companion: None,
+            spoiler_policy: SpoilerPolicy::ProgressiveAntiTrap,
+            death_tease_enabled: false,
+            death_tease_cooldown_secs: 300,
+            proactive_radar_enabled: true,
+            proactive_radar_range_m: 115,
+        }
+    }
+}
+
+#[cfg(test)]
+mod persona_tests {
+    use super::*;
+
+    #[test]
+    fn retired_tool_selection_loads_as_the_default_companion() {
+        let saved = serde_json::from_str::<PersonaTone>("\"pure_tool\"").unwrap();
+        assert_eq!(saved.into_selectable_companion(), PersonaConfig::default().tone);
+        assert_eq!(PersonaTone::KimiMoon.into_selectable_companion(), PersonaTone::KimiMoon);
+    }
+}
+
+fn default_tts_model() -> String {
+    "FunAudioLLM/CosyVoice2-0.5B".to_string()
+}
+
+fn default_tts_voice() -> String {
+    "auto".to_string()
+}
+
+fn default_asr_base_url() -> String {
+    "https://api.siliconflow.cn/v1".to_string()
+}
+
+fn default_asr_model() -> String {
+    "FunAudioLLM/SenseVoiceSmall".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiProviderConfig {
+    pub base_url: String,
+    pub vision_model: String,
+    pub tts_provider: String,
+    #[serde(default)]
+    pub tts_base_url: String,
+    #[serde(default = "default_tts_model")]
+    pub tts_model: String,
+    #[serde(default = "default_tts_voice")]
+    pub tts_voice: String,
+    #[serde(default)]
+    pub character_voice_overrides: HashMap<String, String>,
+    #[serde(default)]
+    pub tts_api_key_configured: bool,
+    pub asr_mode: AsrRuntimeMode,
+    #[serde(default = "default_asr_base_url")]
+    pub asr_base_url: String,
+    #[serde(default = "default_asr_model")]
+    pub asr_model: String,
+    #[serde(default)]
+    pub asr_api_key_configured: bool,
+    /// Security invariant: snapshots never return raw API secrets, only presence status.
+    pub api_key_configured: bool,
+}
+
+impl Default for ApiProviderConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            vision_model: "deepseek-flash".to_string(),
+            tts_provider: "edge-tts".to_string(),
+            tts_base_url: String::new(),
+            tts_model: default_tts_model(),
+            tts_voice: default_tts_voice(),
+            character_voice_overrides: HashMap::new(),
+            tts_api_key_configured: false,
+            asr_mode: AsrRuntimeMode::LocalCpuLowPriority,
+            asr_base_url: default_asr_base_url(),
+            asr_model: default_asr_model(),
+            asr_api_key_configured: false,
+            api_key_configured: false,
+        }
+    }
+}
+
+fn default_elden_ring_mod_launcher_path() -> String {
+    r"D:\ModEngine-2.1.0.0-win64\launchmod_eldenring.bat".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveIntegrationConfig {
+    pub auto_detect_steam_vdf: bool,
+    pub elden_ring_save_path: String,
+    pub phantom_blade_zero_save_dir: String,
+    #[serde(default = "default_elden_ring_mod_launcher_path")]
+    pub elden_ring_mod_launcher_path: String,
+    pub pvp_auto_sleep_enabled: bool,
+    pub live_search_whitelist_enabled: bool,
+}
+
+impl Default for SaveIntegrationConfig {
+    fn default() -> Self {
+        Self {
+            auto_detect_steam_vdf: true,
+            elden_ring_save_path: String::new(),
+            phantom_blade_zero_save_dir: String::new(),
+            elden_ring_mod_launcher_path: default_elden_ring_mod_launcher_path(),
+            pvp_auto_sleep_enabled: true,
+            live_search_whitelist_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AdvancedSettings {
+    pub api: ApiProviderConfig,
+    pub save: SaveIntegrationConfig,
+    #[serde(default)]
+    pub player_preferences: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VoicePhase {
+    Idle,
+    Listening,
+    Transcribing,
+    Retrieving,
+    PreparingSpeech,
+    Speaking,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GameAttachStatus {
+    NoGame,
+    Attached {
+        game_id: String,
+        display_name: String,
+        save_tier: String,
+    },
+    PausedForPvp {
+        process_name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewsReference {
+    pub title: String,
+    pub source: String,
+    pub published_date: String,
+    pub url: String,
+    pub official: bool,
+    pub cached: bool,
+    pub fetched_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QaEvidenceRecord {
+    pub id: String,
+    pub timestamp_ms: u64,
+    pub question: String,
+    pub answer: String,
+    pub screenshot_thumb_path: Option<String>,
+    pub evidence_sources: Vec<String>,
+    pub first_token_ms: u32,
+    pub refused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<QaFailure>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news_references: Vec<NewsReference>,
+    #[serde(default)]
+    pub persona_tone: Option<PersonaTone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency: Option<QaLatency>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QaFailure {
+    MissingKey,
+    KeyUnreadable,
+    Authentication,
+    Balance,
+    ServiceAccess,
+    RateLimited,
+    ServiceUnavailable,
+    Connection,
+    RequestFailed,
+    EmptyReply,
+    SpeechRecognition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QaLatency {
+    pub asr_ms: Option<u32>,
+    pub reply_ready_ms: u32,
+    pub playback_start_ms: Option<u32>,
+    #[serde(default)]
+    pub fish_streaming: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FishVoiceOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EnvironmentHealthReport {
+    pub api_key_ready: bool,
+    pub mod_launcher_ready: bool,
+    pub mod_dll_ready: bool,
+    pub telemetry_live: bool,
+    pub save_synced: bool,
+    pub voice_cache_ready: bool,
+    pub boss_db_count: usize,
+    pub quest_db_count: usize,
+    pub item_db_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySuggestion {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotStatus {
+    pub running: bool,
+    pub game_status: GameAttachStatus,
+    pub hdr_tonemap_active: bool,
+    pub coop_voice_active: bool,
+    pub last_capture_summary: Option<String>,
+    pub voice_phase: VoicePhase,
+    pub mic_level: f32,
+    pub cpu_percent_estimate: f32,
+    pub vram_mb: u32,
+    pub audio_config: AudioConfig,
+    pub persona_config: PersonaConfig,
+    pub advanced_settings: AdvancedSettings,
+    pub save_summary: Option<SaveProgressSummary>,
+    #[serde(default)]
+    pub live_telemetry: Option<LiveTelemetrySnapshot>,
+    pub wiki_entry_count: usize,
+    pub death_count: u32,
+    #[serde(default)]
+    pub conversation_turns: usize,
+    #[serde(default)]
+    pub memory_suggestion: Option<MemorySuggestion>,
+    #[serde(default)]
+    pub mimo_master_personas: Vec<String>,
+    #[serde(default)]
+    pub fish_voice_options: HashMap<String, Vec<FishVoiceOption>>,
+    #[serde(default)]
+    pub last_tts_notice: Option<String>,
+    #[serde(default)]
+    pub last_launcher_notice: Option<String>,
+    #[serde(default)]
+    pub prewarm_cached_count: usize,
+    #[serde(default)]
+    pub prewarm_total_count: usize,
+    #[serde(default)]
+    pub env_health: EnvironmentHealthReport,
+    pub recent_qa: Vec<QaEvidenceRecord>,
+}
+
+/// Commands accepted by `jarvis-core` from any UI shell or plugin host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
+pub enum CoreCommand {
+    StartSession,
+    StopSession,
+    UpdateAudioConfig(AudioConfig),
+    UpdatePersonaConfig(PersonaConfig),
+    SaveCustomCompanion(CustomCompanion),
+    UpdateAdvancedSettings {
+        settings: AdvancedSettings,
+        new_api_key: Option<String>,
+        #[serde(default)]
+        new_tts_api_key: Option<String>,
+        #[serde(default)]
+        new_asr_api_key: Option<String>,
+    },
+    InterruptSpeech,
+    ClearConversation,
+    UpdatePlayerPreferences(String),
+    ResolveMemorySuggestion { id: String, accept: bool },
+    AskTextQuestion {
+        question: String,
+        include_screenshot: bool,
+        #[serde(default)]
+        image_base64: Option<String>,
+    },
+    TestEarcon,
+    TestScreenCapture,
+    TestDeathTease,
+    PreviewPersonaVoice,
+    PrewarmPersonaVoiceCache,
+    ClearPersonaVoiceCache,
+    SyncSaveNow,
+    ReloadKnowledgeBase,
+    LaunchEldenRingMod,
+    GetSnapshotStatus,
+}
+
+/// Real-time events pushed from `jarvis-core` to any subscribed shell/plugin host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", content = "payload", rename_all = "snake_case")]
+pub enum CoreEvent {
+    ConversationTurnsChanged(usize),
+    ConversationStorageFailed,
+    ConversationStorageRecovered,
+    MemorySuggestionChanged(Option<MemorySuggestion>),
+    PlayerPreferencesUpdated(String),
+    QaPlaybackStarted {
+        id: String,
+        playback_start_ms: u32,
+        #[serde(default)]
+        fish_streaming: bool,
+    },
+    GameStateChanged(GameAttachStatus),
+    SaveSynced {
+        game_id: String,
+        summary: String,
+        synced_at_ms: u64,
+    },
+    TelemetryUpdated(Option<LiveTelemetrySnapshot>),
+    VoicePhaseChanged {
+        phase: VoicePhase,
+        mic_level: f32,
+    },
+    DiagnosticsUpdated {
+        hdr_tonemap_active: bool,
+        coop_voice_active: bool,
+        last_capture_summary: Option<String>,
+        #[serde(default)]
+        last_tts_notice: Option<String>,
+        #[serde(default)]
+        prewarm_cached_count: usize,
+        #[serde(default)]
+        prewarm_total_count: usize,
+    },
+    QaCompleted(QaEvidenceRecord),
+}

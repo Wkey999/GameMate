@@ -1,0 +1,716 @@
+/*
+ * GameMate 应用样式
+ * 只引用 --gm-* 令牌。视觉体系见 src/theme/tokens.css。
+ * 分区：① 基础与氛围背景 ② astryx 组件玻璃化 ③ 应用自有组件 ④ 字幕窗豁免区
+ */
+
+/* ============================================================
+ * ① 基础与氛围背景
+ * ============================================================ */
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--gm-bg);
+  color: var(--gm-text);
+  font-family: var(--gm-font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* 氛围色斑：静态柔和大色斑，让玻璃有东西可模糊（不做动画，零持续开销） */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--gm-ambient-opacity);
+  background:
+    radial-gradient(60% 55% at 12% 0%, var(--gm-ambient-1) 0%, transparent 70%),
+    radial-gradient(50% 50% at 100% 18%, var(--gm-ambient-2) 0%, transparent 72%),
+    radial-gradient(55% 50% at 55% 110%, var(--gm-ambient-3) 0%, transparent 72%);
+}
+
+/* 噪点纹理：极淡的单层固定覆盖，消除大面积色块的色带 */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  opacity: var(--gm-noise-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* 主题切换的 300ms 过渡（由 ThemeProvider 临时挂/摘类，不常驻） */
+.gm-theme-switching,
+.gm-theme-switching * {
+  transition:
+    background-color var(--gm-dur-base) var(--gm-ease),
+    color var(--gm-dur-base) var(--gm-ease),
+    border-color var(--gm-dur-base) var(--gm-ease) !important;
+}
+
+/* Astryx TextInput 的外框已通过 :focus-within 标记焦点。 */
+:where(button, input, select, textarea, [tabindex]):not(:where(.astryx-text-input input)):focus-visible {
+  outline: 2px solid var(--gm-accent);
+  outline-offset: 2px;
+  border-radius: var(--gm-radius-sm);
+}
+
+/* Slim themed scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--gm-scrollbar);
+  border-radius: var(--gm-radius-full);
+  transition: background-color var(--gm-dur-fast) var(--gm-ease);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gm-scrollbar-hover);
+}
+
+/* ============================================================
+ * ② astryx 组件玻璃化（令牌负责颜色，这里只加质感层）
+ * ============================================================ */
+
+/* 侧栏：大面积玻璃，小半径模糊（开销 ∝ 面积 × 半径） */
+.astryx-layout-panel {
+  background: var(--gm-glass);
+  -webkit-backdrop-filter: var(--gm-backdrop-sm);
+  backdrop-filter: var(--gm-backdrop-sm);
+  box-shadow:
+    inset -1px 0 0 var(--gm-border),
+    inset 0 1px 0 var(--gm-highlight);
+  transition: background-color var(--gm-dur-base) var(--gm-ease);
+}
+
+/* 内容窗格统一提供模糊，卡片只叠加着色与高光 */
+.astryx-card[data-variant='default'] {
+  background: var(--gm-glass-card);
+  border-color: var(--gm-glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--gm-highlight),
+    var(--gm-shadow-md);
+  transition:
+    background-color var(--gm-dur-base) var(--gm-ease),
+    border-color var(--gm-dur-base) var(--gm-ease),
+    box-shadow var(--gm-dur-fast) var(--gm-ease);
+}
+
+/* 主按钮：渐变高光 + 强调色光晕 + 悬停微抬 + 按下回弹 */
+.astryx-button[data-variant='primary']:not([aria-disabled='true']):not(:disabled) {
+  background-image: linear-gradient(180deg, var(--gm-accent-hi), var(--gm-accent));
+  box-shadow:
+    inset 0 1px 0 var(--gm-accent-highlight),
+    var(--gm-shadow-accent);
+  transition:
+    transform var(--gm-dur-fast) var(--gm-ease),
+    box-shadow var(--gm-dur-fast) var(--gm-ease);
+}
+
+.astryx-button[data-variant='primary']:not([aria-disabled='true']):not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.astryx-button[data-variant='primary']:not([aria-disabled='true']):not(:disabled):active {
+  transform: translateY(0) scale(0.985);
+}
+
+/* 次级 / 幽灵按钮：统一缓动 */
+.astryx-button {
+  transition:
+    background-color var(--gm-dur-fast) var(--gm-ease),
+    border-color var(--gm-dur-fast) var(--gm-ease),
+    color var(--gm-dur-fast) var(--gm-ease),
+    transform var(--gm-dur-fast) var(--gm-ease);
+}
+
+/* 排版细节：标题收紧字距，徽标与计数用等宽数字防跳动 */
+.astryx-heading {
+  letter-spacing: var(--gm-tracking-heading);
+}
+
+.astryx-badge,
+.astryx-token {
+  font-variant-numeric: var(--gm-numeric-variant);
+  letter-spacing: 0.01em;
+}
+
+/* 分隔线：极细发丝线 */
+.astryx-divider {
+  opacity: 0.8;
+}
+
+/* 系统关闭动画效果：停掉所有循环与过渡动画 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================================
+ * ③ 应用自有组件 —— 窗口骨架（侧栏通栏 + 内嵌内容窗格）
+ * ============================================================ */
+
+.gm-shell {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  /* 全窗统一材质底色：亚克力之上先铺这一层，透明区域共享同一色温 */
+  background: var(--gm-window-tint);
+  transition: background-color var(--gm-dur-base) var(--gm-ease);
+}
+
+/* 侧栏不再单独着色，全窗 tint 已统一色温；这里只做悬停区域的那层"浅一档" */
+.gm-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px 10px 12px;
+}
+
+.gm-sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 16px;
+}
+
+.gm-sidebar-title {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--gm-text);
+}
+
+.gm-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.gm-sidebar-footer {
+  padding-top: 8px;
+}
+
+/* 内容窗格：内嵌于窗口，圆角 + 发丝描边 + 顶部高光，是玻璃层次里的"上面一层" */
+.gm-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 10px 10px 10px 0;
+  border-radius: var(--gm-radius-lg);
+  overflow: hidden;
+  background: var(--gm-glass-card);
+  -webkit-backdrop-filter: var(--gm-backdrop);
+  backdrop-filter: var(--gm-backdrop);
+  border: 1px solid var(--gm-border);
+  box-shadow:
+    inset 0 1px 0 var(--gm-highlight),
+    var(--gm-shadow-lg);
+  transition:
+    background-color var(--gm-dur-base) var(--gm-ease),
+    border-color var(--gm-dur-base) var(--gm-ease);
+}
+
+/* 系统材质模式：模糊由原生亚克力完成，页面内不再叠加 backdrop-filter（省 GPU） */
+html[data-material='system']:not([data-perf='low']) body {
+  background: transparent;
+}
+
+html[data-material='system']:not([data-perf='low']) .gm-pane {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-material='system'] body::before {
+  opacity: calc(var(--gm-ambient-opacity) * 0.5);
+}
+
+/* 工具栏：大标题 + 右侧状态与动作 */
+.gm-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 52px;
+  padding: 0 20px;
+  flex-shrink: 0;
+}
+
+.gm-toolbar-title {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--gm-text);
+}
+
+.gm-toolbar-trailing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gm-toolbar-phase {
+  font-size: 12.5px;
+  color: var(--gm-text-2);
+  margin-right: 6px;
+}
+
+.gm-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--gm-radius-full);
+  border: none;
+  background: transparent;
+  color: var(--gm-text-2);
+  cursor: pointer;
+  transition:
+    background-color var(--gm-dur-fast) var(--gm-ease),
+    color var(--gm-dur-fast) var(--gm-ease),
+    transform var(--gm-dur-fast) var(--gm-ease);
+}
+
+.gm-icon-btn:hover {
+  background: var(--gm-hover-strong);
+  color: var(--gm-text);
+}
+
+.gm-icon-btn:active {
+  transform: scale(0.92);
+}
+
+/* 自绘窗口控制：标题栏区域透明，按钮贴在窗格右上角 */
+.gm-caption {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  margin: 0 -20px 0 4px;
+}
+
+.gm-caption-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  border: none;
+  background: transparent;
+  color: var(--gm-text-2);
+  cursor: pointer;
+  transition: background-color var(--gm-dur-fast) var(--gm-ease);
+}
+
+.gm-caption-btn:hover {
+  background: var(--gm-hover-strong);
+  color: var(--gm-text);
+}
+
+.gm-caption-btn.is-close:hover {
+  background: var(--gm-danger);
+  color: var(--gm-on-accent);
+}
+
+.gm-caption-btn:active {
+  opacity: 0.7;
+}
+
+/* 内容区：切页时淡入 + 轻微上浮 */
+.gm-pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 20px 20px;
+  animation: gm-pane-enter 360ms var(--gm-ease) both;
+}
+
+.gm-pane-body.is-fixed {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.gm-pane-body.is-fixed > * {
+  flex: 1;
+  min-height: 0;
+}
+
+@keyframes gm-pane-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Sidebar navigation：图标 + 文案 + 徽标，选中态为填充胶囊（无边框） */
+.gm-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--gm-text);
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  cursor: pointer;
+  transition:
+    background-color var(--gm-dur-fast) var(--gm-ease),
+    color var(--gm-dur-fast) var(--gm-ease);
+  text-align: left;
+}
+
+.gm-nav-btn > svg {
+  color: var(--gm-accent);
+  transition: transform var(--gm-dur-fast) var(--gm-ease);
+}
+
+.gm-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gm-nav-btn:hover {
+  background: var(--gm-hover-strong);
+}
+
+.gm-nav-btn:hover > svg {
+  transform: scale(1.08);
+}
+
+.gm-nav-btn.is-active {
+  background: var(--gm-selected);
+  font-weight: 600;
+}
+
+.gm-nav-btn.is-active > svg {
+  color: var(--gm-accent-hi);
+}
+
+/* 3:4 Vertical Standing Hero Card in Partner Hall */
+.gm-hero-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 156px;
+  border-radius: var(--gm-radius-md);
+  overflow: hidden;
+  padding: 0;
+  cursor: pointer;
+  background: var(--gm-glass-card);
+  border: 1px solid var(--gm-border);
+  box-shadow: var(--gm-shadow-md);
+  transition:
+    transform var(--gm-dur-fast) var(--gm-ease),
+    box-shadow var(--gm-dur-fast) var(--gm-ease),
+    border-color var(--gm-dur-fast) var(--gm-ease);
+  text-align: left;
+  color: var(--gm-text);
+}
+
+button.gm-hero-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--gm-border-strong);
+  box-shadow: var(--gm-shadow-lg);
+}
+
+.gm-hero-card.gm-roster-placeholder {
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
+.gm-hero-card.gm-custom-companion-tile {
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+dialog.gm-custom-companion-dialog,
+dialog.gm-game-launcher-dialog {
+  background: var(--gm-glass-card-solid);
+}
+
+.gm-companion-art-field {
+  padding: var(--spacing-2) var(--spacing-3);
+  background: var(--gm-glass-card);
+  border: 1px solid var(--gm-border-subtle);
+  border-radius: var(--gm-radius-md);
+}
+
+.gm-companion-art-preview {
+  width: 2.75rem;
+  height: 2.75rem;
+  object-fit: contain;
+  border-radius: var(--gm-radius-md);
+}
+
+.gm-companion-art-preview.is-avatar,
+/* 像素图素材是高清位图（-pixel-hd），缩小显示用平滑缩放才锐利；
+   pixelated 只适合放大低分辨率图，这里不启用。类名保留用于立绘 hover 缩放豁免。 */
+.gm-pixel-avatar {
+  image-rendering: auto;
+}
+
+.gm-hero-card .gm-hero-portrait {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  transition: transform 240ms var(--gm-ease);
+  pointer-events: none;
+}
+
+button.gm-hero-card:hover .gm-hero-portrait:not(.gm-pixel-avatar) {
+  transform: scale(1.04);
+}
+
+/* 名牌：底部深色渐变遮罩，保证两版主题下白字都可读 */
+.gm-hero-card-nameplate {
+  position: relative;
+  z-index: 2;
+  padding: 24px 10px 10px;
+  background: linear-gradient(
+    to top,
+    var(--gm-nameplate-scrim) 0%,
+    var(--gm-nameplate-scrim-soft) 55%,
+    transparent 100%
+  );
+  color: var(--gm-text-on-image);
+  text-shadow: 0 1px 2px var(--gm-scrim);
+}
+
+/* Subtle interactive button cards */
+.gm-mini-partner-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--gm-radius-md);
+  border: 1px solid var(--gm-border);
+  background: var(--gm-fill-muted);
+  color: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--gm-dur-fast) var(--gm-ease),
+    border-color var(--gm-dur-fast) var(--gm-ease),
+    transform var(--gm-dur-fast) var(--gm-ease);
+  text-align: left;
+}
+
+.gm-mini-partner-btn:hover {
+  background: var(--gm-hover-strong);
+  border-color: var(--gm-border-strong);
+  transform: translateY(-1px);
+}
+
+/* 头像内圈留 1px 亮边，像素图在圆形裁切下更立体清晰 */
+.gm-mini-partner-btn img {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+.gm-home-col {
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.gm-home-col > * {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/*
+ * ===== ④ 字幕窗豁免区 =====
+ * 以下 .gm-subtitle-* 样式属于独立的全透明字幕窗口，永远压在游戏画面上，
+ * 不跟应用主题走，保留写死颜色与描边阴影。
+ */
+
+/* Transparent non-interactive bottom-center movie subtitle overlay */
+html.gm-subtitle-mode,
+body.gm-subtitle-mode,
+body.gm-subtitle-mode #root {
+  background: transparent !important;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* 字幕窗不要氛围色斑与噪点 */
+body.gm-subtitle-mode::before,
+body.gm-subtitle-mode::after {
+  content: none;
+}
+
+.gm-subtitle-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 24px 12px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.gm-subtitle-card {
+  max-width: 880px;
+  padding: 6px 16px 8px;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: rgba(248, 250, 252, 0.84);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 220ms ease, transform 220ms ease;
+  pointer-events: none;
+}
+
+.gm-subtitle-card.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.gm-subtitle-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+  font-weight: 400;
+  opacity: 0.92;
+  color: rgba(226, 232, 240, 0.78);
+  text-shadow:
+    -1px -1px 0 rgba(0, 0, 0, 0.88),
+    1px -1px 0 rgba(0, 0, 0, 0.88),
+    -1px 1px 0 rgba(0, 0, 0, 0.88),
+    1px 1px 0 rgba(0, 0, 0, 0.88),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gm-subtitle-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--gm-radius-full);
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  opacity: 0.88;
+  flex-shrink: 0;
+}
+
+.gm-subtitle-line {
+  font-size: 18px;
+  line-height: 1.45;
+  font-weight: 400;
+  text-align: center;
+  letter-spacing: 0.015em;
+  color: rgba(255, 255, 255, 0.9);
+  text-shadow:
+    -1px -1px 0 rgba(0, 0, 0, 0.88),
+    1px -1px 0 rgba(0, 0, 0, 0.88),
+    -1px 1px 0 rgba(0, 0, 0, 0.88),
+    1px 1px 0 rgba(0, 0, 0, 0.88),
+    0 2px 6px rgba(0, 0, 0, 0.95);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ===== 字幕窗豁免区结束 ===== */
+
+/* Compact inline subtitle tuner controls on main deck */
+.gm-sub-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--gm-text-2);
+  font-variant-numeric: var(--gm-numeric-variant);
+}
+
+.gm-sub-slider {
+  width: 64px;
+  height: 4px;
+  accent-color: var(--gm-accent);
+  cursor: pointer;
+}
+
+.gm-sub-weight-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--gm-border-subtle);
+  background: transparent;
+  color: var(--gm-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color var(--gm-dur-fast) var(--gm-ease),
+    border-color var(--gm-dur-fast) var(--gm-ease),
+    color var(--gm-dur-fast) var(--gm-ease);
+}
+
+.gm-sub-weight-btn.is-active {
+  background: var(--gm-selected);
+  border-color: var(--gm-selected-border);
+  color: var(--gm-text);
+}

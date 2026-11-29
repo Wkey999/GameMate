@@ -1,0 +1,197 @@
+/*
+ * GameMate 设计令牌 —— 「Obsidian / Porcelain」双主题
+ *
+ * 规则：
+ * - 组件层只允许引用 --gm-* 变量，禁止写死颜色 / 圆角 / 时长。
+ * - 颜色用 light-dark()，长度、透明度和阴影由主题选择器切换。
+ * - 层级亮度表（夜间）：底 > 侧栏 > 卡片 > 浮层，越靠上越亮、描边越亮。
+ * - 降级是一组令牌：根节点 data-perf="low" 时整组切换成实色、零模糊。
+ * - 字幕窗（html.gm-subtitle-mode）是独立透明窗口，不跟主题，见 app.css 豁免注释。
+ */
+
+/*
+ * 注意：不要在这里写 color-scheme。--gm-* 在 :root 声明，light-dark() 按 <html> 的
+ * color-scheme 解析，而后者由 astryx reset.css 根据 data-theme 设置
+ * （:where() 零权重，任何 :root 规则都会覆盖它，导致夜间模式被解析成白天）。
+ */
+:root {
+  /* ================= 背景 ================= */
+  --gm-bg: light-dark(#eef2f8, #07080c);
+  --gm-bg-solid: light-dark(#eef2f8, #0b0d12);
+
+  /* 氛围色斑（静态，不做动画）：让玻璃有东西可模糊，是质感的前提 */
+  --gm-ambient-1: light-dark(rgba(118, 168, 255, 0.38), rgba(74, 96, 235, 0.24));
+  --gm-ambient-2: light-dark(rgba(190, 168, 255, 0.32), rgba(136, 78, 222, 0.15));
+  --gm-ambient-3: light-dark(rgba(255, 206, 178, 0.30), rgba(18, 150, 160, 0.11));
+  --gm-ambient-opacity: 1;
+
+  /* ================= 玻璃层级 ================= */
+  /* 全窗材质底色：压在原生亚克力上的统一 tint，让所有透明区域共享同一色温（vibrancy 的关键） */
+  --gm-window-tint: light-dark(rgba(243, 246, 251, 0.62), rgba(10, 11, 16, 0.58));
+  --gm-glass: light-dark(rgba(255, 255, 255, 0.42), rgba(20, 22, 30, 0.42)); /* 侧栏 / 大面积 */
+  --gm-glass-solid: light-dark(#f7f9fc, #14161c);
+  --gm-glass-card: light-dark(rgba(255, 255, 255, 0.78), rgba(28, 30, 39, 0.72)); /* 内容卡片 */
+  --gm-glass-card-solid: light-dark(#ffffff, #1a1c24);
+  --gm-glass-strong: light-dark(rgba(255, 255, 255, 0.92), rgba(32, 35, 44, 0.9)); /* 浮层 */
+  --gm-glass-border: light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.08));
+  --gm-highlight: light-dark(rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.1)); /* 顶部内高光 */
+
+  --gm-fill-muted: light-dark(rgba(15, 23, 42, 0.04), rgba(255, 255, 255, 0.045));
+  /* 系统材质模式下压在侧栏上的着色：保证自家文字可读，不会把后面的应用看得太清 */
+  --gm-sidebar-tint: light-dark(rgba(243, 246, 251, 0.6), rgba(11, 12, 17, 0.6));
+
+  /* ================= 文字 ================= */
+  --gm-text: light-dark(#0f172a, #f3f5f9);
+  --gm-text-2: light-dark(#475569, #a6b0c2);
+  --gm-text-3: light-dark(#7a889d, #6c7686);
+
+  /* ================= 强调色（填充 / 文字 / 其上文字 三分） ================= */
+  --gm-accent: light-dark(#1f6fe8, #5b9dff);
+  --gm-accent-text: light-dark(#1a5cc8, #8fbeff);
+  --gm-on-accent: light-dark(#ffffff, #0a0c12);
+  --gm-accent-hi: light-dark(#1a5cc8, #86b8ff); /* 与主按钮文字保持对比度 */
+  --gm-accent-glow: light-dark(rgba(31, 111, 232, 0.28), rgba(91, 157, 255, 0.32));
+  --gm-accent-highlight: light-dark(rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.22)); /* 主按钮顶部高光 */
+
+  /* ================= 交互态 ================= */
+  --gm-hover: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.06));
+  --gm-hover-strong: light-dark(rgba(15, 23, 42, 0.085), rgba(255, 255, 255, 0.1));
+  --gm-active: light-dark(rgba(15, 23, 42, 0.09), rgba(255, 255, 255, 0.12));
+  --gm-selected: light-dark(rgba(31, 111, 232, 0.12), rgba(91, 157, 255, 0.16));
+  --gm-selected-border: light-dark(rgba(31, 111, 232, 0.32), rgba(91, 157, 255, 0.36));
+
+  /* ================= 语义状态（不随壁纸/基调漂移） ================= */
+  --gm-success: light-dark(#15803d, #4ade80);
+  --gm-success-bg: light-dark(rgba(21, 128, 61, 0.12), rgba(74, 222, 128, 0.14));
+  --gm-warning: light-dark(#b45309, #fbbf24);
+  --gm-warning-bg: light-dark(rgba(180, 83, 9, 0.12), rgba(251, 191, 36, 0.14));
+  --gm-danger: light-dark(#dc2626, #f87171);
+  --gm-danger-bg: light-dark(rgba(220, 38, 38, 0.12), rgba(248, 113, 113, 0.14));
+  --gm-info: light-dark(#0369a1, #60a5fa);
+  --gm-info-bg: light-dark(rgba(3, 105, 161, 0.12), rgba(96, 165, 250, 0.14));
+
+  /* ================= 描边 / 遮罩 / 模糊 ================= */
+  --gm-border: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.08));
+  --gm-border-subtle: light-dark(rgba(15, 23, 42, 0.12), rgba(148, 163, 184, 0.16));
+  --gm-border-strong: light-dark(rgba(15, 23, 42, 0.26), rgba(148, 163, 184, 0.4));
+  --gm-scrollbar: light-dark(rgba(15, 23, 42, 0.22), rgba(148, 163, 184, 0.2));
+  --gm-scrollbar-hover: light-dark(rgba(15, 23, 42, 0.42), rgba(148, 163, 184, 0.4));
+  --gm-scrim: light-dark(rgba(15, 23, 42, 0.35), rgba(0, 0, 0, 0.5));
+
+  /* 模糊：大面积小半径、卡片中、浮层强（开销 ∝ 面积 × 半径） */
+  --gm-blur: 22px;
+  --gm-blur-sm: 12px;
+  --gm-blur-lg: 36px;
+  --gm-saturate: 180%;
+  --gm-noise-opacity: 0.028;
+  --gm-backdrop: blur(var(--gm-blur)) saturate(var(--gm-saturate));
+  --gm-backdrop-sm: blur(var(--gm-blur-sm)) saturate(var(--gm-saturate));
+
+  /* ================= 阴影 ================= */
+  --gm-shadow-sm: 0 1px 2px light-dark(rgba(16, 24, 40, 0.05), rgba(0, 0, 0, 0.5));
+  --gm-shadow-md: var(--gm-shadow-md-offset) light-dark(rgba(16, 24, 40, 0.04), rgba(20, 35, 70, 0.22));
+  --gm-shadow-lg: var(--gm-shadow-lg-offset) light-dark(rgba(16, 24, 40, 0.05), rgba(25, 40, 85, 0.28));
+  --gm-shadow-md-offset: 0 1px 2px;
+  --gm-shadow-lg-offset: 0 2px 6px;
+  --gm-shadow-dark: 0 24px 60px -12px rgba(0, 0, 0, 0.65);
+  --gm-shadow-accent: 0 8px 24px -6px var(--gm-accent-glow);
+
+  /* ================= 圆角 ================= */
+  --gm-radius-sm: 10px;
+  --gm-radius-md: 14px;
+  --gm-radius-lg: 18px;
+  --gm-radius-xl: 22px;
+  --gm-radius-full: 999px;
+
+  /* ================= 动效 ================= */
+  --gm-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --gm-dur-fast: 160ms;
+  --gm-dur-base: 260ms;
+
+  /* ================= 字体 ================= */
+  --gm-font: 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI',
+    'Microsoft YaHei', system-ui, sans-serif;
+  --gm-font-numeric: 'Cascadia Mono', ui-monospace, Consolas, monospace;
+  --gm-numeric-variant: tabular-nums;
+  --gm-tracking-heading: -0.015em;
+
+  /* ================= 焦点环 ================= */
+  --gm-focus-ring: 0 0 0 3px light-dark(rgba(31, 111, 232, 0.32), rgba(91, 157, 255, 0.38));
+
+  /* ================= 组件专用派生 ================= */
+  /* 角色立绘底座：光晕向外淡出的落底色（图片底衬，非主题表面） */
+  --gm-hero-fade: light-dark(rgba(238, 242, 250, 0.96), rgba(12, 13, 18, 0.95));
+  /* 立绘名牌：永远压在图片上，两版主题下都保证白字可读 */
+  --gm-nameplate-scrim: rgba(6, 10, 20, 0.94);
+  --gm-nameplate-scrim-soft: rgba(6, 10, 20, 0.72);
+  --gm-text-on-image: rgba(255, 255, 255, 0.94);
+}
+
+:root[data-theme='dark'] {
+  --gm-blur: 26px;
+  --gm-blur-sm: 14px;
+  --gm-blur-lg: 40px;
+  --gm-saturate: 170%;
+  --gm-noise-opacity: 0.045;
+  --gm-shadow-md-offset: 0 10px 30px -12px;
+  --gm-shadow-lg-offset: 0 24px 48px -16px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --gm-blur: 26px;
+    --gm-blur-sm: 14px;
+    --gm-blur-lg: 40px;
+    --gm-saturate: 170%;
+    --gm-noise-opacity: 0.045;
+    --gm-shadow-md-offset: 0 10px 30px -12px;
+    --gm-shadow-lg-offset: 0 24px 48px -16px;
+  }
+}
+
+/* ---------- 与 astryx 的单向映射：GameMate 令牌是唯一事实来源 ---------- */
+[data-astryx-theme='neutral'] {
+  --color-background-body: transparent;
+  --color-background-surface: var(--gm-glass);
+  --color-background-card: var(--gm-glass-card);
+  --color-background-muted: var(--gm-fill-muted);
+  --color-background-popover: var(--gm-glass-strong);
+  --color-border: var(--gm-border);
+  --color-border-emphasized: var(--gm-border-strong);
+  --color-accent: var(--gm-accent);
+  --color-accent-muted: var(--gm-accent-text);
+  --color-on-accent: var(--gm-on-accent);
+  --color-overlay-hover: var(--gm-hover);
+  --color-overlay-pressed: var(--gm-active);
+  --radius-container: var(--gm-radius-md);
+  --radius-element: var(--gm-radius-sm);
+}
+
+/*
+ * ---------- 性能降级：换一组令牌 ----------
+ * 游戏附着且窗口可见时由 App.tsx 挂 data-perf="low"：
+ * 实色表面、零模糊、色斑与噪点关闭。
+ */
+:root[data-perf='low'] {
+  --gm-bg: var(--gm-bg-solid);
+  --gm-glass: var(--gm-glass-solid);
+  --gm-glass-card: var(--gm-glass-card-solid);
+  --gm-glass-strong: var(--gm-glass-card-solid);
+  --gm-ambient-opacity: 0;
+  --gm-noise-opacity: 0;
+  --gm-highlight: transparent;
+}
+
+:root[data-material='system'],
+:root[data-perf='low'] {
+  --gm-backdrop: none;
+  --gm-backdrop-sm: none;
+}
+
+/* 系统关闭动画效果 / 减弱动态：停止循环动画 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --gm-dur-fast: 0ms;
+    --gm-dur-base: 0ms;
+  }
+}

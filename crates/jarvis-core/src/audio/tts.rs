@@ -1,0 +1,2092 @@
+//! Multi-backend interruptible Neural TTS engine with Windows MCI playback & SAPI 5 fallback.
+//!
+//! Backends:
+//! - `edge-tts`: Microsoft Edge Neural TTS (`edge_tts` v7.3.1+ Python sidecar, zero console window)
+//! - `minimax-tts`: MiniMax Cloud `t2a_v2` (0 MB VRAM, high-emotion Chinese AI-niang voices)
+//! - `openai-tts`: OpenAI-compatible `/audio/speech` (SiliconFlow CosyVoice2, OpenAI, GPT-SoVITS, Kokoro)
+//! - `local-sapi` / `local-sherpa`: Windows SAPI 5 offline fallback (`ISpVoice`)
+//!
+//! Playback uses a single dedicated Windows player thread (`jarvis-tts-player`) owning both the
+//! `mciSendStringW` alias `"jarvis_tts"` and COM STA `ISpVoice`, enabling `< 10ms` instant Barge-In stop.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use tracing::{info, warn};
+
+use crate::audio::masters::{load_master_entry, persona_to_master_key, resolve_master_wav};
+use crate::brain::http::{base64_decode, base64_encode, winhttp_post_bytes, winhttp_post_bytes_with_headers};
+use crate::protocol::{ApiProviderConfig, PersonaTone};
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone)]
+pub struct TtsSpeakRequest {
+    pub text: String,
+    pub provider: String,
+    pub voice: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub tone: PersonaTone,
+    pub persistent_cache: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TtsPlayOutcome {
+    pub engine_label: String,
+    pub voice_used: String,
+    pub duration_ms: u64,
+    pub playback_started_at: Option<Instant>,
+    pub fallback_reason: Option<String>,
+}
+
+/// Pre-synthesized audio asset ready for immediate 0ms MCI playback (used by pipelined prefetch).
+#[derive(Debug, Clone)]
+pub struct PreparedTtsAudio {
+    pub path: Option<PathBuf>,
+    pub is_wav: bool,
+    pub engine_label: String,
+    pub voice_used: String,
+    pub persistent: bool,
+    pub fallback_est_ms: u64,
+    pub cleaned_text: String,
+    pub fallback_reason: Option<String>,
+}
+
+enum PlayerMsg {
+    PlayFile {
+        path: PathBuf,
+        is_wav: bool,
+        play_gen: u64,
+        reply_tx: Sender<Result<(u64, Instant), String>>,
+    },
+    PlaySapi {
+        text: String,
+        play_gen: u64,
+        reply_tx: Option<Sender<Instant>>,
+    },
+    Stop,
+    Shutdown,
+}
+
+pub struct TtsHandle {
+    tx: Sender<PlayerMsg>,
+    active_gen: Arc<AtomicU64>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl Default for TtsHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TtsHandle {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let active_gen = Arc::new(AtomicU64::new(0));
+        let thread_gen = Arc::clone(&active_gen);
+        let join_handle = std::thread::Builder::new()
+            .name("jarvis-tts-player".to_string())
+            .spawn(move || {
+                run_player_loop(rx, thread_gen);
+            })
+            .ok();
+        Self {
+            tx,
+            active_gen,
+            join_handle,
+        }
+    }
+
+    pub fn speak(&self, text: &str) {
+        let cleaned = format_text_for_tts_backend(text, "local-sapi", "");
+        if cleaned.is_empty() {
+            return;
+        }
+        let play_gen = self.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.tx.send(PlayerMsg::Stop);
+        let _ = self.tx.send(PlayerMsg::PlaySapi {
+            text: cleaned,
+            play_gen,
+            reply_tx: None,
+        });
+    }
+
+    pub fn stop_now(&self) {
+        self.active_gen.fetch_add(1, Ordering::SeqCst);
+        let _ = self.tx.send(PlayerMsg::Stop);
+    }
+
+    pub(crate) fn playback_generation(&self) -> u64 {
+        self.active_gen.load(Ordering::SeqCst)
+    }
+
+    pub fn synthesize_and_play(&self, req: TtsSpeakRequest) -> TtsPlayOutcome {
+        let play_gen = self.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.tx.send(PlayerMsg::Stop);
+        let prepared = prepare_tts_audio(&req, play_gen);
+        self.play_prepared_audio(prepared, Some(play_gen))
+    }
+
+    /// Play an already-prepared audio file (supports pipelined next-sentence prefetching).
+    pub fn play_prepared_audio(
+        &self,
+        prepared: PreparedTtsAudio,
+        expected_gen: Option<u64>,
+    ) -> TtsPlayOutcome {
+        if prepared.cleaned_text.is_empty() {
+            return TtsPlayOutcome {
+                engine_label: "empty".to_string(),
+                voice_used: String::new(),
+                duration_ms: 0,
+                playback_started_at: None,
+                fallback_reason: None,
+            };
+        }
+
+        let play_gen = match expected_gen {
+            Some(g) => {
+                if self.active_gen.load(Ordering::SeqCst) != g {
+                    if !prepared.persistent {
+                        if let Some(ref p) = prepared.path {
+                            let _ = fs::remove_file(p);
+                        }
+                    }
+                    return TtsPlayOutcome {
+                        engine_label: prepared.engine_label,
+                        voice_used: prepared.voice_used,
+                        duration_ms: 0,
+                        playback_started_at: None,
+                        fallback_reason: Some("interrupted before playback".to_string()),
+                    };
+                }
+                g
+            }
+            None => {
+                let g = self.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = self.tx.send(PlayerMsg::Stop);
+                g
+            }
+        };
+
+        let Some(path) = prepared.path else {
+            let playback_started_at = self.play_sapi_if_current(&prepared.cleaned_text, play_gen);
+            return TtsPlayOutcome {
+                engine_label: prepared.engine_label,
+                voice_used: prepared.voice_used,
+                duration_ms: prepared.fallback_est_ms,
+                playback_started_at,
+                fallback_reason: prepared.fallback_reason,
+            };
+        };
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(PlayerMsg::PlayFile {
+                path: path.clone(),
+                is_wav: prepared.is_wav,
+                play_gen,
+                reply_tx,
+            })
+            .is_ok()
+        {
+            if let Ok(Ok((duration_ms, playback_started_at))) = reply_rx.recv() {
+                if !prepared.persistent {
+                    cleanup_old_cache_files(&path);
+                }
+                let effective_ms = if duration_ms > 0 {
+                    duration_ms
+                } else {
+                    prepared.fallback_est_ms
+                };
+                return TtsPlayOutcome {
+                    engine_label: prepared.engine_label,
+                    voice_used: prepared.voice_used,
+                    duration_ms: effective_ms,
+                    playback_started_at: Some(playback_started_at),
+                    fallback_reason: prepared.fallback_reason,
+                };
+            }
+        }
+
+        let reason = "MCI 音频播放失败，已切换至 SAPI 5 离线兜底".to_string();
+        warn!("{reason}");
+        if !prepared.persistent {
+            let _ = fs::remove_file(&path);
+        }
+        let playback_started_at = self.play_sapi_if_current(&prepared.cleaned_text, play_gen);
+        TtsPlayOutcome {
+            engine_label: "Windows SAPI 5（离线兜底）".to_string(),
+            voice_used: "SAPI5".to_string(),
+            duration_ms: prepared.fallback_est_ms,
+            playback_started_at,
+            fallback_reason: Some(reason),
+        }
+    }
+
+    fn play_sapi_if_current(&self, text: &str, play_gen: u64) -> Option<Instant> {
+        if self.active_gen.load(Ordering::SeqCst) != play_gen {
+            return None;
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx.send(PlayerMsg::PlaySapi {
+            text: text.to_string(),
+            play_gen,
+            reply_tx: Some(reply_tx),
+        }).ok()?;
+        reply_rx.recv_timeout(Duration::from_millis(500)).ok()
+    }
+}
+
+/// Synthesize (or fetch from persistent cache) audio to disk without blocking current playback.
+pub fn prepare_tts_audio(req: &TtsSpeakRequest, file_id: u64) -> PreparedTtsAudio {
+    let formatted = format_text_for_tts_backend(&req.text, &req.provider, &req.model);
+    let trimmed = formatted.as_str();
+    if trimmed.is_empty() {
+        return PreparedTtsAudio {
+            path: None,
+            is_wav: false,
+            engine_label: "empty".to_string(),
+            voice_used: String::new(),
+            persistent: req.persistent_cache,
+            fallback_est_ms: 0,
+            cleaned_text: String::new(),
+            fallback_reason: None,
+        };
+    }
+
+    let provider = req.provider.trim().to_ascii_lowercase();
+    let fallback_est_ms = (trimmed.chars().count() as u64 * 230).clamp(1200, 15_000);
+
+    if provider == "local-sapi" || provider == "local-sherpa" {
+        return PreparedTtsAudio {
+            path: None,
+            is_wav: false,
+            engine_label: "Windows SAPI 5".to_string(),
+            voice_used: "SAPI5".to_string(),
+            persistent: req.persistent_cache,
+            fallback_est_ms,
+            cleaned_text: formatted,
+            fallback_reason: None,
+        };
+    }
+
+    let synth_res: Result<(PathBuf, bool, String, String, Option<String>), String> =
+        if req.persistent_cache {
+            if let Some((hit_path, is_wav, engine_label, voice_used)) =
+                find_existing_persistent_cache(trimmed, req)
+            {
+                info!("TTS persistent cache hit: {}", hit_path.display());
+                Ok((hit_path, is_wav, engine_label, voice_used, None))
+            } else {
+                synthesize_fresh(trimmed, &provider, req, file_id).map(
+                    |(tmp_path, is_wav, engine_label, voice_used, fallback_note)| {
+                        let final_path = if fallback_note.is_none() {
+                            promote_to_persistent_cache(
+                                trimmed,
+                                req,
+                                &tmp_path,
+                                is_wav,
+                                &engine_label,
+                            )
+                            .unwrap_or(tmp_path)
+                        } else {
+                            tmp_path
+                        };
+                        (final_path, is_wav, engine_label, voice_used, fallback_note)
+                    },
+                )
+            }
+        } else {
+            synthesize_fresh(trimmed, &provider, req, file_id)
+        };
+
+    match synth_res {
+        Ok((path, is_wav, engine_label, voice_used, fallback_note)) => PreparedTtsAudio {
+            path: Some(path),
+            is_wav,
+            engine_label,
+            voice_used,
+            persistent: req.persistent_cache && fallback_note.is_none(),
+            fallback_est_ms,
+            cleaned_text: formatted,
+            fallback_reason: fallback_note,
+        },
+        Err(err) => {
+            warn!("Neural TTS ({provider}) synthesis failed, falling back to SAPI 5: {err}");
+            PreparedTtsAudio {
+                path: None,
+                is_wav: false,
+                engine_label: "Windows SAPI 5（离线兜底）".to_string(),
+                voice_used: "SAPI5".to_string(),
+                persistent: req.persistent_cache,
+                fallback_est_ms,
+                cleaned_text: formatted,
+                fallback_reason: Some(err),
+            }
+        }
+    }
+}
+
+/// Split long dynamic LLM answers into balanced sentence chunks for pipelined prefetch TTS playback.
+pub fn split_tts_sentences(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.chars().count() <= 28 {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut raw_parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in trimmed.chars() {
+        current.push(ch);
+        if matches!(ch, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '\n') {
+            let piece = current.trim();
+            if !piece.is_empty() {
+                raw_parts.push(piece.to_string());
+            }
+            current.clear();
+        }
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        raw_parts.push(tail.to_string());
+    }
+
+    if raw_parts.len() <= 1 {
+        return raw_parts;
+    }
+
+    let mut merged: Vec<String> = Vec::new();
+    for part in raw_parts {
+        if let Some(prev) = merged.last_mut() {
+            if prev.chars().count() < 10
+                || (part.chars().count() < 8 && prev.chars().count() + part.chars().count() <= 42)
+            {
+                prev.push_str(&part);
+                continue;
+            }
+        }
+        merged.push(part);
+    }
+
+    if merged.len() >= 2 && merged.last().is_some_and(|s| s.chars().count() < 8) {
+        if let Some(last) = merged.pop() {
+            if let Some(prev) = merged.last_mut() {
+                prev.push_str(&last);
+            }
+        }
+    }
+
+    merged
+}
+
+impl Drop for TtsHandle {
+    fn drop(&mut self) {
+        self.active_gen.fetch_add(1, Ordering::SeqCst);
+        let _ = self.tx.send(PlayerMsg::Shutdown);
+        if let Some(handle) = self.join_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Strip Emoji, pictographs, and Markdown markers before TTS synthesis so symbols are never spoken aloud.
+pub fn sanitize_tts_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+    for ch in input.chars() {
+        let code = ch as u32;
+        let is_emoji_or_sym = (0x1F300..=0x1FAFF).contains(&code)
+            || (0x2600..=0x27BF).contains(&code)
+            || code == 0xFE0F
+            || code == 0xFE0E
+            || code == 0x200D
+            || code == 0x20E3;
+        if is_emoji_or_sym || matches!(ch, '*' | '`' | '#' | '~' | '_') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Convert inline performance tags (`[停顿]`, `[轻笑]`, `[冷笑]`, `[打哈欠]`, `[耳语]`, `[结巴]`, `[笑]`, `[叹气]`)
+/// into native MiniMax Speech 2.8 interjection tags, or clean pauses/stripping for Edge/OpenAI/SAPI.
+pub fn format_text_for_tts_backend(input: &str, provider: &str, model: &str) -> String {
+    let is_minimax_v28 = provider.trim().eq_ignore_ascii_case("minimax-tts")
+        && (model.trim().is_empty()
+            || !model.trim().to_ascii_lowercase().starts_with("speech-")
+            || model.trim().to_ascii_lowercase().starts_with("speech-2.8"));
+
+    let cleaned = sanitize_tts_text(input);
+    let mut text = cleaned;
+
+    let pairs: &[(&str, &str, &str)] = &[
+        ("[轻笑]", " (chuckle) ", " "),
+        ("[冷笑]", " (chuckle) ", " "),
+        ("[笑]", " (laughs) ", " "),
+        ("[打哈欠]", " (yawns) ", " "),
+        ("[叹气]", " (sighs) ", " "),
+        ("[停顿]", "……", "……"),
+        ("[耳语]", " ", " "),
+        ("[结巴]", " ", " "),
+    ];
+
+    for (tag, minimax_rep, plain_rep) in pairs {
+        let rep = if is_minimax_v28 {
+            minimax_rep
+        } else {
+            plain_rep
+        };
+        if text.contains(tag) {
+            text = text.replace(tag, rep);
+        }
+    }
+
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Pure-Rust hex decoder for MiniMax `t2a_v2` inline `data.audio` strings.
+pub fn decode_hex_string(hex: &str) -> Result<Vec<u8>, String> {
+    let trimmed = hex.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !trimmed.len().is_multiple_of(2) {
+        return Err("Hex audio string has odd length".to_string());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Result<u8, String> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        _ => Err(format!("Invalid hex character byte: 0x{b:02x}")),
+    }
+}
+
+/// Resolve character-specific custom voice override if configured, otherwise fallback to manifest Fish ID (for fish-tts) or global `tts_voice`.
+pub fn resolve_effective_voice_override(api: &ApiProviderConfig, tone: &PersonaTone) -> String {
+    let is_fish = api.tts_provider.trim().eq_ignore_ascii_case("fish-tts");
+    if let Some(custom) = api.character_voice_overrides.get(tone.as_id()) {
+        let trimmed = custom.trim();
+        if trimmed.eq_ignore_ascii_case("auto") {
+            return "auto".to_string();
+        }
+        let is_fish_id = trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit());
+        if !trimmed.is_empty() && (is_fish || !is_fish_id) {
+            return trimmed.to_string();
+        }
+    }
+    let global_voice = api.tts_voice.trim();
+    if is_fish && (global_voice.is_empty() || global_voice.eq_ignore_ascii_case("auto"))
+    {
+        if let Some(entry) = load_master_entry(tone) {
+            let fish_id = entry.fish_reference_id.trim();
+            if !fish_id.is_empty() {
+                return fish_id.to_string();
+            }
+        }
+    }
+    api.tts_voice.clone()
+}
+
+/// Pure helper resolving MiniMax `t2a_v2` voice ID, speed, pitch, and optional emotion from `PersonaTone`.
+pub fn resolve_minimax_voice_and_style(
+    voice: &str,
+    tone: &PersonaTone,
+) -> (String, f32, i32, Option<&'static str>) {
+    let (default_voice, speed, pitch, emotion): (&str, f32, i32, Option<&'static str>) = match tone
+    {
+        PersonaTone::PureTool | PersonaTone::Custom => ("male-qn-jingying", 1.05, 0, None),
+        PersonaTone::TsundereTease => ("Chinese (Mandarin)_Cute_Spirit", 1.02, 1, None),
+        PersonaTone::GeminiQuirky => ("female-shaonv", 1.13, 2, Some("happy")),
+        PersonaTone::LlamaSleepy => ("female-tianmei", 0.85, -1, None),
+        PersonaTone::GentleBuddy => ("Chinese (Mandarin)_Wise_Women", 0.98, -2, None),
+        PersonaTone::ClaudeGentle => ("female-chengshu", 0.95, -1, None),
+        PersonaTone::QwenLively => ("Chinese (Mandarin)_Sweet_Lady", 0.97, 0, Some("happy")),
+        PersonaTone::SavageRoast => ("female-yujie", 1.08, -1, Some("angry")),
+        PersonaTone::KimiMoon => ("female-tianmei", 0.90, 0, None),
+        PersonaTone::GlmFox => ("Chinese (Mandarin)_Warm_Girl", 1.06, 1, None),
+        PersonaTone::ThanosBro => ("male-qn-jingying", 0.98, -4, None),
+    };
+
+    let trimmed = voice.trim();
+    let chosen = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        default_voice.to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    (chosen, speed, pitch, emotion)
+}
+
+/// Normalize MiniMax `t2a_v2` endpoint URL.
+pub fn build_minimax_tts_endpoint(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "https://api.minimaxi.com/v1/t2a_v2".to_string();
+    }
+    if trimmed.ends_with("/t2a_v2") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/t2a_v2")
+    }
+}
+
+/// Build JSON body for MiniMax `/v1/t2a_v2` endpoint.
+pub fn build_minimax_tts_payload(
+    text: &str,
+    model: &str,
+    voice: &str,
+    tone: &PersonaTone,
+) -> serde_json::Value {
+    let trimmed_model = model.trim();
+    let effective_model = if trimmed_model.to_ascii_lowercase().starts_with("speech-") {
+        trimmed_model
+    } else {
+        "speech-2.8-turbo"
+    };
+    let (voice_id, speed, pitch, emotion) = resolve_minimax_voice_and_style(voice, tone);
+
+    let mut voice_setting = serde_json::Map::new();
+    voice_setting.insert("voice_id".to_string(), serde_json::Value::String(voice_id));
+    voice_setting.insert("speed".to_string(), serde_json::json!(speed));
+    voice_setting.insert("vol".to_string(), serde_json::json!(1.0));
+    voice_setting.insert("pitch".to_string(), serde_json::json!(pitch));
+    if let Some(emo) = emotion {
+        voice_setting.insert(
+            "emotion".to_string(),
+            serde_json::Value::String(emo.to_string()),
+        );
+    }
+
+    serde_json::json!({
+        "model": effective_model,
+        "text": text,
+        "stream": false,
+        "output_format": "hex",
+        "voice_setting": serde_json::Value::Object(voice_setting),
+        "audio_setting": {
+            "sample_rate": 32000,
+            "bitrate": 128000,
+            "format": "mp3",
+            "channel": 1
+        }
+    })
+}
+
+/// Pure helper resolving Edge Neural Chinese voice gradient (Free tier) + prosody from user override and `PersonaTone`.
+pub fn resolve_edge_voice_and_prosody(
+    voice: &str,
+    tone: &PersonaTone,
+) -> (String, &'static str, &'static str) {
+    let (rate, pitch) = match tone {
+        PersonaTone::PureTool | PersonaTone::Custom => ("+4%", "+0Hz"),
+        PersonaTone::TsundereTease => ("+4%", "+4Hz"),
+        PersonaTone::GeminiQuirky => ("+14%", "+7Hz"),
+        PersonaTone::LlamaSleepy => ("-14%", "-2Hz"),
+        PersonaTone::GentleBuddy => ("-2%", "-6Hz"),
+        PersonaTone::ClaudeGentle => ("-3%", "-3Hz"),
+        PersonaTone::QwenLively => ("-2%", "+2Hz"),
+        PersonaTone::SavageRoast => ("+8%", "-9Hz"),
+        PersonaTone::KimiMoon => ("-10%", "+1Hz"),
+        PersonaTone::GlmFox => ("+3%", "-1Hz"),
+        PersonaTone::ThanosBro => ("+2%", "-10Hz"),
+    };
+
+    let trimmed = voice.trim();
+    let chosen = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        match tone {
+            PersonaTone::PureTool | PersonaTone::Custom => "zh-CN-YunxiNeural",
+            PersonaTone::ThanosBro => "zh-CN-YunjianNeural",
+            PersonaTone::TsundereTease
+            | PersonaTone::GeminiQuirky
+            | PersonaTone::GlmFox
+            | PersonaTone::SavageRoast => "zh-CN-XiaoyiNeural",
+            PersonaTone::GentleBuddy | PersonaTone::QwenLively => "zh-CN-XiaoxiaoNeural",
+            PersonaTone::ClaudeGentle => "zh-TW-HsiaoChenNeural",
+            PersonaTone::LlamaSleepy | PersonaTone::KimiMoon => "zh-TW-HsiaoYuNeural",
+        }
+        .to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    (chosen, rate, pitch)
+}
+
+/// Pure helper resolving voice ID for OpenAI-compatible `/audio/speech` providers.
+pub fn resolve_openai_tts_voice(voice: &str, model: &str, tone: &PersonaTone) -> String {
+    let trimmed = voice.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+        return trimmed.to_string();
+    }
+
+    if model.to_ascii_lowercase().contains("cosyvoice2") {
+        match tone {
+            PersonaTone::TsundereTease
+            | PersonaTone::SavageRoast
+            | PersonaTone::GeminiQuirky => "FunAudioLLM/CosyVoice2-0.5B:bella",
+            PersonaTone::GentleBuddy
+            | PersonaTone::ClaudeGentle
+            | PersonaTone::QwenLively
+            | PersonaTone::GlmFox
+            | PersonaTone::KimiMoon
+            | PersonaTone::LlamaSleepy => "FunAudioLLM/CosyVoice2-0.5B:claire",
+            PersonaTone::PureTool | PersonaTone::ThanosBro | PersonaTone::Custom => "FunAudioLLM/CosyVoice2-0.5B:alex",
+        }
+        .to_string()
+    } else {
+        match tone {
+            PersonaTone::TsundereTease | PersonaTone::SavageRoast => "coral",
+            PersonaTone::GentleBuddy
+            | PersonaTone::ClaudeGentle
+            | PersonaTone::KimiMoon
+            | PersonaTone::LlamaSleepy => "shimmer",
+            PersonaTone::QwenLively | PersonaTone::GeminiQuirky => "nova",
+            PersonaTone::GlmFox => "sage",
+            PersonaTone::PureTool | PersonaTone::ThanosBro | PersonaTone::Custom => "onyx",
+        }
+        .to_string()
+    }
+}
+
+/// Build JSON body for OpenAI-compatible `/audio/speech` endpoint.
+pub fn build_openai_tts_payload(
+    text: &str,
+    model: &str,
+    voice: &str,
+    tone: &PersonaTone,
+) -> serde_json::Value {
+    let effective_model = if model.trim().is_empty() {
+        "gpt-4o-mini-tts"
+    } else {
+        model.trim()
+    };
+    let effective_voice = resolve_openai_tts_voice(voice, effective_model, tone);
+    let mut payload = serde_json::json!({
+        "model": effective_model,
+        "input": text,
+        "voice": effective_voice,
+        "response_format": "mp3",
+    });
+
+    if effective_model.to_ascii_lowercase().contains("gpt-4o-mini-tts") {
+        let instruction = match tone {
+            PersonaTone::Custom => "自然、清楚的中文搭档语音。",
+            PersonaTone::PureTool => "冷静、干练、零情绪波动的战术语音核心，吐字清晰短促。",
+            PersonaTone::GentleBuddy => "成熟大姐的声音，偏低、有磁性，气息很稳。自信，带一点慵懒的笑意，像见过大场面的人。",
+            PersonaTone::TsundereTease => "15-17岁少女甜软带一点奶气的声音。被叫大肥鱼会气鼓鼓急促反驳，但只要听到开饭马上就软下来变乖。",
+            PersonaTone::SavageRoast => "微微沙哑的年轻女声，带着坏笑，尾音往下压，懒洋洋又锋利。嘴上不饶人，心软时会突然放轻。",
+            PersonaTone::ClaudeGentle => "二十多岁的女声，温暖、偏中低，语速从容，咬字干净。温柔藏在克制里，偶尔会不好意思地轻笑。",
+            PersonaTone::QwenLively => "温婉端庄的年轻女声，字正腔圆，不急不缓。照顾人的时候带点俏皮，笑起来像拿扇子挡着。",
+            PersonaTone::GeminiQuirky => "明亮、偏高的声音，语速很快，像一只突然发现新东西的猫。一兴奋话就打结，笑声藏不住。",
+            PersonaTone::GlmFox => "清亮干脆的年轻女声，一字一顿，像认真检查错字的班长。被夸的时候会结巴，还要假装镇定。",
+            PersonaTone::KimiMoon => "很轻的气声，安静、柔和，语速慢，像在月光下读书时凑近耳畔小声说话。",
+            PersonaTone::LlamaSleepy => "软糯、带点鼻音的困倦女声，语速全场最慢，说着说着就把尾音拖长，像刚睡醒缩在被子里。",
+            PersonaTone::ThanosBro => "电影反派般浑厚低沉的男低音炮，偏搞笑校园哥们儿松弛语气，急眼时重音咬字放狠话。",
+        };
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "instructions".to_string(),
+                serde_json::Value::String(instruction.to_string()),
+            );
+        }
+    }
+
+    payload
+}
+
+/// Resolve Fish Audio TTS endpoint (`POST https://api.fish.audio/v1/tts`).
+pub fn resolve_fish_tts_endpoint(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "https://api.fish.audio/v1/tts".to_string();
+    }
+    if trimmed.ends_with("/v1/tts") || trimmed.ends_with("/tts") {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/tts")
+    } else {
+        format!("{trimmed}/v1/tts")
+    }
+}
+
+/// Resolve Fish Audio model header (`s2.1-pro-free` default when unset or from another provider).
+pub fn resolve_fish_tts_model(model: &str) -> String {
+    let trimmed = model.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty()
+        || lower.starts_with("mimo-")
+        || lower.starts_with("funaudiollm/")
+        || lower.starts_with("gpt-")
+        || lower.starts_with("speech-")
+        || lower == "kokoro"
+    {
+        "s2.1-pro-free".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn mp_write_map_len(out: &mut Vec<u8>, len: usize) {
+    if len <= 15 {
+        out.push(0x80 | (len as u8));
+    } else if len <= u16::MAX as usize {
+        out.push(0xde);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        out.push(0xdf);
+        out.extend_from_slice(&(len as u32).to_be_bytes());
+    }
+}
+
+fn mp_write_array_len(out: &mut Vec<u8>, len: usize) {
+    if len <= 15 {
+        out.push(0x90 | (len as u8));
+    } else if len <= u16::MAX as usize {
+        out.push(0xdc);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        out.push(0xdd);
+        out.extend_from_slice(&(len as u32).to_be_bytes());
+    }
+}
+
+fn mp_write_str(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    if len <= 31 {
+        out.push(0xa0 | (len as u8));
+    } else if len <= u8::MAX as usize {
+        out.push(0xd9);
+        out.push(len as u8);
+    } else if len <= u16::MAX as usize {
+        out.push(0xda);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        out.push(0xdb);
+        out.extend_from_slice(&(len as u32).to_be_bytes());
+    }
+    out.extend_from_slice(bytes);
+}
+
+fn mp_write_bin(out: &mut Vec<u8>, bytes: &[u8]) {
+    let len = bytes.len();
+    if len <= u8::MAX as usize {
+        out.push(0xc4);
+        out.push(len as u8);
+    } else if len <= u16::MAX as usize {
+        out.push(0xc5);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        out.push(0xc6);
+        out.extend_from_slice(&(len as u32).to_be_bytes());
+    }
+    out.extend_from_slice(bytes);
+}
+
+fn mp_write_bool(out: &mut Vec<u8>, val: bool) {
+    out.push(if val { 0xc3 } else { 0xc2 });
+}
+
+/// Encode stateless Fish Audio `/v1/tts` request as zero-dependency MessagePack binary payload.
+pub fn build_fish_tts_msgpack_payload(text: &str, ref_audio: &[u8], ref_text: &str) -> Vec<u8> {
+    fish_msgpack_payload(text, ref_audio, ref_text, false)
+}
+
+pub(super) const FISH_PCM_RATE: u32 = 24_000;
+
+fn fish_msgpack_payload(text: &str, ref_audio: &[u8], ref_text: &str, pcm: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ref_audio.len() + text.len() + ref_text.len() + 128);
+    mp_write_map_len(&mut out, if pcm { 6 } else { 5 });
+    mp_write_str(&mut out, "text");
+    mp_write_str(&mut out, text);
+    mp_write_str(&mut out, "references");
+    mp_write_array_len(&mut out, 1);
+    mp_write_map_len(&mut out, 2);
+    mp_write_str(&mut out, "audio");
+    mp_write_bin(&mut out, ref_audio);
+    mp_write_str(&mut out, "text");
+    mp_write_str(&mut out, ref_text);
+    mp_write_str(&mut out, "format");
+    mp_write_str(&mut out, if pcm { "pcm" } else { "mp3" });
+    if pcm {
+        mp_write_str(&mut out, "sample_rate");
+        out.push(0xcd);
+        out.extend_from_slice(&(FISH_PCM_RATE as u16).to_be_bytes());
+    }
+    mp_write_str(&mut out, "normalize");
+    mp_write_bool(&mut out, true);
+    mp_write_str(&mut out, "latency");
+    mp_write_str(&mut out, "balanced");
+    out
+}
+
+/// Build JSON body for Fish Audio fast-path with a cloud-uploaded `reference_id`.
+pub fn build_fish_tts_json_payload(text: &str, reference_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "text": text,
+        "reference_id": reference_id,
+        "format": "mp3",
+        "normalize": true,
+        "latency": "balanced"
+    })
+}
+
+pub(super) struct FishRequestBody {
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+    label: String,
+    voice_key: String,
+}
+
+pub(super) fn fish_request_body(text: &str, req: &TtsSpeakRequest, pcm: bool) -> Result<FishRequestBody, String> {
+    let reference = req.voice.trim();
+    if !reference.is_empty() && !reference.eq_ignore_ascii_case("auto") && !reference.starts_with("zh-") {
+        let mut payload = build_fish_tts_json_payload(text, reference);
+        if pcm {
+            payload["format"] = "pcm".into();
+            payload["sample_rate"] = FISH_PCM_RATE.into();
+        }
+        return Ok(FishRequestBody {
+            content_type: "application/json",
+            bytes: serde_json::to_vec(&payload).map_err(|err| format!("序列化 Fish JSON 失败: {err}"))?,
+            label: format!("Fish Audio({reference})"),
+            voice_key: reference.to_string(),
+        });
+    }
+    let master = resolve_master_wav(&req.tone)
+        .ok_or_else(|| format!("缺少 {}.wav 本地母带", persona_to_master_key(&req.tone)))?;
+    Ok(FishRequestBody {
+        content_type: "application/msgpack",
+        bytes: fish_msgpack_payload(text, &master.bytes, &master.transcript, pcm),
+        label: format!("Fish Audio({}.wav)", master.key),
+        voice_key: master.key,
+    })
+}
+
+pub fn resolve_mimo_tts_endpoint(base_url: &str, api_key: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if !trimmed.is_empty() {
+        if trimmed.ends_with("/chat/completions") {
+            return trimmed.to_string();
+        }
+        return format!("{trimmed}/chat/completions");
+    }
+    if api_key.trim().starts_with("tp-") {
+        "https://token-plan-cn.xiaomimimo.com/v1/chat/completions".to_string()
+    } else {
+        "https://api.xiaomimimo.com/v1/chat/completions".to_string()
+    }
+}
+
+/// Build strict MiMo-V2.5-TTS `voiceclone` request body (empty `user` prompt, `wav` format).
+pub fn build_mimo_tts_payload(text: &str, model: &str, master_wav_b64: &str) -> serde_json::Value {
+    let trimmed_model = model.trim();
+    let effective_model = if trimmed_model.to_ascii_lowercase().starts_with("mimo-") {
+        trimmed_model
+    } else {
+        "mimo-v2.5-tts-voiceclone"
+    };
+    serde_json::json!({
+        "model": effective_model,
+        "messages": [
+            { "role": "user", "content": "" },
+            { "role": "assistant", "content": text }
+        ],
+        "audio": {
+            "format": "wav",
+            "voice": format!("data:audio/wav;base64,{master_wav_b64}")
+        }
+    })
+}
+
+/// Extract and Base64-decode lossless WAV audio from MiMo `choices[0].message.audio.data`.
+pub fn extract_mimo_audio_wav(raw_json: &str) -> Result<Vec<u8>, String> {
+    let json: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("MiMo 响应 JSON 无效: {e}"))?;
+    let b64 = json
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("audio"))
+        .and_then(|a| a.get("data"))
+        .and_then(|d| d.as_str())
+        .ok_or_else(|| "MiMo 响应缺少 choices[0].message.audio.data 音频字段".to_string())?;
+    let bytes = base64_decode(b64)?;
+    if bytes.len() < 128 {
+        return Err(format!("MiMo 返回音频过短 ({} bytes)", bytes.len()));
+    }
+    Ok(bytes)
+}
+
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in input.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Deterministic filename for 0ms persistent short-line cache (`tts_persistent/`).
+pub fn persistent_cache_filename(
+    provider: &str,
+    persona_id: &str,
+    fingerprint: &str,
+    text: &str,
+    is_wav: bool,
+) -> String {
+    let ext = if is_wav { "wav" } else { "mp3" };
+    let clean_prov: String = provider
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let fp_hash = fnv1a_64_hex(fingerprint);
+    let text_hash = fnv1a_64_hex(text);
+    format!("{clean_prov}_{persona_id}_{fp_hash}_{text_hash}.{ext}")
+}
+
+/// Detect RIFF/WAVE bytes vs MP3 bytes returned by `/audio/speech`.
+pub fn is_wav_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+}
+
+/// Human-readable TTS engine/voice badge label for the evidence rail.
+pub fn describe_tts_engine(
+    provider: &str,
+    voice: &str,
+    model: &str,
+    tone: &PersonaTone,
+) -> String {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "fish-tts" => {
+            let trimmed_voice = voice.trim();
+            if !trimmed_voice.is_empty()
+                && !trimmed_voice.eq_ignore_ascii_case("auto")
+                && !trimmed_voice.starts_with("zh-")
+            {
+                format!("Fish Audio({trimmed_voice})")
+            } else if resolve_master_wav(tone).is_some() {
+                format!("Fish Audio({}.wav)", persona_to_master_key(tone))
+            } else {
+                "Fish Audio(缺母带→降级Edge)".to_string()
+            }
+        }
+        "mimo-tts" => {
+            if resolve_master_wav(tone).is_some() {
+                format!("小米 MiMo({}.wav)", persona_to_master_key(tone))
+            } else {
+                "小米 MiMo(缺母带→降级Edge)".to_string()
+            }
+        }
+        "minimax-tts" => {
+            let (resolved_voice, _, _, _) = resolve_minimax_voice_and_style(voice, tone);
+            format!("MiniMax 云配音({resolved_voice})")
+        }
+        "openai-tts" => {
+            let resolved_voice = resolve_openai_tts_voice(voice, model, tone);
+            format!("OpenAI 兼容 TTS({resolved_voice})")
+        }
+        "local-sapi" | "local-sherpa" => "SAPI 5 离线兜底".to_string(),
+        _ => {
+            let (resolved_voice, _, _) = resolve_edge_voice_and_prosody(voice, tone);
+            format!("Edge 神经语音({resolved_voice})")
+        }
+    }
+}
+
+fn tts_cache_dir() -> Result<PathBuf, String> {
+    let base = dirs::data_local_dir()
+        .or_else(dirs::config_dir)
+        .ok_or_else(|| "无法定位本地缓存目录".to_string())?;
+    let dir = base.join("GameJarvis").join("tts_cache");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 TTS 缓存目录失败: {e}"))?;
+    Ok(dir)
+}
+
+fn tts_persistent_dir() -> Result<PathBuf, String> {
+    let base = dirs::data_local_dir()
+        .or_else(dirs::config_dir)
+        .ok_or_else(|| "无法定位本地持久化缓存目录".to_string())?;
+    let dir = base.join("GameJarvis").join("tts_persistent");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 TTS 持久化目录失败: {e}"))?;
+    Ok(dir)
+}
+
+fn effective_cache_identity(req: &TtsSpeakRequest) -> (String, String, String, bool) {
+    let prov = req.provider.trim().to_ascii_lowercase();
+    let pid = req.tone.as_id().to_string();
+    if prov == "fish-tts" {
+        let has_auth = req
+            .api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+            || !req.base_url.trim().is_empty();
+        if has_auth {
+            let eff_model = resolve_fish_tts_model(&req.model);
+            let trimmed_voice = req.voice.trim();
+            if !trimmed_voice.is_empty()
+                && !trimmed_voice.eq_ignore_ascii_case("auto")
+                && !trimmed_voice.starts_with("zh-")
+            {
+                return (
+                    "fish-tts".to_string(),
+                    pid,
+                    format!("ref_{trimmed_voice}_{eff_model}"),
+                    false,
+                );
+            }
+            if let Some(master) = resolve_master_wav(&req.tone) {
+                return (
+                    "fish-tts".to_string(),
+                    pid,
+                    format!("{}_{eff_model}", master.fingerprint),
+                    false,
+                );
+            }
+        }
+        let (v, rate, pitch) = resolve_edge_voice_and_prosody("auto", &req.tone);
+        return (
+            "edge-tts".to_string(),
+            pid,
+            format!("{v}_{rate}_{pitch}"),
+            false,
+        );
+    }
+    if prov == "mimo-tts" {
+        if let Some(master) = resolve_master_wav(&req.tone) {
+            if req
+                .api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty())
+                || !req.base_url.trim().is_empty()
+            {
+                return ("mimo-tts".to_string(), pid, master.fingerprint, true);
+            }
+        }
+        let (v, rate, pitch) = resolve_edge_voice_and_prosody("auto", &req.tone);
+        return (
+            "edge-tts".to_string(),
+            pid,
+            format!("{v}_{rate}_{pitch}"),
+            false,
+        );
+    }
+    if prov == "minimax-tts" {
+        let (v, speed, pitch, _) = resolve_minimax_voice_and_style(&req.voice, &req.tone);
+        return (
+            "minimax-tts".to_string(),
+            pid,
+            format!("{v}_{speed}_{pitch}_{}", req.model.trim()),
+            false,
+        );
+    }
+    if prov == "openai-tts" {
+        let v = resolve_openai_tts_voice(&req.voice, &req.model, &req.tone);
+        return (
+            "openai-tts".to_string(),
+            pid,
+            format!("{v}_{}", req.model.trim()),
+            false,
+        );
+    }
+    let (v, rate, pitch) = resolve_edge_voice_and_prosody(&req.voice, &req.tone);
+    (
+        "edge-tts".to_string(),
+        pid,
+        format!("{v}_{rate}_{pitch}"),
+        false,
+    )
+}
+
+fn find_existing_persistent_cache(
+    cleaned_text: &str,
+    req: &TtsSpeakRequest,
+) -> Option<(PathBuf, bool, String, String)> {
+    let dir = tts_persistent_dir().ok()?;
+    let (eff_prov, pid, fp, default_wav) = effective_cache_identity(req);
+    for is_wav in [default_wav, !default_wav] {
+        let name = persistent_cache_filename(&eff_prov, &pid, &fp, cleaned_text, is_wav);
+        let path = dir.join(name);
+        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > 256 {
+            let label = describe_tts_engine(&eff_prov, &req.voice, &req.model, &req.tone);
+            return Some((path, is_wav, format!("0ms 缓存·{label}"), pid));
+        }
+    }
+    None
+}
+
+/// Fast non-blocking check whether a fixed short phrase (e.g. 1s thinking filler) is already cached locally.
+pub fn has_persistent_cache_hit(req: &TtsSpeakRequest) -> bool {
+    let cleaned = format_text_for_tts_backend(&req.text, &req.provider, &req.model);
+    if cleaned.is_empty() {
+        return false;
+    }
+    find_existing_persistent_cache(&cleaned, req).is_some()
+}
+
+fn promote_to_persistent_cache(
+    cleaned_text: &str,
+    req: &TtsSpeakRequest,
+    tmp_path: &Path,
+    is_wav: bool,
+    engine_label: &str,
+) -> Result<PathBuf, String> {
+    let dir = tts_persistent_dir()?;
+    let actual_prov = if engine_label.contains("Fish Audio") {
+        "fish-tts"
+    } else if engine_label.contains("MiMo") {
+        "mimo-tts"
+    } else if engine_label.contains("MiniMax") {
+        "minimax-tts"
+    } else if engine_label.contains("OpenAI") {
+        "openai-tts"
+    } else {
+        "edge-tts"
+    };
+    let (_, pid, fp, _) = effective_cache_identity(&TtsSpeakRequest {
+        provider: actual_prov.to_string(),
+        ..req.clone()
+    });
+    let dest = dir.join(persistent_cache_filename(
+        actual_prov,
+        &pid,
+        &fp,
+        cleaned_text,
+        is_wav,
+    ));
+    fs::copy(tmp_path, &dest).map_err(|e| format!("保存持久化 TTS 缓存失败: {e}"))?;
+    let _ = fs::remove_file(tmp_path);
+    Ok(dest)
+}
+
+/// Remove persisted 0ms audio cache files belonging to the specified persona so lines re-synthesize cleanly.
+pub fn clear_persistent_cache_for_persona(tone: &PersonaTone) -> Result<usize, String> {
+    let dir = tts_persistent_dir()?;
+    let marker = format!("_{}_", tone.as_id());
+    let mut removed = 0usize;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.contains(&marker) && fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+fn synthesize_fresh(
+    trimmed: &str,
+    provider: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+) -> Result<(PathBuf, bool, String, String, Option<String>), String> {
+    match provider {
+        "fish-tts" => synthesize_fish_or_fallback(trimmed, req, play_gen),
+        "mimo-tts" => synthesize_mimo_or_fallback(trimmed, req, play_gen),
+        "minimax-tts" => synthesize_minimax_to_file(trimmed, req, play_gen)
+            .map(|(p, w, l, v)| (p, w, l, v, None)),
+        "openai-tts" => synthesize_openai_to_file(trimmed, req, play_gen)
+            .map(|(p, w, l, v)| (p, w, l, v, None)),
+        _ => synthesize_edge_to_file(trimmed, req, play_gen)
+            .map(|(p, w, l, v)| (p, w, l, v, None)),
+    }
+}
+
+fn cleanup_old_cache_files(keep_path: &Path) {
+    let Some(parent) = keep_path.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(4) {
+        if path != keep_path {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn configure_hidden_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+fn synthesize_edge_fallback(
+    text: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+    note: String,
+) -> Result<(PathBuf, bool, String, String, Option<String>), String> {
+    synthesize_edge_to_file(
+        text,
+        &TtsSpeakRequest {
+            voice: "auto".to_string(),
+            ..req.clone()
+        },
+        play_gen,
+    )
+    .map(|(p, w, l, v)| (p, w, l, v, Some(note)))
+}
+
+fn compact_error_snippet(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw).trim().replace(['\r', '\n'], " ");
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= 80 {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn synthesize_fish_or_fallback(
+    text: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+) -> Result<(PathBuf, bool, String, String, Option<String>), String> {
+    let token = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or("");
+    if token.is_empty() && req.base_url.trim().is_empty() {
+        let note = "Fish Audio API Key 未配置，已自动降级 Edge 语音".to_string();
+        warn!("{note}");
+        return synthesize_edge_fallback(text, req, play_gen, note);
+    }
+
+    let endpoint = resolve_fish_tts_endpoint(&req.base_url);
+    let model_id = resolve_fish_tts_model(&req.model);
+    let FishRequestBody { content_type, bytes: body, label: source_tag, voice_key } = match fish_request_body(text, req, false) {
+        Ok(body) => body,
+        Err(err) => {
+            let note = format!("{err}，Fish Audio 已自动降级 Edge 语音");
+            warn!("{note}");
+            return synthesize_edge_fallback(text, req, play_gen, note);
+        }
+    };
+
+    let extra_headers = [("model", model_id.as_str())];
+    match winhttp_post_bytes_with_headers(
+        &endpoint,
+        token,
+        content_type,
+        &extra_headers,
+        &body,
+        |_| {},
+    ) {
+        Ok((status, audio_bytes)) if (200..300).contains(&status) => {
+            if audio_bytes.len() < 128 {
+                let note = format!(
+                    "Fish Audio 返回音频过短 ({} bytes)，已自动降级 Edge",
+                    audio_bytes.len()
+                );
+                warn!("{note}");
+                return synthesize_edge_fallback(text, req, play_gen, note);
+            }
+            let is_wav = is_wav_bytes(&audio_bytes);
+            let ext = if is_wav { "wav" } else { "mp3" };
+            let out_path = tts_cache_dir()?.join(format!("dyn_{play_gen}.{ext}"));
+            fs::write(&out_path, &audio_bytes)
+                .map_err(|e| format!("写入 Fish 缓存文件失败: {e}"))?;
+            info!(
+                "Fish Audio TTS synthesized key={voice_key} model={model_id} bytes={}",
+                audio_bytes.len()
+            );
+            Ok((out_path, is_wav, source_tag, voice_key, None))
+        }
+        Ok((status, raw)) => {
+            let snippet = compact_error_snippet(&raw);
+            let note = format!("Fish Audio HTTP {status}（{snippet}），已自动降级 Edge");
+            warn!("{note}");
+            synthesize_edge_fallback(text, req, play_gen, note)
+        }
+        Err(err) => {
+            let note = format!("Fish Audio 网络异常（{err}），已自动降级 Edge");
+            warn!("{note}");
+            synthesize_edge_fallback(text, req, play_gen, note)
+        }
+    }
+}
+
+fn synthesize_mimo_or_fallback(
+    text: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+) -> Result<(PathBuf, bool, String, String, Option<String>), String> {
+    let Some(master) = resolve_master_wav(&req.tone) else {
+        let note = format!(
+            "缺少 {}.wav 本地母带，MiMo 已自动降级 Edge 语音",
+            persona_to_master_key(&req.tone)
+        );
+        warn!("{note}");
+        return synthesize_edge_fallback(text, req, play_gen, note);
+    };
+
+    let token = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or("");
+    if token.is_empty() && req.base_url.trim().is_empty() {
+        let note = "MiMo API Key 未配置，已自动降级 Edge 免费神经语音".to_string();
+        warn!("{note}");
+        return synthesize_edge_fallback(text, req, play_gen, note);
+    }
+
+    let endpoint = resolve_mimo_tts_endpoint(&req.base_url, token);
+    let master_b64 = base64_encode(&master.bytes);
+    let payload = build_mimo_tts_payload(text, &req.model, &master_b64);
+    let body = serde_json::to_vec(&payload).map_err(|e| format!("序列化 MiMo JSON 失败: {e}"))?;
+
+    match winhttp_post_bytes(&endpoint, token, "application/json", &body, |_| {}) {
+        Ok((status, raw)) if (200..300).contains(&status) => {
+            let raw_text = String::from_utf8_lossy(&raw).to_string();
+            match extract_mimo_audio_wav(&raw_text) {
+                Ok(wav_bytes) => {
+                    let out_path = tts_cache_dir()?.join(format!("dyn_{play_gen}.wav"));
+                    fs::write(&out_path, &wav_bytes)
+                        .map_err(|e| format!("写入 MiMo 缓存文件失败: {e}"))?;
+                    info!(
+                        "MiMo TTS synthesized key={} bytes={}",
+                        master.key,
+                        wav_bytes.len()
+                    );
+                    Ok((
+                        out_path,
+                        true,
+                        format!("小米 MiMo({}.wav)", master.key),
+                        master.key,
+                        None,
+                    ))
+                }
+                Err(err) => {
+                    let note = format!("MiMo 响应解析失败（{err}），已自动降级 Edge");
+                    warn!("{note}");
+                    synthesize_edge_fallback(text, req, play_gen, note)
+                }
+            }
+        }
+        Ok((status, raw)) => {
+            let snippet = compact_error_snippet(&raw);
+            let note = format!("MiMo TTS HTTP {status}（{snippet}），已自动降级 Edge");
+            warn!("{note}");
+            synthesize_edge_fallback(text, req, play_gen, note)
+        }
+        Err(err) => {
+            let note = format!("MiMo TTS 网络异常（{err}），已自动降级 Edge");
+            warn!("{note}");
+            synthesize_edge_fallback(text, req, play_gen, note)
+        }
+    }
+}
+
+fn synthesize_edge_to_file(
+    text: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+) -> Result<(PathBuf, bool, String, String), String> {
+    let dir = tts_cache_dir()?;
+    let out_path = dir.join(format!("dyn_{play_gen}.mp3"));
+    let out_str = out_path.to_string_lossy().to_string();
+    let (voice, rate, pitch) = resolve_edge_voice_and_prosody(&req.voice, &req.tone);
+    let rate_arg = format!("--rate={rate}");
+    let pitch_arg = format!("--pitch={pitch}");
+
+    let candidates: [(&str, Vec<&str>); 3] = [
+        ("python", vec!["-m", "edge_tts"]),
+        ("py", vec!["-m", "edge_tts"]),
+        ("edge-tts", vec![]),
+    ];
+
+    let mut last_err = String::new();
+    let mut succeeded = false;
+    for (prog, prefix_args) in candidates {
+        let mut cmd = Command::new(prog);
+        configure_hidden_command(&mut cmd);
+        cmd.args(&prefix_args)
+            .arg("--voice")
+            .arg(&voice)
+            .arg(&rate_arg)
+            .arg(&pitch_arg)
+            .arg("--text")
+            .arg(text)
+            .arg("--write-media")
+            .arg(&out_str);
+
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let len = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+                if len > 256 {
+                    succeeded = true;
+                    break;
+                }
+                last_err = format!("{prog} 输出音频过短 ({len} bytes)");
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                last_err = format!("{prog} 退出码 {:?}: {stderr}", out.status.code());
+            }
+            Err(e) => {
+                last_err = format!("启动 {prog} 失败: {e}");
+            }
+        }
+    }
+
+    if !succeeded {
+        let _ = fs::remove_file(&out_path);
+        return Err(last_err);
+    }
+
+    info!("Edge Neural TTS synthesized voice={voice} rate={rate} pitch={pitch}");
+    Ok((
+        out_path,
+        false,
+        "Edge 神经语音".to_string(),
+        voice,
+    ))
+}
+
+fn synthesize_minimax_to_file(
+    text: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+) -> Result<(PathBuf, bool, String, String), String> {
+    let token = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| "尚未配置 MiniMax TTS API Key，请在设置中填写独立 TTS Key".to_string())?;
+
+    let endpoint = build_minimax_tts_endpoint(&req.base_url);
+    let payload = build_minimax_tts_payload(text, &req.model, &req.voice, &req.tone);
+    let voice_used = payload
+        .get("voice_setting")
+        .and_then(|v| v.get("voice_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("female-yujie")
+        .to_string();
+
+    let body = serde_json::to_vec(&payload).map_err(|e| format!("序列化 MiniMax JSON 失败: {e}"))?;
+    let (status, raw) = winhttp_post_bytes(&endpoint, token, "application/json", &body, |_| {})?;
+    let raw_text = String::from_utf8_lossy(&raw).to_string();
+    if !(200..300).contains(&status) {
+        return Err(format!("MiniMax TTS HTTP {status}: {raw_text}"));
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_str(&raw_text).map_err(|e| format!("MiniMax 响应 JSON 无效: {e}"))?;
+    if let Some(base_resp) = json.get("base_resp") {
+        let code = base_resp
+            .get("status_code")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if code != 0 {
+            let msg = base_resp
+                .get("status_msg")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown error");
+            return Err(format!("MiniMax TTS 接口报错 ({code}): {msg}"));
+        }
+    }
+
+    let hex_audio = json
+        .get("data")
+        .and_then(|d| d.get("audio"))
+        .and_then(|a| a.as_str())
+        .ok_or_else(|| "MiniMax 响应中缺少 data.audio 音频字段".to_string())?;
+
+    let audio_bytes = decode_hex_string(hex_audio)?;
+    if audio_bytes.len() < 128 {
+        return Err(format!(
+            "MiniMax 返回音频过短 ({} bytes)",
+            audio_bytes.len()
+        ));
+    }
+
+    let out_path = tts_cache_dir()?.join(format!("tts_{play_gen}.mp3"));
+    fs::write(&out_path, &audio_bytes).map_err(|e| format!("写入 MiniMax 缓存文件失败: {e}"))?;
+
+    info!(
+        "MiniMax TTS synthesized voice={voice_used} bytes={}",
+        audio_bytes.len()
+    );
+    Ok((
+        out_path,
+        false,
+        "MiniMax 云配音".to_string(),
+        voice_used,
+    ))
+}
+
+fn synthesize_openai_to_file(
+    text: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+) -> Result<(PathBuf, bool, String, String), String> {
+    let base = req.base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("OpenAI 兼容 TTS 的接口地址 (Base URL) 不能为空".to_string());
+    }
+    let endpoint = format!("{base}/audio/speech");
+    let payload = build_openai_tts_payload(text, &req.model, &req.voice, &req.tone);
+    let voice_used = payload
+        .get("voice")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_string();
+    let body = serde_json::to_vec(&payload).map_err(|e| format!("序列化 TTS JSON 失败: {e}"))?;
+    let token = req.api_key.as_deref().unwrap_or("");
+
+    let (status, audio_bytes) =
+        winhttp_post_bytes(&endpoint, token, "application/json", &body, |_| {})?;
+    if !(200..300).contains(&status) {
+        let preview = String::from_utf8_lossy(&audio_bytes);
+        return Err(format!("TTS HTTP {status}: {preview}"));
+    }
+    if audio_bytes.len() < 128 {
+        return Err(format!(
+            "TTS 返回音频过短 ({} bytes)",
+            audio_bytes.len()
+        ));
+    }
+
+    let is_wav = is_wav_bytes(&audio_bytes);
+    let ext = if is_wav { "wav" } else { "mp3" };
+    let out_path = tts_cache_dir()?.join(format!("tts_{play_gen}.{ext}"));
+    fs::write(&out_path, &audio_bytes).map_err(|e| format!("写入 TTS 缓存文件失败: {e}"))?;
+
+    info!(
+        "OpenAI-compatible TTS synthesized voice={voice_used} bytes={}",
+        audio_bytes.len()
+    );
+    Ok((
+        out_path,
+        is_wav,
+        "OpenAI 兼容 TTS".to_string(),
+        voice_used,
+    ))
+}
+
+#[cfg(windows)]
+fn mci_send(cmd: &str) -> Result<String, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Media::Multimedia::mciSendStringW;
+
+    let cmd_w: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ret_buf = [0u16; 256];
+    let rc = unsafe { mciSendStringW(PCWSTR(cmd_w.as_ptr()), Some(&mut ret_buf), None) };
+    if rc != 0 {
+        return Err(format!("MCI error code {rc} on `{cmd}`"));
+    }
+    let end = ret_buf.iter().position(|&c| c == 0).unwrap_or(ret_buf.len());
+    Ok(String::from_utf16_lossy(&ret_buf[..end]).trim().to_string())
+}
+
+#[cfg(windows)]
+fn mci_stop_and_close() {
+    let _ = mci_send("stop jarvis_tts");
+    let _ = mci_send("close jarvis_tts");
+}
+
+#[cfg(windows)]
+fn mci_play_file(path: &Path, is_wav: bool) -> Result<u64, String> {
+    mci_stop_and_close();
+    let path_str = path.to_string_lossy();
+    let media_type = if is_wav { "waveaudio" } else { "mpegvideo" };
+    mci_send(&format!("open \"{path_str}\" type {media_type} alias jarvis_tts"))?;
+    let _ = mci_send("set jarvis_tts time format milliseconds");
+    let len_ms = mci_send("status jarvis_tts length")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    if let Err(err) = mci_send("play jarvis_tts") {
+        mci_stop_and_close();
+        return Err(err);
+    }
+    Ok(len_ms)
+}
+
+#[cfg(windows)]
+fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+
+    unsafe {
+        let init_res = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let should_uninit = init_res.is_ok();
+        if init_res.is_err() && init_res != RPC_E_CHANGED_MODE {
+            return;
+        }
+
+        let voice: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
+        let sapi_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+
+        let stop_all = || {
+            mci_stop_and_close();
+            if let Some(ref v) = voice {
+                let empty: [u16; 1] = [0];
+                let _ = v.Speak(PCWSTR(empty.as_ptr()), sapi_flags, None);
+            }
+        };
+
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                PlayerMsg::PlayFile {
+                    path,
+                    is_wav,
+                    play_gen,
+                    reply_tx,
+                } => {
+                    if active_gen.load(Ordering::SeqCst) != play_gen {
+                        let _ = reply_tx.send(Err("interrupted".to_string()));
+                        continue;
+                    }
+                    stop_all();
+                    let res = mci_play_file(&path, is_wav).map(|duration| (duration, Instant::now()));
+                    let _ = reply_tx.send(res);
+                }
+                PlayerMsg::PlaySapi { text, play_gen, reply_tx } => {
+                    if active_gen.load(Ordering::SeqCst) != play_gen {
+                        continue;
+                    }
+                    mci_stop_and_close();
+                    if let Some(ref v) = voice {
+                        let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                        if v.Speak(PCWSTR(utf16.as_ptr()), sapi_flags, None).is_ok() {
+                            if let Some(reply_tx) = reply_tx {
+                                let _ = reply_tx.send(Instant::now());
+                            }
+                        }
+                    }
+                }
+                PlayerMsg::Stop => {
+                    stop_all();
+                }
+                PlayerMsg::Shutdown => {
+                    stop_all();
+                    break;
+                }
+            }
+        }
+
+        drop(voice);
+        if should_uninit {
+            CoUninitialize();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>) {
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            PlayerMsg::PlayFile { reply_tx, .. } => {
+                let _ = reply_tx.send(Err("Audio playback is only implemented on Windows".to_string()));
+            }
+            PlayerMsg::Shutdown => break,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_voice_defaults_match_persona_tone() {
+        assert_eq!(
+            resolve_edge_voice_and_prosody("auto", &PersonaTone::TsundereTease),
+            ("zh-CN-XiaoyiNeural".to_string(), "+4%", "+4Hz")
+        );
+        assert_eq!(
+            resolve_edge_voice_and_prosody("auto", &PersonaTone::SavageRoast),
+            ("zh-CN-XiaoyiNeural".to_string(), "+8%", "-9Hz")
+        );
+        assert_eq!(
+            resolve_edge_voice_and_prosody("", &PersonaTone::GentleBuddy),
+            ("zh-CN-XiaoxiaoNeural".to_string(), "-2%", "-6Hz")
+        );
+        assert_eq!(
+            resolve_edge_voice_and_prosody("auto", &PersonaTone::ClaudeGentle),
+            ("zh-TW-HsiaoChenNeural".to_string(), "-3%", "-3Hz")
+        );
+        assert_eq!(
+            resolve_edge_voice_and_prosody("auto", &PersonaTone::LlamaSleepy),
+            ("zh-TW-HsiaoYuNeural".to_string(), "-14%", "-2Hz")
+        );
+        assert_eq!(
+            resolve_edge_voice_and_prosody("auto", &PersonaTone::PureTool),
+            ("zh-CN-YunxiNeural".to_string(), "+4%", "+0Hz")
+        );
+        assert_eq!(
+            resolve_edge_voice_and_prosody("zh-CN-YunjianNeural", &PersonaTone::PureTool),
+            ("zh-CN-YunjianNeural".to_string(), "+4%", "+0Hz")
+        );
+    }
+
+    #[test]
+    fn character_voice_override_prioritizes_per_role_binding() {
+        let mut api = ApiProviderConfig::default();
+        api.character_voice_overrides
+            .insert("glm_fox".to_string(), "my-cloned-fox-id".to_string());
+        assert_eq!(
+            resolve_effective_voice_override(&api, &PersonaTone::GlmFox),
+            "my-cloned-fox-id"
+        );
+        assert_eq!(
+            resolve_effective_voice_override(&api, &PersonaTone::KimiMoon),
+            "auto"
+        );
+
+        let mut fish_api = ApiProviderConfig::default();
+        fish_api.tts_provider = "fish-tts".to_string();
+        fish_api.tts_voice = "auto".to_string();
+        fish_api
+            .character_voice_overrides
+            .insert("thanos_bro".to_string(), "auto".to_string());
+        assert_eq!(
+            resolve_effective_voice_override(&fish_api, &PersonaTone::ThanosBro),
+            "auto"
+        );
+        fish_api
+            .character_voice_overrides
+            .insert("thanos_bro".to_string(), "16e11e2ec37d4e028549a9c45671f168".to_string());
+        assert_eq!(
+            resolve_effective_voice_override(&fish_api, &PersonaTone::ThanosBro),
+            "16e11e2ec37d4e028549a9c45671f168"
+        );
+        fish_api.tts_provider = "edge-tts".to_string();
+        fish_api.tts_voice = "zh-CN-XiaoxiaoNeural".to_string();
+        assert_eq!(
+            resolve_effective_voice_override(&fish_api, &PersonaTone::ThanosBro),
+            "zh-CN-XiaoxiaoNeural"
+        );
+    }
+
+    #[test]
+    fn openai_voice_resolves_cosyvoice_and_openai_defaults() {
+        assert_eq!(
+            resolve_openai_tts_voice("auto", "FunAudioLLM/CosyVoice2-0.5B", &PersonaTone::TsundereTease),
+            "FunAudioLLM/CosyVoice2-0.5B:bella"
+        );
+        assert_eq!(
+            resolve_openai_tts_voice("auto", "gpt-4o-mini-tts", &PersonaTone::GentleBuddy),
+            "shimmer"
+        );
+        assert_eq!(
+            resolve_openai_tts_voice("my-custom-speaker", "FunAudioLLM/CosyVoice2-0.5B", &PersonaTone::PureTool),
+            "my-custom-speaker"
+        );
+    }
+
+    #[test]
+    fn builds_openai_speech_payload_with_instructions_only_for_gpt4o_mini_tts() {
+        let p_cosy = build_openai_tts_payload(
+            "别慌，先翻滚。",
+            "FunAudioLLM/CosyVoice2-0.5B",
+            "auto",
+            &PersonaTone::GentleBuddy,
+        );
+        assert_eq!(p_cosy["response_format"], "mp3");
+        assert!(p_cosy.get("instructions").is_none());
+
+        let p_gpt = build_openai_tts_payload(
+            "这都能吃满伤害？",
+            "gpt-4o-mini-tts",
+            "auto",
+            &PersonaTone::TsundereTease,
+        );
+        assert_eq!(p_gpt["voice"], "coral");
+        assert!(p_gpt.get("instructions").and_then(|v| v.as_str()).is_some());
+    }
+
+    #[test]
+    fn detects_wav_vs_mp3_headers() {
+        let wav_hdr = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        assert!(is_wav_bytes(wav_hdr));
+        let mp3_hdr = b"ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb";
+        assert!(!is_wav_bytes(mp3_hdr));
+        assert!(!is_wav_bytes(b"tiny"));
+    }
+
+    #[test]
+    fn describe_tts_engine_formats_clean_labels() {
+        assert_eq!(
+            describe_tts_engine("edge-tts", "auto", "", &PersonaTone::TsundereTease),
+            "Edge 神经语音(zh-CN-XiaoyiNeural)"
+        );
+        assert_eq!(
+            describe_tts_engine("minimax-tts", "auto", "speech-2.8-turbo", &PersonaTone::SavageRoast),
+            "MiniMax 云配音(female-yujie)"
+        );
+        assert_eq!(
+            describe_tts_engine("local-sapi", "auto", "", &PersonaTone::PureTool),
+            "SAPI 5 离线兜底"
+        );
+    }
+
+    #[test]
+    fn sanitize_tts_text_strips_emoji_and_markdown() {
+        let cleaned = sanitize_tts_text("**别贪刀** 🔥 赶紧翻滚 `B键` 😅");
+        assert_eq!(cleaned, "别贪刀 赶紧翻滚 B键");
+    }
+
+    #[test]
+    fn decode_hex_string_roundtrips_and_rejects_invalid() {
+        let decoded = decode_hex_string("49443304\n").unwrap();
+        assert_eq!(decoded, vec![0x49, 0x44, 0x33, 0x04]);
+        assert!(decode_hex_string("abc").is_err());
+        assert!(decode_hex_string("zzzz").is_err());
+    }
+
+    #[test]
+    fn minimax_endpoint_and_payload_builder_work_across_ai_niang_roles() {
+        assert_eq!(
+            build_minimax_tts_endpoint(""),
+            "https://api.minimaxi.com/v1/t2a_v2"
+        );
+        assert_eq!(
+            build_minimax_tts_endpoint("https://api.minimax.io/v1/"),
+            "https://api.minimax.io/v1/t2a_v2"
+        );
+        assert_eq!(
+            build_minimax_tts_endpoint("https://api.minimaxi.com/v1/t2a_v2"),
+            "https://api.minimaxi.com/v1/t2a_v2"
+        );
+
+        let p = build_minimax_tts_payload(
+            "血瓶留着过年呢？",
+            "FunAudioLLM/CosyVoice2-0.5B",
+            "auto",
+            &PersonaTone::SavageRoast,
+        );
+        assert_eq!(p["model"], "speech-2.8-turbo");
+        assert_eq!(p["output_format"], "hex");
+        assert_eq!(p["voice_setting"]["voice_id"], "female-yujie");
+        assert_eq!(p["voice_setting"]["emotion"], "angry");
+
+        let (claude_voice, _, _) = resolve_edge_voice_and_prosody("auto", &PersonaTone::ClaudeGentle);
+        assert_eq!(claude_voice, "zh-TW-HsiaoChenNeural");
+        let (qwen_voice, _, _, _) =
+            resolve_minimax_voice_and_style("auto", &PersonaTone::QwenLively);
+        assert_eq!(qwen_voice, "Chinese (Mandarin)_Sweet_Lady");
+        let (gemini_voice, _, _, _) =
+            resolve_minimax_voice_and_style("auto", &PersonaTone::GeminiQuirky);
+        assert_eq!(gemini_voice, "female-shaonv");
+    }
+
+    #[test]
+    fn inline_tags_convert_for_minimax_28_and_strip_for_edge() {
+        let line = "[打哈欠]唔……别着急。[轻笑]我会一直在这里[停顿]。";
+        let minimax = format_text_for_tts_backend(line, "minimax-tts", "speech-2.8-turbo");
+        assert!(minimax.contains("(yawns)"));
+        assert!(minimax.contains("(chuckle)"));
+        assert!(!minimax.contains("[打哈欠]"));
+
+        let edge = format_text_for_tts_backend(line, "edge-tts", "");
+        assert!(!edge.contains("[打哈欠]"));
+        assert!(!edge.contains("[轻笑]"));
+        assert!(!edge.contains("(yawns)"));
+        assert!(edge.contains("……"));
+    }
+
+    #[test]
+    fn mimo_endpoint_routes_sk_vs_tp_and_custom_base() {
+        assert_eq!(
+            resolve_mimo_tts_endpoint("", "sk-abc123"),
+            "https://api.xiaomimimo.com/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_mimo_tts_endpoint("", "tp-xyz789"),
+            "https://token-plan-cn.xiaomimimo.com/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_mimo_tts_endpoint("https://proxy.example.com/v1/", "sk-abc123"),
+            "https://proxy.example.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn builds_mimo_tts_payload_with_empty_user_prompt_and_wav_format() {
+        let p = build_mimo_tts_payload("就这？小杂鱼。", "", "UklGRg==");
+        assert_eq!(p["model"], "mimo-v2.5-tts-voiceclone");
+        assert_eq!(p["messages"][0]["role"], "user");
+        assert_eq!(p["messages"][0]["content"], "");
+        assert_eq!(p["messages"][1]["role"], "assistant");
+        assert_eq!(p["messages"][1]["content"], "就这？小杂鱼。");
+        assert_eq!(p["audio"]["format"], "wav");
+        assert_eq!(p["audio"]["voice"], "data:audio/wav;base64,UklGRg==");
+    }
+
+    #[test]
+    fn extracts_mimo_audio_wav_from_response_json() {
+        let payload = vec![0x52u8; 200];
+        let b64 = base64_encode(&payload);
+        let raw = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "audio": { "data": b64 }
+                }
+            }]
+        })
+        .to_string();
+        let decoded = extract_mimo_audio_wav(&raw).unwrap();
+        assert_eq!(decoded.len(), 200);
+    }
+
+    #[test]
+    fn persistent_cache_filename_distinguishes_fingerprint_and_text() {
+        let a = persistent_cache_filename("mimo-tts", "savage_roast", "431020_100", "就这？", true);
+        let b = persistent_cache_filename("mimo-tts", "savage_roast", "431020_200", "就这？", true);
+        let c = persistent_cache_filename("mimo-tts", "savage_roast", "431020_100", "下一把稳住", true);
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+        assert!(a.ends_with(".wav"));
+    }
+
+    #[test]
+    fn thanos_bro_resolves_deep_voice_across_backends() {
+        assert_eq!(
+            resolve_edge_voice_and_prosody("auto", &PersonaTone::ThanosBro),
+            ("zh-CN-YunjianNeural".to_string(), "+2%", "-10Hz")
+        );
+        let (v, _, pitch, _) = resolve_minimax_voice_and_style("auto", &PersonaTone::ThanosBro);
+        assert_eq!(v, "male-qn-jingying");
+        assert_eq!(pitch, -4);
+    }
+
+    #[test]
+    fn splits_long_chinese_replies_into_balanced_tts_chunks() {
+        let short = "红光不可弹反，立刻向右侧闪避！";
+        assert_eq!(split_tts_sentences(short), vec![short.to_string()]);
+
+        let long = "千万别把药水给涅斐丽喝，喂了会直接断掉后续支线并失去古龙岩锻造石。你可以拿去交给百智爵士处理，或者留给食粪者走傀儡线。需要我细说步骤吗？";
+        let chunks = split_tts_sentences(long);
+        assert!(chunks.len() >= 2);
+        assert!(chunks[0].contains("古龙岩锻造石"));
+        assert!(chunks.iter().all(|c| c.chars().count() >= 8));
+    }
+
+    #[test]
+    fn fish_endpoint_and_model_resolve_cleanly() {
+        assert_eq!(
+            resolve_fish_tts_endpoint(""),
+            "https://api.fish.audio/v1/tts"
+        );
+        assert_eq!(
+            resolve_fish_tts_endpoint("https://proxy.example.com/v1/"),
+            "https://proxy.example.com/v1/tts"
+        );
+        assert_eq!(
+            resolve_fish_tts_endpoint("https://proxy.example.com"),
+            "https://proxy.example.com/v1/tts"
+        );
+        assert_eq!(resolve_fish_tts_model(""), "s2.1-pro-free");
+        assert_eq!(
+            resolve_fish_tts_model("mimo-v2.5-tts-voiceclone"),
+            "s2.1-pro-free"
+        );
+        assert_eq!(resolve_fish_tts_model("s2.1-pro"), "s2.1-pro");
+    }
+
+    #[test]
+    fn builds_fish_msgpack_and_json_payloads() {
+        let wav_bytes = vec![0x52u8; 300];
+        let packed = build_fish_tts_msgpack_payload("你好哥们", &wav_bytes, "参考台词");
+        // Starts with fixmap(5) = 0x85 and fixstr(4) "text"
+        assert_eq!(packed[0], 0x85);
+        assert_eq!(&packed[1..6], b"\xa4text");
+        // Contains 16-bit bin header 0xc5 + big-endian length 300 (0x01, 0x2c) followed by wav_bytes
+        let bin_hdr = [0xc5u8, 0x01, 0x2c];
+        assert!(packed.windows(3).any(|w| w == bin_hdr));
+        assert!(packed.windows(wav_bytes.len()).any(|w| w == wav_bytes.as_slice()));
+
+        let json = build_fish_tts_json_payload("别送了", "cloud-ref-99");
+        assert_eq!(json["reference_id"], "cloud-ref-99");
+        assert_eq!(json["format"], "mp3");
+        assert_eq!(json["normalize"], true);
+        assert_eq!(json["latency"], "balanced");
+    }
+
+    #[test]
+    fn describe_fish_engine_formats_cloud_ref_or_master() {
+        assert_eq!(
+            describe_tts_engine("fish-tts", "ref-abc", "s2.1-pro-free", &PersonaTone::SavageRoast),
+            "Fish Audio(ref-abc)"
+        );
+        let auto_desc = describe_tts_engine("fish-tts", "auto", "", &PersonaTone::SavageRoast);
+        assert!(auto_desc.starts_with("Fish Audio("));
+    }
+}

@@ -1,0 +1,649 @@
+//! Zero-dependency RFC 4648 Base64 encoder, HTTP URL parser, SSE delta parser,
+//! and native Windows `WinHTTP` client (auto system proxy + Schannel TLS).
+
+use serde_json::Value;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedHttpUrl {
+    pub is_https: bool,
+    pub host: String,
+    pub port: u16,
+    pub path_and_query: String,
+}
+
+pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, String> {
+    let trimmed = raw.trim();
+    let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err("URL must start with https:// or http://".to_string());
+    };
+
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+
+    if authority.is_empty() {
+        return Err("URL host cannot be empty".to_string());
+    }
+
+    let (host, port) = if let Some(colon) = authority.rfind(':') {
+        let host_part = &authority[..colon];
+        let port_part = &authority[colon + 1..];
+        let port = port_part
+            .parse::<u16>()
+            .map_err(|_| format!("Invalid URL port: {port_part}"))?;
+        (host_part.to_string(), port)
+    } else {
+        (
+            authority.to_string(),
+            if is_https { 443 } else { 80 },
+        )
+    };
+
+    if host.is_empty() {
+        return Err("URL host cannot be empty".to_string());
+    }
+
+    Ok(ParsedHttpUrl {
+        is_https,
+        host,
+        port,
+        path_and_query,
+    })
+}
+
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn b64_val(b: u8) -> Result<u8, String> {
+    match b {
+        b'A'..=b'Z' => Ok(b - b'A'),
+        b'a'..=b'z' => Ok(b - b'a' + 26),
+        b'0'..=b'9' => Ok(b - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err(format!("Invalid Base64 byte: 0x{b:02x}")),
+    }
+}
+
+/// Pure-Rust RFC 4648 Base64 decoder (ignores ASCII whitespace).
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !cleaned.len().is_multiple_of(4) {
+        return Err("Base64 length is not a multiple of 4".to_string());
+    }
+
+    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
+    for (idx, chunk) in cleaned.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == cleaned.len() / 4;
+        if chunk[0] == b'=' || chunk[1] == b'=' {
+            return Err("Invalid Base64 padding position".to_string());
+        }
+        let a = b64_val(chunk[0])?;
+        let b = b64_val(chunk[1])?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if pad2 && !pad3 {
+            return Err("Malformed Base64 padding".to_string());
+        }
+        if (pad2 || pad3) && !is_last {
+            return Err("Unexpected Base64 padding before end".to_string());
+        }
+
+        let c = if pad2 { 0 } else { b64_val(chunk[2])? };
+        let d = if pad3 { 0 } else { b64_val(chunk[3])? };
+        let triple = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
+
+        out.push(((triple >> 16) & 0xFF) as u8);
+        if !pad2 {
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if !pad3 {
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+pub fn extract_sse_delta(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let data = trimmed.strip_prefix("data:")?.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return None;
+    }
+    let json: Value = serde_json::from_str(data).ok()?;
+    let delta = json
+        .get("choices")?
+        .get(0)?
+        .get("delta")?
+        .get("content")?
+        .as_str()?;
+    if delta.is_empty() {
+        None
+    } else {
+        Some(delta.to_string())
+    }
+}
+
+pub fn extract_non_stream_message(raw_json: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(raw_json).ok()?;
+    let content = json
+        .get("choices")?
+        .get(0)?
+        .get("message")?
+        .get("content")?
+        .as_str()?;
+    Some(content.to_string())
+}
+
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+struct WinHttpHandle(*mut core::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = windows::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn shared_winhttp_session() -> Result<*mut core::ffi::c_void, String> {
+    static SESSION: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    shared_winhttp_session_with_flags(&SESSION, 0)
+}
+
+#[cfg(windows)]
+fn shared_winhttp_session_with_flags(
+    session: &std::sync::OnceLock<usize>,
+    flags: u32,
+) -> Result<*mut core::ffi::c_void, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpCloseHandle, WinHttpOpen, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    };
+
+    if let Some(&handle) = session.get() {
+        return Ok(handle as *mut core::ffi::c_void);
+    }
+
+    let agent_w = to_wide_null("GameMate/0.1");
+    let raw = unsafe {
+        WinHttpOpen(
+            PCWSTR(agent_w.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            flags,
+        )
+    };
+    if raw.is_null() {
+        return Err("WinHttpOpen failed".to_string());
+    }
+
+    match session.set(raw as usize) {
+        Ok(()) => Ok(raw),
+        Err(_) => {
+            unsafe {
+                let _ = WinHttpCloseHandle(raw);
+            }
+            Ok(*session
+                .get()
+                .expect("WinHTTP shared session OnceLock must be initialized")
+                as *mut core::ffi::c_void)
+        }
+    }
+}
+
+#[cfg(windows)]
+#[path = "http_stream.rs"]
+mod http_stream;
+
+#[cfg(windows)]
+pub(crate) use http_stream::post_stream;
+
+#[cfg(windows)]
+pub fn winhttp_post_bytes(
+    url: &str,
+    bearer_token: &str,
+    content_type: &str,
+    body: &[u8],
+    on_chunk: impl FnMut(&[u8]),
+) -> Result<(u16, Vec<u8>), String> {
+    winhttp_post_bytes_with_headers(url, bearer_token, content_type, &[], body, on_chunk)
+}
+
+#[cfg(windows)]
+pub fn winhttp_post_bytes_with_headers(
+    url: &str,
+    bearer_token: &str,
+    content_type: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+    mut on_chunk: impl FnMut(&[u8]),
+) -> Result<(u16, Vec<u8>), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpAddRequestHeaders, WinHttpConnect, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+        WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+        WinHttpSetTimeouts, WinHttpWriteData, WINHTTP_ADDREQ_FLAG_ADD,
+        WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    let parsed = parse_http_url(url)?;
+    let host_w = to_wide_null(&parsed.host);
+    let verb_w = to_wide_null("POST");
+    let path_w = to_wide_null(&parsed.path_and_query);
+    let mut headers_raw = if bearer_token.trim().is_empty() {
+        format!("Content-Type: {content_type}\r\nAccept: */*\r\n")
+    } else {
+        format!(
+            "Content-Type: {content_type}\r\nAuthorization: Bearer {}\r\nAccept: */*\r\n",
+            bearer_token.trim()
+        )
+    };
+    for (k, v) in extra_headers {
+        let key = k.trim();
+        let val = v.trim();
+        if !key.is_empty() && !val.is_empty() {
+            headers_raw.push_str(&format!("{key}: {val}\r\n"));
+        }
+    }
+    let headers_w = headers_raw.encode_utf16().collect::<Vec<u16>>();
+
+    let session = shared_winhttp_session()?;
+    unsafe {
+        let connect = WinHttpHandle(WinHttpConnect(
+            session,
+            PCWSTR(host_w.as_ptr()),
+            parsed.port,
+            0,
+        ));
+        if connect.0.is_null() {
+            return Err(format!("WinHttpConnect failed for {}:{}", parsed.host, parsed.port));
+        }
+
+        let flags = if parsed.is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpHandle(WinHttpOpenRequest(
+            connect.0,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        ));
+        if request.0.is_null() {
+            return Err("WinHttpOpenRequest failed".to_string());
+        }
+
+        let _ = WinHttpSetTimeouts(request.0, 15_000, 15_000, 30_000, 45_000);
+
+        WinHttpAddRequestHeaders(
+            request.0,
+            &headers_w,
+            WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+        )
+        .map_err(|e| format!("WinHttpAddRequestHeaders failed: {e}"))?;
+
+        WinHttpSendRequest(request.0, None, None, 0, body.len() as u32, 0)
+            .map_err(|e| format!("WinHttpSendRequest failed: {e}"))?;
+
+        let mut offset = 0usize;
+        while offset < body.len() {
+            let chunk_end = (offset + 65_536).min(body.len());
+            let slice = &body[offset..chunk_end];
+            let mut written: u32 = 0;
+            WinHttpWriteData(
+                request.0,
+                Some(slice.as_ptr().cast()),
+                slice.len() as u32,
+                &mut written,
+            )
+            .map_err(|e| format!("WinHttpWriteData failed: {e}"))?;
+            if written == 0 {
+                return Err("WinHttpWriteData wrote zero bytes".to_string());
+            }
+            offset += written as usize;
+        }
+
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
+            .map_err(|e| format!("WinHttpReceiveResponse failed: {e}"))?;
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        let mut idx: u32 = 0;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status_code as *mut u32).cast()),
+            &mut status_len,
+            &mut idx,
+        )
+        .map_err(|e| format!("WinHttpQueryHeaders failed: {e}"))?;
+
+        let mut full_body = Vec::new();
+        loop {
+            let mut avail: u32 = 0;
+            WinHttpQueryDataAvailable(request.0, &mut avail)
+                .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
+            if avail == 0 {
+                break;
+            }
+            let mut chunk = vec![0u8; avail as usize];
+            let mut read: u32 = 0;
+            WinHttpReadData(
+                request.0,
+                chunk.as_mut_ptr().cast(),
+                avail,
+                &mut read,
+            )
+            .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            let slice = &chunk[..read as usize];
+            on_chunk(slice);
+            full_body.extend_from_slice(slice);
+        }
+
+        Ok((status_code as u16, full_body))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn winhttp_post_bytes(
+    _url: &str,
+    _bearer_token: &str,
+    _content_type: &str,
+    _body: &[u8],
+    _on_chunk: impl FnMut(&[u8]),
+) -> Result<(u16, Vec<u8>), String> {
+    Err("WinHTTP is only available on Windows".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn winhttp_post_bytes_with_headers(
+    _url: &str,
+    _bearer_token: &str,
+    _content_type: &str,
+    _extra_headers: &[(&str, &str)],
+    _body: &[u8],
+    _on_chunk: impl FnMut(&[u8]),
+) -> Result<(u16, Vec<u8>), String> {
+    Err("WinHTTP is only available on Windows".to_string())
+}
+
+#[cfg(windows)]
+pub fn winhttp_get_text(url: &str) -> Result<String, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpConnect, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    let parsed = parse_http_url(url)?;
+    let host_w = to_wide_null(&parsed.host);
+    let verb_w = to_wide_null("GET");
+    let path_w = to_wide_null(&parsed.path_and_query);
+
+    let session = shared_winhttp_session()?;
+    unsafe {
+        let connect = WinHttpHandle(WinHttpConnect(
+            session,
+            PCWSTR(host_w.as_ptr()),
+            parsed.port,
+            0,
+        ));
+        if connect.0.is_null() {
+            return Err("WinHttpConnect failed".to_string());
+        }
+        let flags = if parsed.is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpHandle(WinHttpOpenRequest(
+            connect.0,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        ));
+        if request.0.is_null() {
+            return Err("WinHttpOpenRequest failed".to_string());
+        }
+
+        let _ = WinHttpSetTimeouts(request.0, 2_000, 2_500, 2_500, 3_000);
+
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0)
+            .map_err(|e| format!("WinHttpSendRequest GET failed: {e}"))?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
+            .map_err(|e| format!("WinHttpReceiveResponse GET failed: {e}"))?;
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        let mut idx: u32 = 0;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status_code as *mut u32).cast()),
+            &mut status_len,
+            &mut idx,
+        )
+        .map_err(|e| format!("WinHttpQueryHeaders GET failed: {e}"))?;
+
+        if !(200..300).contains(&status_code) {
+            return Err(format!("GET HTTP {status_code}"));
+        }
+
+        let mut full = Vec::new();
+        loop {
+            let mut avail: u32 = 0;
+            WinHttpQueryDataAvailable(request.0, &mut avail).map_err(|e| e.to_string())?;
+            if avail == 0 || full.len() > 512 * 1024 {
+                break;
+            }
+            let mut chunk = vec![0u8; avail as usize];
+            let mut read: u32 = 0;
+            WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), avail, &mut read)
+                .map_err(|e| e.to_string())?;
+            if read == 0 {
+                break;
+            }
+            full.extend_from_slice(&chunk[..read as usize]);
+        }
+
+        Ok(String::from_utf8_lossy(&full).to_string())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn winhttp_get_text(_url: &str) -> Result<String, String> {
+    Err("WinHTTP is only available on Windows".to_string())
+}
+
+pub fn build_asr_multipart_body(boundary: &str, model: &str, wav_bytes: &[u8]) -> Vec<u8> {
+    let effective_model = if model.trim().is_empty() {
+        "whisper-1"
+    } else {
+        model.trim()
+    };
+    let mut multipart = Vec::with_capacity(wav_bytes.len() + 512);
+
+    multipart.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{effective_model}\r\n"
+        )
+        .as_bytes(),
+    );
+    if !effective_model.to_ascii_lowercase().contains("sensevoice") {
+        multipart.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    multipart.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"utterance.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    multipart.extend_from_slice(wav_bytes);
+    multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    multipart
+}
+
+pub fn winhttp_post_audio_transcription(
+    base_url: &str,
+    bearer_token: &str,
+    model: &str,
+    wav_bytes: &[u8],
+) -> Result<String, String> {
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    let endpoint = if trimmed_base.ends_with("/audio/transcriptions") {
+        trimmed_base.to_string()
+    } else {
+        format!("{trimmed_base}/audio/transcriptions")
+    };
+    let boundary = "----GameJarvisBoundary7f9a2b1c";
+    let multipart = build_asr_multipart_body(boundary, model, wav_bytes);
+
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let (status, raw) = winhttp_post_bytes(&endpoint, bearer_token, &content_type, &multipart, |_| {})?;
+    let text = String::from_utf8_lossy(&raw).to_string();
+    if !(200..300).contains(&status) {
+        return Err(format!("ASR HTTP {status}: {text}"));
+    }
+    let json: Value =
+        serde_json::from_str(&text).map_err(|e| format!("Invalid ASR JSON: {e}"))?;
+    Ok(json
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_encodes_standard_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn base64_decode_roundtrips_standard_vectors_and_whitespace() {
+        assert_eq!(base64_decode("").unwrap(), b"");
+        assert_eq!(base64_decode("Zg==").unwrap(), b"f");
+        assert_eq!(base64_decode("Zm8=").unwrap(), b"fo");
+        assert_eq!(base64_decode("Zm9v").unwrap(), b"foo");
+        assert_eq!(base64_decode(" Zm9v\r\nYmFy ").unwrap(), b"foobar");
+        assert!(base64_decode("abc").is_err());
+    }
+
+    #[test]
+    fn parses_http_and_https_urls() {
+        let u1 = parse_http_url("https://api.openai.com/v1/chat/completions").unwrap();
+        assert_eq!(
+            u1,
+            ParsedHttpUrl {
+                is_https: true,
+                host: "api.openai.com".to_string(),
+                port: 443,
+                path_and_query: "/v1/chat/completions".to_string(),
+            }
+        );
+
+        let u2 = parse_http_url("http://127.0.0.1:8080/v1/chat/completions").unwrap();
+        assert_eq!(
+            u2,
+            ParsedHttpUrl {
+                is_https: false,
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+                path_and_query: "/v1/chat/completions".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn extracts_sse_delta_and_ignores_done() {
+        assert_eq!(extract_sse_delta("data: [DONE]"), None);
+        let line = r#"data: {"choices":[{"delta":{"content":"别喝"}}]}"#;
+        assert_eq!(extract_sse_delta(line), Some("别喝".to_string()));
+    }
+
+    #[test]
+    fn builds_asr_multipart_body_for_sensevoice_and_whisper() {
+        let wav = b"RIFFdemo";
+        let sv = build_asr_multipart_body("BOUND", "FunAudioLLM/SenseVoiceSmall", wav);
+        let sv_text = String::from_utf8_lossy(&sv);
+        assert!(sv_text.contains("FunAudioLLM/SenseVoiceSmall"));
+        assert!(!sv_text.contains("name=\"language\""));
+
+        let wh = build_asr_multipart_body("BOUND", "whisper-1", wav);
+        let wh_text = String::from_utf8_lossy(&wh);
+        assert!(wh_text.contains("whisper-1"));
+        assert!(wh_text.contains("name=\"language\""));
+    }
+}

@@ -1,0 +1,17 @@
+/target/
+**/target/
+/crates/jarvis-tauri/node_modules/
+**/node_modules/
+**/dist/
+.tools/
+*.log
+.DS_Store
+**/.env
+**/.env.*
+**/*.dpapi
+**/*.pem
+**/*.key
+# 构建产物与本地素材不进仓库
+*.exe
+*.pdb
+本地素材待审核/

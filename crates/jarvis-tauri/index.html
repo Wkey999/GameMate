@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GameMate</title>
+    <script>
+      // 首帧防闪白：JS 加载前按持久化偏好设定 <html data-theme>。
+      // 默认夜间（迁移约定）；auto 时不设置，交给 color-scheme: light dark 跟随系统。
+      try {
+        // gm_theme 查询参数优先（用于回归截图验证），其次读持久化偏好。
+        var q = new URLSearchParams(window.location.search).get('gm_theme');
+        if (q !== 'light' && q !== 'dark' && q !== 'auto') {
+          q = localStorage.getItem('gamemate_theme_preference');
+        }
+        if (q !== 'auto') {
+          document.documentElement.dataset.theme = q === 'light' ? 'light' : 'dark';
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

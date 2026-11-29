@@ -1,0 +1,7 @@
+* text=auto
+*.wav binary
+*.png binary
+*.ico binary
+*.zip binary
+*.webp binary
+*.jpg binary
