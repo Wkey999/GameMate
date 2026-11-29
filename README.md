@@ -56,14 +56,13 @@ crates/jarvis-daemon    无界面宿主，供插件化嵌入
 crates/jarvis-tauri     桌面外壳（Tauri 2 + React 19 + Astryx）
 mod                     法环实时遥测 Mod（独立工程）
 packaging               本地识别 sidecar 打包工具链与安装器素材
-assets/voice_masters    角色音频母带与配置（见下方授权说明）
 docs/design-history.md  历史设计与性能验收方案
 ```
 
 ## 素材与授权
 
 - 代码以 MIT 许可发布，见 [LICENSE](LICENSE)。
-- 角色立绘、头像、`assets/voice_masters` 中的音频母带属产品素材（母带由发布者自行制作与调校），**不在 MIT 许可范围内**。复用本项目代码时请替换掉这些素材。
+- 角色立绘、头像属产品素材，**不在 MIT 许可范围内**。复用本项目代码时请替换掉这些素材。
 - 《艾尔登法环》相关名称与资料归 FromSoftware / 万代南梦宫所有，本项目与官方无关，Mod 仅限离线单机使用。
 - Mod Engine 2 为第三方开源项目（[soulsmods/ModEngine2](https://github.com/soulsmods/ModEngine2)），本项目不重分发其二进制，仅在用户机器上按需下载并校验哈希。
 - 若相关权利人认为本仓库分发的素材侵犯其权益，可通过 ISSUE 提出，核实后立即移除对应文件。本项目为非商业的个人作品，不对第三方素材主张任何权利。
