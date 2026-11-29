@@ -6,8 +6,17 @@ import {
   dispatchCoreCommand,
   hideWindowToTray,
   loadSubtitleStyle,
+  openEldenRingModPackage,
+  openModEngineDownload,
+  openApiKeyPage,
   openNewsArticle,
+  pauseModelDownload,
+  pickAndImportModel,
+  prepareEldenRingTelemetry,
   saveCustomCompanion,
+  selectEldenRingModLauncher,
+  startModelDownload,
+  type ApiKeyProvider,
   type CompanionArtwork,
   previewSubtitleOverlay,
   saveSubtitleStyle,
@@ -325,6 +334,103 @@ export default function App() {
     }, '无法保存模型与语音设置，请重试。');
   }
 
+  async function handleProbeLocalAsr() {
+    await runCoreCommand({ cmd: 'probe_local_asr' }, '无法重新检测本地识别组件，请重试。');
+  }
+
+  function handleOpenApiKey(provider: ApiKeyProvider) {
+    void openApiKeyPage(provider).catch(() => {
+      setCommandError('无法打开浏览器，请手动访问服务商官网。');
+    });
+  }
+
+  async function handleStartModelDownload() {
+    setCommandError(null);
+    try {
+      await startModelDownload();
+    } catch (error) {
+      setCommandError(typeof error === 'string' ? error : '无法开始下载语音模型，请重试。');
+    }
+  }
+
+  function handlePauseModelDownload() {
+    void pauseModelDownload();
+  }
+
+  async function handleImportModel(): Promise<string | null> {
+    setCommandError(null);
+    try {
+      const notice = await pickAndImportModel();
+      if (notice) await runCoreCommand({ cmd: 'get_snapshot_status' }, '无法刷新本地识别状态，请重试。');
+      return notice;
+    } catch (error) {
+      setCommandError(typeof error === 'string' ? error : '离线导入失败，请重试。');
+      return null;
+    }
+  }
+
+  async function handlePrepareTelemetry(): Promise<string | null> {
+    if (!status) return null;
+    setCommandError(null);
+    try {
+      const result = await prepareEldenRingTelemetry(
+        status.advanced_settings.save.elden_ring_mod_launcher_path ?? '',
+      );
+      const saved = await handleSaveSettings(
+        {
+          ...status.advanced_settings,
+          save: {
+            ...status.advanced_settings.save,
+            elden_ring_mod_launcher_path: result.launcher_path,
+          },
+        },
+        null,
+        null,
+        null,
+      );
+      if (saved) await runCoreCommand({ cmd: 'get_snapshot_status' }, '无法刷新遥测状态，请重试。');
+      return result.notice;
+    } catch (error) {
+      setCommandError(typeof error === 'string' ? error : '法环遥测准备失败，请重试。');
+      return null;
+    }
+  }
+
+  async function handleSelectLauncher() {
+    if (!status) return;
+    try {
+      const path = await selectEldenRingModLauncher();
+      if (!path) return;
+      await handleSaveSettings(
+        {
+          ...status.advanced_settings,
+          save: { ...status.advanced_settings.save, elden_ring_mod_launcher_path: path },
+        },
+        null,
+        null,
+        null,
+      );
+    } catch {
+      setCommandError('无法选择法环离线启动脚本，请重试。');
+    }
+  }
+
+  async function handleOpenModDownload() {
+    try {
+      await openModEngineDownload();
+    } catch {
+      setCommandError('无法打开 Mod Engine 2 发布页。');
+    }
+  }
+
+  async function handleOpenModPackage() {
+    try {
+      await openEldenRingModPackage();
+    } catch (error) {
+      setCommandError(typeof error === 'string' ? error : '无法打开法环 Mod 压缩包。');
+    }
+  }
+
   async function handleHideToTray() {
     const hidden = await hideWindowToTray();
     if (!hidden) {
@@ -399,6 +505,15 @@ export default function App() {
       onAudioChange={handleAudioChange}
       onPersonaChange={handlePersonaChange}
       onSaveCustomCompanion={handleSaveCustomCompanion}
+      onProbeLocalAsr={handleProbeLocalAsr}
+      onOpenApiKey={handleOpenApiKey}
+      onStartModelDownload={handleStartModelDownload}
+      onPauseModelDownload={handlePauseModelDownload}
+      onImportModel={handleImportModel}
+      onPrepareTelemetry={handlePrepareTelemetry}
+      onSelectLauncher={() => void handleSelectLauncher()}
+      onOpenModDownload={() => void handleOpenModDownload()}
+      onOpenModPackage={() => void handleOpenModPackage()}
     />
   );
 }

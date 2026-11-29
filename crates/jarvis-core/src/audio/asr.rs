@@ -321,25 +321,7 @@ fn transcribe_local_cpu(req: AsrRequest, try_cold_sensevoice: bool) -> Result<As
 }
 
 pub(super) fn sensevoice_assets() -> Option<(PathBuf, PathBuf)> {
-    let dir = app_local_data_dir().ok()?.join("models").join("sensevoice");
-    let model = find_sensevoice_model(&dir)?;
-    let tokens = dir.join("tokens.txt");
-    tokens.is_file().then_some((model, tokens))
-}
-
-fn find_sensevoice_model(dir: &Path) -> Option<PathBuf> {
-    if !dir.is_dir() {
-        return None;
-    }
-    let int8 = dir.join("model.int8.onnx");
-    if int8.is_file() {
-        return Some(int8);
-    }
-    let fp32 = dir.join("model.onnx");
-    if fp32.is_file() {
-        return Some(fp32);
-    }
-    None
+    super::local_asr::sensevoice_assets()
 }
 
 fn run_sherpa_sensevoice_cpu(
@@ -347,20 +329,26 @@ fn run_sherpa_sensevoice_cpu(
     model_path: &Path,
     tokens_path: &Path,
 ) -> Result<String, String> {
-    for prog in ["python", "py"] {
+    // 随包 worker 优先（零依赖），其次遗留 Python 解释器。
+    let mut cmd = if let Some(worker) = super::local_asr::worker_path() {
+        Command::new(worker)
+    } else if let Some(prog) = super::local_asr::interpreter() {
         let mut cmd = Command::new(prog);
-        configure_low_priority_hidden(&mut cmd);
-        cmd.env("PYTHONIOENCODING", "utf-8")
-            .arg("-c")
-            .arg(include_str!("sensevoice.py"))
-            .arg(model_path)
-            .arg(tokens_path)
-            .arg(wav_path);
-        if let Ok(out) = cmd.output() {
-            if out.status.success() {
-                return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
-            }
-        }
+        cmd.arg("-c").arg(include_str!("sensevoice.py"));
+        cmd
+    } else {
+        return Err("本地识别组件缺失".to_string());
+    };
+    configure_low_priority_hidden(&mut cmd);
+    cmd.env("PYTHONIOENCODING", "utf-8")
+        .arg(model_path)
+        .arg(tokens_path)
+        .arg(wav_path);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("启动本地识别组件失败: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
     }
     Err("sherpa_onnx CPU inference unavailable".to_string())
 }
@@ -376,7 +364,7 @@ segs, _ = m.transcribe(sys.argv[1], language="zh", beam_size=1)
 print("".join(s.text for s in segs).strip())
 "#;
 
-    for prog in ["python", "py"] {
+    if let Some(prog) = super::local_asr::interpreter() {
         let mut cmd = Command::new(prog);
         configure_low_priority_hidden(&mut cmd);
         cmd.env("PYTHONIOENCODING", "utf-8")

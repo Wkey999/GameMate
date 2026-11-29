@@ -1,0 +1,67 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+  html,body{margin:0;padding:0;background:#07080c;}
+  .panel{position:relative;width:164px;height:314px;overflow:hidden;
+    background:radial-gradient(120% 80% at 18% 0%, rgba(91,157,255,.20) 0%, rgba(91,157,255,0) 62%),
+               linear-gradient(160deg,#10131b 0%,#0a0c11 46%,#07080c 100%);
+    font-family:"Segoe UI","Microsoft YaHei",sans-serif;color:#eef2f8;}
+  .line{position:absolute;top:0;left:0;right:0;height:2px;
+    background:linear-gradient(90deg,#1D9BF0,#4F46E5 55%,rgba(79,70,229,0) 100%);}
+  .wrap{position:absolute;inset:0;padding:22px 18px 16px;display:flex;flex-direction:column;}
+  .logo{width:46px;height:46px;border-radius:13px;box-shadow:0 8px 20px rgba(31,111,232,.35);}
+  .name{margin-top:14px;font-size:19px;font-weight:650;letter-spacing:.2px;}
+  .tag{margin-top:4px;font-size:10px;line-height:1.5;color:rgba(238,242,248,.52);}
+  .spacer{flex:1;}
+  .feat{display:flex;flex-direction:column;gap:7px;margin-top:16px;}
+  .feat div{display:flex;align-items:center;gap:6px;font-size:9.5px;color:rgba(238,242,248,.46);letter-spacing:.1px;}
+  .feat i{width:3px;height:3px;border-radius:50%;background:rgba(91,157,255,.9);}
+  .chip{display:inline-flex;align-items:center;gap:5px;font-size:9px;color:rgba(238,242,248,.62);
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);
+    border-radius:999px;padding:4px 8px;margin-bottom:9px;}
+  .dot{width:5px;height:5px;border-radius:50%;background:#38d39f;box-shadow:0 0 6px rgba(56,211,159,.8);}
+  .ver{font-size:9px;color:rgba(238,242,248,.34);letter-spacing:.4px;}
+</style></head><body>
+<div class="panel">
+  <div class="line"></div>
+  <div class="wrap">
+    <!-- 品牌图标（与 app-icon.svg 同构） -->
+    <svg class="logo" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#1D9BF0"/><stop offset="100%" stop-color="#4F46E5"/>
+        </linearGradient>
+        <radialGradient id="softLight" cx="22%" cy="16%" r="72%">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="matteWhite" x1="15%" y1="5%" x2="85%" y2="95%">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+          <stop offset="100%" stop-color="#EAF2FF" stop-opacity="0.90"/>
+        </linearGradient>
+        <linearGradient id="dpadBlue" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#3B82F6"/><stop offset="100%" stop-color="#1D4ED8"/>
+        </linearGradient>
+        <linearGradient id="starWarm" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#FB923C"/><stop offset="100%" stop-color="#EC4899"/>
+        </linearGradient>
+        <path id="catBubble" d="M 118 84 L 138 84 Q 144 84 148 80 L 176 51 Q 188 44 190 56 L 200 102 A 44 44 0 0 1 208 128 L 208 154 A 44 44 0 0 1 164 198 L 100 198 L 63 216 Q 55 219 58 211 L 70 192 A 44 44 0 0 1 48 154 L 48 128 A 44 44 0 0 1 56 102 L 66 56 Q 68 44 80 51 L 108 80 Q 112 84 118 84 Z"/>
+      </defs>
+      <rect x="0" y="0" width="256" height="256" rx="60" fill="url(#bg)"/>
+      <rect x="0" y="0" width="256" height="256" rx="60" fill="url(#softLight)"/>
+      <use href="#catBubble" fill="url(#matteWhite)"/>
+      <path d="M 94 122 H 100 A 5 5 0 0 1 105 127 V 133 H 111 A 5 5 0 0 1 116 138 V 144 A 5 5 0 0 1 111 149 H 105 V 155 A 5 5 0 0 1 100 160 H 94 A 5 5 0 0 1 89 155 V 149 H 83 A 5 5 0 0 1 78 144 V 138 A 5 5 0 0 1 83 133 H 89 V 127 A 5 5 0 0 1 94 122 Z" fill="url(#dpadBlue)"/>
+      <path d="M 159 117 C 161 133 167 139 183 141 C 167 143 161 149 159 165 C 157 149 151 143 135 141 C 151 139 157 133 159 117 Z" fill="url(#starWarm)"/>
+      <path d="M 118 168 Q 128 176 138 168" fill="none" stroke="#94A3B8" stroke-width="5.5" stroke-linecap="round"/>
+    </svg>
+    <div class="name">GameMate</div>
+    <div class="tag">AI 游戏语音伴随<br>离线优先 · 说一句就懂</div>
+    <div class="feat">
+      <div><i></i>本地识别 · 断网可用</div>
+      <div><i></i>9 位角色声线</div>
+      <div><i></i>法环实时遥测</div>
+    </div>
+    <div class="spacer"></div>
+    <div><span class="chip"><span class="dot"></span>本机安装 · 免管理员</span></div>
+    <div class="ver">SETUP · 一键到位</div>
+  </div>
+</div>
+</body></html>

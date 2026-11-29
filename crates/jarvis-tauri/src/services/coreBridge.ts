@@ -1,7 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
-import type { CoreCommand, CoreEvent, SnapshotStatus } from '../types/protocol';
+import type {
+  CoreCommand,
+  CoreEvent,
+  ModelDownloadFinished,
+  ModelDownloadProgress,
+  SnapshotStatus,
+} from '../types/protocol';
 
 const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   running: false,
@@ -62,6 +68,12 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   fish_voice_options: {},
   prewarm_cached_count: 0,
   prewarm_total_count: 0,
+  local_asr: {
+    state: { kind: 'ready' },
+    detail: '本地识别就绪 · 断网也能用',
+    worker_path: null,
+    model_path: null,
+  },
   recent_qa: [],
 };
 
@@ -124,6 +136,96 @@ export async function openEldenRingModPackage(): Promise<void> {
   return invoke('open_elden_ring_mod_package');
 }
 
+export interface TelemetryPrepResult {
+  launcher_path: string;
+  notice: string;
+}
+
+/** 一键准备法环遥测：落位 DLL + 注册到 config_eldenring.toml（不下载第三方二进制、不启动游戏）。 */
+export async function prepareEldenRingTelemetry(
+  configuredLauncher: string,
+): Promise<TelemetryPrepResult> {
+  return invoke('prepare_elden_ring_telemetry', { configuredLauncher });
+}
+
+export interface CompanionInstallProgress {
+  stage: 'checking' | 'downloading' | 'extracting' | 'configuring';
+  message: string;
+  received: number;
+  total: number;
+}
+
+/**
+ * 一键装齐法环离线伴随：下载 Mod Engine 2 → 解压到用户目录 → 落遥测 DLL → 写配置。
+ * 已装过 Mod Engine 2 的机器会跳过下载，只补配置。不启动游戏。
+ */
+export async function installEldenRingCompanion(
+  configuredLauncher: string,
+): Promise<TelemetryPrepResult> {
+  return invoke('install_elden_ring_companion', { configuredLauncher });
+}
+
+/** 订阅一键安装的进度事件；返回取消订阅函数。 */
+export async function subscribeCompanionInstall(
+  onProgress: (progress: CompanionInstallProgress) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<CompanionInstallProgress>('companion-install-progress', (event) => {
+    onProgress(event.payload);
+  });
+}
+
+export type ApiKeyProvider = 'deepseek' | 'siliconflow' | 'fishaudio';
+
+/** 一键跳转到服务商的 API Key 页面（后端按 provider 白名单取 URL）。 */
+export async function openApiKeyPage(provider: ApiKeyProvider): Promise<void> {
+  if (!isTauri()) {
+    const fallback: Record<ApiKeyProvider, string> = {
+      deepseek: 'https://platform.deepseek.com/api_keys',
+      siliconflow: 'https://cloud.siliconflow.cn/account/ak',
+      fishaudio: 'https://fish.audio/zh-CN/app/api-keys/',
+    };
+    window.open(fallback[provider], '_blank', 'noopener,noreferrer');
+    return;
+  }
+  return invoke('open_api_key_page', { provider });
+}
+
+export async function startModelDownload(): Promise<void> {
+  return invoke('start_model_download');
+}
+
+export async function pauseModelDownload(): Promise<void> {
+  return invoke('pause_model_download');
+}
+
+export async function modelDownloadActive(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke('model_download_active');
+}
+
+/** 离线导入：返回成功提示；用户取消返回 null。 */
+export async function pickAndImportModel(): Promise<string | null> {
+  return invoke('pick_and_import_model');
+}
+
+export async function subscribeModelDownload(
+  onProgress: (progress: ModelDownloadProgress) => void,
+  onFinished: (finished: ModelDownloadFinished) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const unlistenProgress = await listen<ModelDownloadProgress>('model-download-progress', (event) => {
+    onProgress(event.payload);
+  });
+  const unlistenFinished = await listen<ModelDownloadFinished>('model-download-finished', (event) => {
+    onFinished(event.payload);
+  });
+  return () => {
+    unlistenProgress();
+    unlistenFinished();
+  };
+}
+
 function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   switch (cmd.cmd) {
     case 'start_session':
@@ -151,6 +253,17 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       browserPreviewState = {
         ...browserPreviewState,
         persona_config: cmd.payload,
+      };
+      break;
+    case 'probe_local_asr':
+      browserPreviewState = {
+        ...browserPreviewState,
+        local_asr: browserPreviewState.local_asr ?? {
+          state: { kind: 'ready' },
+          detail: '本地识别就绪 · 断网也能用',
+          worker_path: null,
+          model_path: null,
+        },
       };
       break;
     case 'update_advanced_settings': {

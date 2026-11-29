@@ -5,8 +5,9 @@ import appIcon from '../assets/app-icon.svg';
 import { CHARACTER_ROSTER, getCharacterProfile } from '../data/characters';
 import { parseFishVoiceId } from '../data/fishVoiceId';
 import { useCompanionArtwork } from '../data/useCompanionArtwork';
-import type { CompanionArtwork, SubtitleStyleConfig } from '../services/coreBridge';
+import type { ApiKeyProvider, CompanionArtwork, SubtitleStyleConfig } from '../services/coreBridge';
 import { useAppearance } from '../theme/ThemeProvider';
+import { localAsrKind } from '../types/protocol';
 import type {
   AdvancedSettings,
   AudioConfig,
@@ -19,12 +20,14 @@ import type {
 } from '../types/protocol';
 import { PartnerHall } from './PartnerHall';
 import { GameLauncherDialog } from './GameLauncherDialog';
+import { FirstRunSetup } from './FirstRunSetup';
 import {
   IconCaptions,
   IconHome,
   IconPalette,
   IconPeople,
   IconShield,
+  IconSpark,
   IconTray,
   IconWaveform,
 } from './NavIcons';
@@ -38,6 +41,7 @@ import {
 } from './SettingsPanels';
 
 const DECK_TABS = [
+  'setup',
   'home',
   'roster',
   'models',
@@ -64,6 +68,7 @@ function readImageBase64(file: File): Promise<string> {
 type DeckTab = (typeof DECK_TABS)[number];
 
 const TAB_TITLES: Record<DeckTab, string> = {
+  setup: '开箱准备',
   home: '伴随主台',
   roster: '搭档大厅',
   models: '模型与语音',
@@ -115,6 +120,25 @@ interface ControlDeckProps {
   onAudioChange: (next: AudioConfig) => void;
   onPersonaChange: (next: PersonaConfig) => void;
   onSaveCustomCompanion: (name: string, voiceId: string, artwork: CompanionArtwork) => Promise<void>;
+  onProbeLocalAsr: () => Promise<void>;
+  onOpenApiKey: (provider: ApiKeyProvider) => void;
+  onStartModelDownload: () => Promise<void>;
+  onPauseModelDownload: () => void;
+  onImportModel: () => Promise<string | null>;
+  onPrepareTelemetry: () => Promise<string | null>;
+  onSelectLauncher: () => void;
+  onOpenModDownload: () => void;
+  onOpenModPackage: () => void;
+}
+
+const FIRST_RUN_KEY = 'gamemate_first_run_done';
+
+function readFirstRunDone(): boolean {
+  try {
+    return localStorage.getItem(FIRST_RUN_KEY) === '1';
+  } catch {
+    return true;
+  }
 }
 
 function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean): string {
@@ -223,12 +247,25 @@ export function ControlDeck({
   onAudioChange,
   onPersonaChange,
   onSaveCustomCompanion,
+  onProbeLocalAsr,
+  onOpenApiKey,
+  onStartModelDownload,
+  onPauseModelDownload,
+  onImportModel,
+  onPrepareTelemetry,
+  onSelectLauncher,
+  onOpenModDownload,
+  onOpenModPackage,
 }: ControlDeckProps) {
   // gm_tab 查询参数用于回归截图直接打开指定页，运行时仍从主台开始。
   const [activeTab, setActiveTab] = useState<DeckTab>(() => {
     const tab = new URLSearchParams(window.location.search).get('gm_tab');
-    return (DECK_TABS as readonly string[]).includes(tab ?? '') ? (tab as DeckTab) : 'home';
+    if ((DECK_TABS as readonly string[]).includes(tab ?? '')) return tab as DeckTab;
+    // 首次启动直接落到「开箱准备」，之后不再强制展示（但每次启动都会重新探测）。
+    return readFirstRunDone() ? 'home' : 'setup';
   });
+  const [firstRunDone, setFirstRunDone] = useState(readFirstRunDone);
+  const [setupBannerDismissed, setSetupBannerDismissed] = useState(false);
   const [quickQuestion, setQuickQuestion] = useState('');
   const [chatImage, setChatImage] = useState<{ file: File; preview: string } | null>(null);
   const [chatImageError, setChatImageError] = useState<string | null>(null);
@@ -236,7 +273,10 @@ export function ControlDeck({
   const fileInput = useRef<HTMLInputElement>(null);
   const submittingQuestion = useRef(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
-  const [gameLauncherOpen, setGameLauncherOpen] = useState(false);
+  // gm_launcher=1 与 gm_tab 同属回归截图的直达参数，运行时默认关闭。
+  const [gameLauncherOpen, setGameLauncherOpen] = useState(
+    () => new URLSearchParams(window.location.search).get('gm_launcher') === '1',
+  );
 
   useEffect(() => {
     if (!chatImage) return;
@@ -290,6 +330,17 @@ export function ControlDeck({
           ? defaultFishRefId
           : status.advanced_settings.api.tts_voice);
   const activeMimoReady = (status.mimo_master_personas ?? []).includes(status.persona_config.tone);
+  const localAsrReady = localAsrKind(status.local_asr?.state) === 'ready';
+
+  function finishFirstRun() {
+    setFirstRunDone(true);
+    try {
+      localStorage.setItem(FIRST_RUN_KEY, '1');
+    } catch {
+      // 忽略存储失败：只是下次仍会展示引导页。
+    }
+    setActiveTab('home');
+  }
 
   function selectChatImage(file: File) {
     if (submittingQuestion.current) return;
@@ -335,6 +386,19 @@ export function ControlDeck({
         </div>
 
         <nav className="gm-nav" aria-label="主导航">
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'setup' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'setup' ? 'page' : undefined}
+            onClick={() => setActiveTab('setup')}
+          >
+            <IconSpark />
+            <span className="gm-nav-label">开箱准备</span>
+            {(!localAsrReady || !firstRunDone) && (
+              <Badge variant={localAsrReady ? 'neutral' : 'warning'} label={localAsrReady ? '待确认' : '待修复'} />
+            )}
+          </button>
+
           <button
             type="button"
             className={`gm-nav-btn ${activeTab === 'home' ? 'is-active' : ''}`}
@@ -468,7 +532,47 @@ export function ControlDeck({
           <Banner status="info" container="section" title="浏览器预览 · 操作使用模拟数据" />
         ) : null}
 
+        {firstRunDone && !localAsrReady && !setupBannerDismissed && (
+          <Banner
+            status="warning"
+            container="section"
+            title={status.local_asr?.detail ?? '本地语音组件缺失，请重新安装或点击修复'}
+            isDismissable
+            dismissLabel="稍后处理"
+            onDismiss={() => setSetupBannerDismissed(true)}
+          />
+        )}
+
         <div key={activeTab} className={`gm-pane-body ${activeTab === 'home' ? 'is-fixed' : ''}`}>
+          {activeTab === 'setup' && (
+            <FirstRunSetup
+              status={status}
+              isDesktop={!isBrowserPreview}
+              onProbeLocalAsr={onProbeLocalAsr}
+              onOpenApiKey={onOpenApiKey}
+              onOpenModels={() => setActiveTab('models')}
+              onStartModelDownload={onStartModelDownload}
+              onPauseModelDownload={onPauseModelDownload}
+              onImportModel={onImportModel}
+              onUseFreeVoice={async () => {
+                const saved = await onSaveSettings(
+                  {
+                    ...status.advanced_settings,
+                    api: { ...status.advanced_settings.api, tts_provider: 'edge-tts', tts_voice: 'auto' },
+                  },
+                  null,
+                  null,
+                  null,
+                );
+                return saved;
+              }}
+              onPrepareTelemetry={onPrepareTelemetry}
+              onSelectLauncher={onSelectLauncher}
+              onOpenModDownload={onOpenModDownload}
+              onOpenModPackage={onOpenModPackage}
+              onEnterDeck={finishFirstRun}
+            />
+          )}
           {activeTab === 'home' && (
             <div
               style={{
@@ -1050,6 +1154,7 @@ export function ControlDeck({
               status={status}
               onSaveSettings={onSaveSettings}
               onSavePlayerPreferences={onSavePlayerPreferences}
+              onOpenApiKey={onOpenApiKey}
             />
           )}
 

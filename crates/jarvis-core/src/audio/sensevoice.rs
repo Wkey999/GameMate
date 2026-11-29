@@ -6,8 +6,10 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::asr::{configure_low_priority_hidden, sensevoice_assets};
+use super::asr::configure_low_priority_hidden;
+use super::local_asr;
 use super::mic::MIC_SAMPLE_RATE;
+use crate::protocol::LocalAsrState;
 
 const RECOGNITION_TIMEOUT: Duration = Duration::from_secs(2);
 const LONG_RECOGNITION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,17 +45,27 @@ pub(super) struct SenseVoiceWorker {
 impl SenseVoiceWorker {
     pub(super) fn prewarm() -> Self {
         Self::start(|| {
-            let (model, tokens) = sensevoice_assets()?;
-            Some(Self::command(model, tokens))
+            let (model, tokens) = local_asr::sensevoice_assets()?;
+            Self::command(model, tokens)
         })
     }
 
-    fn command(model: PathBuf, tokens: PathBuf) -> Command {
-        // Launch the interpreter directly so stopping it releases the actual model process.
-        let mut command = Command::new("python");
+    /// 优先随包 worker（安装/便携版），其次遗留 Python 解释器；两者都没有就返回 None
+    /// （由 `start` 落成 WorkerMissing，走云端兜底，不静默）。
+    fn command(model: PathBuf, tokens: PathBuf) -> Option<Command> {
+        if let Some(worker) = local_asr::worker_path() {
+            let mut command = Command::new(worker);
+            command.env("PYTHONIOENCODING", "utf-8");
+            command.arg(model).arg(tokens);
+            return Some(command);
+        }
+        // 遗留路径：老用户与开发机保留，解释器由 local_asr 统一探测（python / py）。
+        let prog = local_asr::interpreter()?;
+        let mut command = Command::new(prog);
+        command.env("PYTHONIOENCODING", "utf-8");
         command.args(["-u", "-c", include_str!("sensevoice.py")]);
         command.arg(model).arg(tokens);
-        command
+        Some(command)
     }
 
     pub(super) fn start(command: impl FnOnce() -> Option<Command> + Send + 'static) -> Self {
@@ -63,8 +75,12 @@ impl SenseVoiceWorker {
         let _ = std::thread::Builder::new()
             .name("sensevoice".into())
             .spawn(move || {
-                if let Some(command) = command() {
-                    run_worker(command, &worker_process, pending);
+                match command() {
+                    Some(command) => run_worker(command, &worker_process, pending),
+                    // 组件缺失：让 local_asr 给出原因（ModelMissing / WorkerMissing），不静默。
+                    None => {
+                        local_asr::probe();
+                    }
                 }
                 worker_process.stop();
             });
@@ -125,6 +141,21 @@ impl SenseVoiceWorker {
         }
     }
 
+    /// 非测试用：等 READY，超时或进程退出返回 false（供下载/导入后的自检）。
+    pub(super) fn wait_ready(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if self.process.ready.load(Ordering::Acquire) {
+                return true;
+            }
+            if self.process.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
     #[cfg(test)]
     pub(super) fn with_child<T>(&self, inspect: impl FnOnce(&Child) -> T) -> Option<T> {
         self.process.child.lock().unwrap().as_ref().map(inspect)
@@ -143,13 +174,24 @@ fn run_worker(mut command: Command, process: &WorkerProcess, pending: Receiver<U
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    local_asr::set_state(LocalAsrState::Spawning, "正在加载本地语音模型…");
     let (mut input, stdout) = {
         let mut child_slot = process.child.lock().unwrap();
         if process.stopped.load(Ordering::Acquire) {
+            local_asr::set_state(LocalAsrState::Disabled, "本地识别已停止");
             return;
         }
-        let Ok(mut child) = command.spawn() else {
-            return;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                local_asr::set_state(
+                    LocalAsrState::StartFailed {
+                        reason: err.to_string(),
+                    },
+                    format!("本地语音组件启动失败：{err}"),
+                );
+                return;
+            }
         };
         let pipes = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         *child_slot = Some(child);
@@ -158,10 +200,26 @@ fn run_worker(mut command: Command, process: &WorkerProcess, pending: Receiver<U
 
     let mut output = BufReader::new(stdout);
     let mut line = String::new();
-    if output.read_line(&mut line).is_err() || line.trim() != "READY" {
+    if output.read_line(&mut line).is_err() {
+        local_asr::set_state(
+            LocalAsrState::StartFailed {
+                reason: "no_response".to_string(),
+            },
+            "本地语音组件启动后没有响应，请重新安装或点击修复",
+        );
+        return;
+    }
+    if line.trim() != "READY" {
+        local_asr::set_state(
+            LocalAsrState::StartFailed {
+                reason: line.trim().to_string(),
+            },
+            format!("本地语音组件自检未通过：{}", line.trim()),
+        );
         return;
     }
     process.ready.store(true, Ordering::Release);
+    local_asr::set_state(LocalAsrState::Ready, "本地识别就绪 · 断网也能用");
 
     for utterance in pending {
         if process.stopped.load(Ordering::Acquire) {
@@ -171,13 +229,21 @@ fn run_worker(mut command: Command, process: &WorkerProcess, pending: Receiver<U
             .and_then(|()| input.write_all(&utterance.wav))
             .is_err()
         {
+            local_asr::set_state(LocalAsrState::Crashed, "本地语音组件已退出，重启语音伴随可恢复");
             break;
         }
         line.clear();
         if !matches!(output.read_line(&mut line), Ok(n) if n > 0) {
+            local_asr::set_state(LocalAsrState::Crashed, "本地语音组件已退出，重启语音伴随可恢复");
             break;
         }
         let Ok(text) = serde_json::from_str::<String>(&line) else {
+            local_asr::set_state(
+                LocalAsrState::StartFailed {
+                    reason: "bad_protocol".to_string(),
+                },
+                "本地语音组件返回了无法解析的结果，请重新安装或点击修复",
+            );
             break;
         };
         let _ = utterance.result.send(text);

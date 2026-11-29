@@ -82,6 +82,83 @@ pub enum AsrRuntimeMode {
     CloudLightFallback,
 }
 
+/// 本地识别（SenseVoice sidecar）可用性状态。
+///
+/// 设计约束：任何启动失败都必须落成一个可见状态，禁止静默降级——
+/// 用户看到「语音坏了」时，界面必须能说清是缺组件、缺模型还是下载/校验失败。
+/// 序列化为 `{"kind":"...","..."}`，前端按 `kind` 判等。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum LocalAsrState {
+    /// 用户关闭了本地识别，只走云端 / Whisper / SAPI 兜底。
+    Disabled,
+    /// 正在加载模型（进程已拉起，READY 尚未到达）。
+    Spawning,
+    /// READY 已收到，或组件齐全可直接启动。
+    Ready,
+    /// 找不到 sensevoice-worker.exe，且没有可用 Python 解释器。
+    WorkerMissing,
+    /// 找不到 model.int8.onnx / tokens.txt（模型外置，首启需要下载）。
+    ModelMissing,
+    /// 模型在，但既没有 worker 也没有可用的 Python 解释器（遗留路径专用）。
+    InterpreterMissing,
+    /// 首启下载中（按两文件字节数加权）。
+    ModelDownloading { received: u64, total: u64 },
+    /// 正在做 sha256 校验。
+    ModelVerifying,
+    /// 校验不通过，需要换源或离线导入。
+    ModelCorrupted,
+    /// 进程拉起了但没就绪 / 启动参数异常。
+    StartFailed { reason: String },
+    /// 已就绪后进程异常退出（管道断开 / 被系统结束）。
+    Crashed,
+}
+
+impl LocalAsrState {
+    /// 稳定的字符串标签，便于前端判等与日志检索。
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Spawning => "spawning",
+            Self::Ready => "ready",
+            Self::WorkerMissing => "worker_missing",
+            Self::ModelMissing => "model_missing",
+            Self::InterpreterMissing => "interpreter_missing",
+            Self::ModelDownloading { .. } => "model_downloading",
+            Self::ModelVerifying => "model_verifying",
+            Self::ModelCorrupted => "model_corrupted",
+            Self::StartFailed { .. } => "start_failed",
+            Self::Crashed => "crashed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalAsrStatus {
+    pub state: LocalAsrState,
+    /// 面向用户的中文原因说明，可直接渲染。
+    pub detail: String,
+    pub worker_path: Option<String>,
+    pub model_path: Option<String>,
+}
+
+impl Default for LocalAsrStatus {
+    fn default() -> Self {
+        Self {
+            state: LocalAsrState::WorkerMissing,
+            detail: "本地语音组件缺失，请重新安装或点击修复".to_string(),
+            worker_path: None,
+            model_path: None,
+        }
+    }
+}
+
+impl LocalAsrStatus {
+    pub fn is_ready(&self) -> bool {
+        matches!(self.state, LocalAsrState::Ready)
+    }
+}
+
 fn default_ptt_hotkey() -> String {
     "F8".to_string()
 }
@@ -443,6 +520,9 @@ pub struct SnapshotStatus {
     pub prewarm_total_count: usize,
     #[serde(default)]
     pub env_health: EnvironmentHealthReport,
+    /// 本地识别组件状态：缺失必须可见，不允许静默降级到云端。
+    #[serde(default)]
+    pub local_asr: LocalAsrStatus,
     pub recent_qa: Vec<QaEvidenceRecord>,
 }
 
@@ -482,6 +562,8 @@ pub enum CoreCommand {
     SyncSaveNow,
     ReloadKnowledgeBase,
     LaunchEldenRingMod,
+    /// 不启动进程，只重新检查 worker / 模型 / 解释器是否存在（引导页「重新检测」）。
+    ProbeLocalAsr,
     GetSnapshotStatus,
 }
 

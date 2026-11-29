@@ -156,8 +156,8 @@ const TTS_OPTIONS = [
   },
   {
     value: 'edge-tts',
-    label: 'Edge 免费语音（免 Key）',
-    description: '开箱即用，多声线随角色匹配',
+    label: 'Edge 免费语音（不推荐，仅作保底）',
+    description: '免 Key 能出声，但没有角色感：只建议在没配声线时临时顶上',
   },
   {
     value: 'minimax-tts',
@@ -240,9 +240,22 @@ interface ModelsAndVoicePanelProps {
   status: SnapshotStatus;
   onSaveSettings: SaveSettingsHandler;
   onSavePlayerPreferences: (preferences: string) => Promise<boolean>;
+  onOpenApiKey: (provider: 'deepseek' | 'siliconflow' | 'fishaudio') => void;
 }
 
-export function ModelsAndVoicePanel({ status, onSaveSettings, onSavePlayerPreferences }: ModelsAndVoicePanelProps) {
+/** 三家 Key 的注册入口：省掉用户自己找「哪儿能拿 Key」这一步。 */
+const KEY_SHORTCUTS: { id: 'deepseek' | 'siliconflow' | 'fishaudio'; label: string; hint: string }[] = [
+  { id: 'deepseek', label: 'DeepSeek', hint: '后台大模型' },
+  { id: 'siliconflow', label: '硅基流动', hint: '免费 ASR / 小模型' },
+  { id: 'fishaudio', label: 'Fish Audio', hint: '角色声线' },
+];
+
+export function ModelsAndVoicePanel({
+  status,
+  onSaveSettings,
+  onSavePlayerPreferences,
+  onOpenApiKey,
+}: ModelsAndVoicePanelProps) {
   const initialSettings = status.advanced_settings;
   const [draft, setDraft] = useState<AdvancedSettings>(initialSettings);
   const [selectedAsrPresetId, setSelectedAsrPresetId] = useState<string>(() =>
@@ -365,6 +378,19 @@ export function ModelsAndVoicePanel({ status, onSaveSettings, onSavePlayerPrefer
             onClick={handleConfirmSave}
           />
         </HStack>
+      </HStack>
+
+      <HStack gap={1} wrap="wrap" align="center">
+        <Text type="supporting" size="xsm">还没有 Key？一键去拿：</Text>
+        {KEY_SHORTCUTS.map((item) => (
+          <Button
+            key={item.id}
+            variant="ghost"
+            size="sm"
+            label={`${item.label}（${item.hint}）↗`}
+            onClick={() => onOpenApiKey(item.id)}
+          />
+        ))}
       </HStack>
 
       {/* 1. 后台大模型 */}
@@ -610,7 +636,7 @@ export function ModelsAndVoicePanel({ status, onSaveSettings, onSavePlayerPrefer
           {(activeTtsProvider === 'edge-tts' || activeTtsProvider === 'local-sapi') && (
             <Text type="supporting" size="sm">
               {activeTtsProvider === 'edge-tts'
-                ? 'Edge 免费语音免填 Key；如需微调声音可在「搭档大厅」右下角选声线。'
+                ? 'Edge 免费语音免填 Key，但只是保底：没有角色感，建议换成 Fish Audio 角色声线（见上方一键去拿 Key）。'
                 : '使用系统自带离线语音，无需联网与 Key。'}
             </Text>
           )}

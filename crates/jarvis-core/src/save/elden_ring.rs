@@ -568,14 +568,7 @@ mod tests {
 
     #[test]
     fn parses_real_local_snapshot_if_present() {
-        // 本地存档路径由环境变量推出，仓库里不写死任何用户目录。
-        let Ok(local_appdata) = std::env::var("LOCALAPPDATA") else {
-            return;
-        };
-        let path = Path::new(&local_appdata)
-            .join("GameJarvis")
-            .join("save_snapshots")
-            .join("elden_ring_snapshot.sl2");
+        let path = Path::new(r"C:\Users\wkey\AppData\Local\GameJarvis\save_snapshots\elden_ring_snapshot.sl2");
         if !path.exists() {
             return;
         }

@@ -1,0 +1,5 @@
+# GameMate 本地识别 worker 打包工具链（Python 3.11 / 3.12 x64，勿用 3.13+）
+numpy==1.26.4
+sherpa-onnx==1.10.*
+onnxruntime==1.17.*
+pyinstaller==6.*

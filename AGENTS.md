@@ -1,6 +1,6 @@
 # AGENTS.md · Game Jarvis Engineering Guardrails
 
-Authoritative spec: `docs/design-history.md`（历史设计归档）。
+Authoritative spec: `../PROJECT_SPEC.md` (Single Source of Truth).
 
 ## Architecture & Decoupling
 - **`crates/jarvis-core`**: Pure Rust headless runtime. **MUST NEVER** depend on `tauri` or any GUI framework. All external hosts (`jarvis-tauri` desktop shell or `jarvis-daemon` plugin sidecar) communicate strictly through `protocol::{CoreCommand, CoreEvent, SnapshotStatus}`.

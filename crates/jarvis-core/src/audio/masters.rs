@@ -1,9 +1,10 @@
 //! Voice master archive loader for stateless MiMo-V2.5-TTS voice cloning & hot-overridable persona prompts/teases.
 //!
 //! Search priority:
-//! 1. `%LOCALAPPDATA%\GameJarvis\voice_masters` (user overrides)
-//! 2. `<exe_dir>\voice_masters` (portable release bundle)
-//! 3. `d:\game\voice-lab\masters` (local studio archive for instant hot-reload)
+//! 1. `GAMEMATE_VOICE_MASTERS` env (开发机 / 自定义素材库，唯一允许的外部指向方式)
+//! 2. `%LOCALAPPDATA%\GameJarvis\voice_masters` (user overrides)
+//! 3. `<exe_dir>\voice_masters` (portable release bundle)
+//! 4. `<exe_dir>\resources\voice_masters` (NSIS 安装包资源目录)
 
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
@@ -92,15 +93,22 @@ pub const ALL_PERSONA_TONES: &[PersonaTone] = &[
 
 fn candidate_master_dirs() -> Vec<PathBuf> {
     let mut dirs_list = Vec::new();
+    // 开发机/自定义素材库走环境变量，避免把绝对路径写进代码。
+    if let Some(custom) = std::env::var_os("GAMEMATE_VOICE_MASTERS") {
+        if !custom.is_empty() {
+            dirs_list.push(PathBuf::from(custom));
+        }
+    }
     if let Some(local_data) = dirs::data_local_dir() {
         dirs_list.push(local_data.join("GameJarvis").join("voice_masters"));
     }
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(parent) = exe_path.parent() {
             dirs_list.push(parent.join("voice_masters"));
+            // NSIS 安装包把母带放在 resources\voice_masters。
+            dirs_list.push(parent.join("resources").join("voice_masters"));
         }
     }
-    dirs_list.push(PathBuf::from(r"d:\game\voice-lab\masters"));
     dirs_list
 }
 

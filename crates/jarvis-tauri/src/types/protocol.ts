@@ -205,6 +205,63 @@ export interface MemorySuggestion {
   text: string;
 }
 
+/** 本地识别（SenseVoice sidecar）状态：缺失必须可见，不允许静默降级。 */
+export type LocalAsrState =
+  | { kind: 'disabled' }
+  | { kind: 'spawning' }
+  | { kind: 'ready' }
+  | { kind: 'worker_missing' }
+  | { kind: 'model_missing' }
+  | { kind: 'interpreter_missing' }
+  | { kind: 'model_downloading'; received: number; total: number }
+  | { kind: 'model_verifying' }
+  | { kind: 'model_corrupted' }
+  | { kind: 'start_failed'; reason: string }
+  | { kind: 'crashed' };
+
+export type LocalAsrKind =
+  | 'disabled'
+  | 'spawning'
+  | 'ready'
+  | 'worker_missing'
+  | 'model_missing'
+  | 'interpreter_missing'
+  | 'model_downloading'
+  | 'model_verifying'
+  | 'model_corrupted'
+  | 'start_failed'
+  | 'crashed';
+
+export function localAsrKind(state: LocalAsrState | undefined | null): LocalAsrKind {
+  if (!state) return 'worker_missing';
+  // 兼容旧快照（纯字符串）与新快照（{kind:...}）。
+  return (typeof state === 'string' ? state : state.kind) as LocalAsrKind;
+}
+
+export interface LocalAsrStatus {
+  state: LocalAsrState;
+  detail: string;
+  worker_path?: string | null;
+  model_path?: string | null;
+}
+
+/** 模型下载进度（Tauri 事件 `model-download-progress`）。 */
+export interface ModelDownloadProgress {
+  file: string;
+  source: string;
+  received: number;
+  total: number;
+  overall_received: number;
+  overall_total: number;
+  bytes_per_sec: number;
+  eta_secs: number;
+}
+
+export interface ModelDownloadFinished {
+  ok: boolean;
+  message: string;
+}
+
 export interface SnapshotStatus {
   running: boolean;
   game_status: GameAttachStatus;
@@ -231,6 +288,7 @@ export interface SnapshotStatus {
   prewarm_cached_count?: number;
   prewarm_total_count?: number;
   env_health?: EnvironmentHealthReport;
+  local_asr?: LocalAsrStatus;
   recent_qa: QaEvidenceRecord[];
 }
 
@@ -269,6 +327,7 @@ export type CoreCommand =
   | { cmd: 'sync_save_now' }
   | { cmd: 'reload_knowledge_base' }
   | { cmd: 'launch_elden_ring_mod' }
+  | { cmd: 'probe_local_asr' }
   | { cmd: 'get_snapshot_status' };
 
 export type CoreEvent =

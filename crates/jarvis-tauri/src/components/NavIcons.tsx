@@ -16,6 +16,15 @@ const base = (props: { size?: number; style?: CSSProperties }) => ({
 
 type IconProps = { size?: number; style?: CSSProperties };
 
+export function IconSpark(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M10 2.8l1.7 4.4 4.5 1.6-4.5 1.7L10 15l-1.7-4.5L3.8 8.8l4.5-1.6z" />
+      <path d="M15.4 13.6l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" />
+    </svg>
+  );
+}
+
 export function IconHome(p: IconProps) {
   return (
     <svg {...base(p)}>

@@ -62,15 +62,478 @@ fn open_mod_engine_download() -> Result<(), &'static str> {
 #[tauri::command]
 fn open_elden_ring_mod_package() -> Result<(), &'static str> {
     let exe = std::env::current_exe().map_err(|_| "找不到 GameMate 所在的文件夹。")?;
-    let package = exe.with_file_name("GameMate-EldenRing-Offline-Mod.zip");
-    if !package.is_file() {
+    let name = "GameMate-EldenRing-Offline-Mod.zip";
+    let dir = exe.parent().ok_or("找不到 GameMate 所在的文件夹。")?;
+    // 便携版放 exe 同级，NSIS 安装版放 resources\。
+    let candidates = [dir.join(name), dir.join("resources").join(name)];
+    let Some(package) = candidates.iter().find(|p| p.is_file()) else {
         return Err("请获取 GameMate 发布包附带的法环离线伴随 Mod 压缩包。");
-    }
+    };
     if open_external_link(&package.to_string_lossy()) {
         Ok(())
     } else {
         Err("请在 GameMate 所在的文件夹手动打开 Mod 压缩包。")
     }
+}
+
+/// 一键跳到各家 API Key 页面。用 provider 白名单而不是接收任意 URL，避免被当成任意链接跳板。
+#[tauri::command]
+fn open_api_key_page(provider: String) -> Result<(), String> {
+    let url = match provider.as_str() {
+        // DeepSeek：登录后直接落在「API keys」页
+        "deepseek" => "https://platform.deepseek.com/api_keys",
+        // 硅基流动：账号 → API 密钥（含免费 SenseVoice / 小模型额度）
+        "siliconflow" => "https://cloud.siliconflow.cn/account/ak",
+        // Fish Audio：控制台 → API 密钥（角色声线用）
+        "fishaudio" => "https://fish.audio/zh-CN/app/api-keys/",
+        other => return Err(format!("未知的服务商：{other}")),
+    };
+    if open_external_link(url) {
+        Ok(())
+    } else {
+        Err("无法打开浏览器，请手动访问服务商官网。".to_string())
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct TelemetryPrep {
+    pub launcher_path: String,
+    pub notice: String,
+}
+
+#[derive(serde::Serialize, Clone)]
+struct ModelDownloadFinished {
+    ok: bool,
+    message: String,
+}
+
+/// 首启模型下载（P0-4）：立即返回，进度通过 `model-download-progress` 事件推送，前端不轮询。
+#[tauri::command]
+fn start_model_download(app: tauri::AppHandle) -> Result<(), String> {
+    let progress_app = app.clone();
+    let done_app = app.clone();
+    jarvis_core::start_model_download(
+        move |progress| {
+            let _ = progress_app.emit("model-download-progress", progress);
+        },
+        move |result| {
+            let payload = match result {
+                Ok(message) => ModelDownloadFinished { ok: true, message },
+                Err(message) => ModelDownloadFinished { ok: false, message },
+            };
+            let _ = done_app.emit("model-download-finished", payload);
+        },
+    )
+}
+
+#[tauri::command]
+fn pause_model_download() {
+    jarvis_core::pause_model_download();
+}
+
+#[tauri::command]
+fn model_download_active() -> bool {
+    jarvis_core::model_download_running()
+}
+
+/// 离线导入：选 `model.int8.onnx`、含两文件的目录内任意文件、或 `sensevoice-model.zip`。
+#[tauri::command]
+async fn pick_and_import_model(window: tauri::Window) -> Result<Option<String>, String> {
+    let picked = select_file_dialog(
+        &window,
+        "选择语音模型（model.int8.onnx 或 sensevoice-model.zip）",
+        "语音模型\0model.int8.onnx;*.zip\0所有文件\0*.*\0\0",
+    )
+    .await?;
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    jarvis_core::import_local_model(std::path::Path::new(&path)).map(Some)
+}
+
+/// 通用单文件选择器（windows-sys GetOpenFileNameW）。
+#[cfg(windows)]
+async fn select_file_dialog(
+    window: &tauri::Window,
+    title: &str,
+    filter: &str,
+) -> Result<Option<String>, String> {
+    let owner = window.hwnd().map_err(|_| "无法打开文件选择器。")?.0 as usize;
+    let title: String = title.to_string();
+    let filter: String = filter.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+            OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let title_w: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let filter_w: Vec<u16> = filter.encode_utf16().collect();
+        let mut path = vec![0u16; 32_768];
+        let mut picker = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner as _,
+            lpstrFilter: filter_w.as_ptr(),
+            lpstrFile: path.as_mut_ptr(),
+            nMaxFile: path.len() as u32,
+            lpstrTitle: title_w.as_ptr(),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        if unsafe { GetOpenFileNameW(&mut picker) } == 0 {
+            return if unsafe { CommDlgExtendedError() } == 0 {
+                Ok(None)
+            } else {
+                Err("无法打开文件选择器。".to_string())
+            };
+        }
+        let end = path.iter().position(|&unit| unit == 0).unwrap_or(path.len());
+        Ok(Some(String::from_utf16_lossy(&path[..end])))
+    })
+    .await
+    .map_err(|_| "无法打开文件选择器。".to_string())?
+}
+
+#[cfg(not(windows))]
+async fn select_file_dialog(
+    _window: &tauri::Window,
+    _title: &str,
+    _filter: &str,
+) -> Result<Option<String>, String> {
+    Err("请在 Windows 桌面版选择文件。".to_string())
+}
+
+fn exe_dir() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|_| "找不到 GameMate 所在的文件夹。".to_string())?;
+    exe.parent()
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "找不到 GameMate 所在的文件夹。".to_string())
+}
+
+/// 在盘符根目录找用户自己解压的 `ModEngine-*`（只查一层，几十毫秒级）。
+/// 覆盖「用户从官网下了解压到 D:\ 但没告诉过我们」这种最常见的情况，避免重复下一份。
+fn scan_drive_roots_for_mod_engine() -> Option<std::path::PathBuf> {
+    for letter in b'C'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if !name.starts_with("modengine") {
+                continue;
+            }
+            let launcher = entry.path().join("launchmod_eldenring.bat");
+            if launcher.is_file() {
+                return Some(launcher);
+            }
+        }
+    }
+    None
+}
+
+/// 在候选目录里找法环离线启动脚本（用户已配置的优先）。
+fn find_mod_launcher(configured: &str) -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        candidates.push(std::path::PathBuf::from(trimmed));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            std::path::PathBuf::from(local).join("GameJarvis/modengine/launchmod_eldenring.bat"),
+        );
+    }
+    if let Ok(dir) = exe_dir() {
+        candidates.push(dir.join("modengine/launchmod_eldenring.bat"));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .or_else(scan_drive_roots_for_mod_engine)
+}
+
+/// 在 toml 的 `external_dlls` 数组末尾追加一行，保留其余内容与注释。
+fn ensure_external_dll(toml_text: &str, dll: &str) -> String {
+    if toml_text.contains(dll) {
+        return toml_text.to_string();
+    }
+    let Some(key_pos) = toml_text.find("external_dlls") else {
+        // 没有该字段：追加到文件末尾，Mod Engine 2 会按 TOML 顶层键解析。
+        let mut out = toml_text.trim_end().to_string();
+        out.push_str(&format!("\nexternal_dlls = [\"{dll}\"]\n"));
+        return out;
+    };
+    let Some(open_rel) = toml_text[key_pos..].find('[') else {
+        return toml_text.to_string();
+    };
+    let open = key_pos + open_rel;
+    let Some(close_rel) = toml_text[open..].find(']') else {
+        return toml_text.to_string();
+    };
+    let close = open + close_rel;
+    let body = &toml_text[open + 1..close];
+    let trailing_comma = if body.trim().is_empty() || body.trim_end().ends_with(',') {
+        ""
+    } else {
+        ","
+    };
+    // 缩进跟随上一行，保持文件观感一致。
+    let indent = toml_text[..key_pos]
+        .rsplit('\n')
+        .next()
+        .map(|line| line.chars().take_while(|c| c.is_whitespace()).collect::<String>())
+        .unwrap_or_default();
+    format!(
+        "{}{}{} \"{dll}\",\n{}{}",
+        &toml_text[..close],
+        body,
+        trailing_comma,
+        indent,
+        &toml_text[close..]
+    )
+}
+
+/// 随包遥测 DLL：便携版放 exe 同级，NSIS 安装版放 resources\。
+fn find_telemetry_dll(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let dll_name = "gamemate_er_telemetry.dll";
+    [dir.join(dll_name), dir.join("resources").join(dll_name)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "安装包里的遥测组件缺失，请重新安装 GameMate。".to_string())
+}
+
+/// 把 DLL 放进 Mod 目录并注册到 config_eldenring.toml，返回是否改写过配置。
+fn apply_telemetry(
+    launcher: &std::path::Path,
+    dll_source: &std::path::Path,
+) -> Result<bool, String> {
+    let dll_name = "gamemate_er_telemetry.dll";
+    let mod_dir = launcher
+        .parent()
+        .ok_or_else(|| "启动脚本文档路径异常。".to_string())?
+        .to_path_buf();
+
+    let dll_target = mod_dir.join(dll_name);
+    let same_size = std::fs::metadata(&dll_target).map(|m| m.len()).unwrap_or(0)
+        == std::fs::metadata(dll_source).map(|m| m.len()).unwrap_or(1);
+    if !dll_target.is_file() || !same_size {
+        std::fs::copy(dll_source, &dll_target)
+            .map_err(|e| format!("无法把遥测组件放进 Mod 目录：{e}"))?;
+    }
+
+    let config_path = mod_dir.join("config_eldenring.toml");
+    let mut patched = false;
+    if config_path.is_file() {
+        let raw = std::fs::read_to_string(&config_path)
+            .map_err(|e| format!("无法读取 config_eldenring.toml：{e}"))?;
+        let next = ensure_external_dll(&raw, dll_name);
+        if next != raw {
+            std::fs::write(&config_path, next)
+                .map_err(|e| format!("无法写入 config_eldenring.toml：{e}"))?;
+            patched = true;
+        }
+    } else {
+        std::fs::write(
+            &config_path,
+            format!(
+                "[modengine]\nexternal_dlls = [\"{dll_name}\"]\n"
+            ),
+        )
+        .map_err(|e| format!("无法创建 config_eldenring.toml：{e}"))?;
+        patched = true;
+    }
+    Ok(patched)
+}
+
+fn telemetry_notice(patched: bool) -> String {
+    if patched {
+        "遥测组件已注册到 config_eldenring.toml。进入游戏后主台显示绿色「实时遥测」即接通。仅限离线单机，联机请用 Steam 正常启动。"
+            .to_string()
+    } else {
+        "遥测组件已就位（配置里原本就有），可以直接离线启动。仅限离线单机，联机请用 Steam 正常启动。"
+            .to_string()
+    }
+}
+
+/// 只做 DLL 落位与配置补丁，不下载、不启动游戏。用户自己装好 Mod Engine 2 时走这条。
+#[tauri::command]
+fn prepare_elden_ring_telemetry(configured_launcher: Option<String>) -> Result<TelemetryPrep, String> {
+    let dll_source = find_telemetry_dll(&exe_dir()?)?;
+    let launcher = find_mod_launcher(configured_launcher.as_deref().unwrap_or("")).ok_or_else(|| {
+        "还没有找到法环离线启动脚本。点「一键配置」会自动装好 Mod Engine 2，或手动选择 launchmod_eldenring.bat。".to_string()
+    })?;
+    let patched = apply_telemetry(&launcher, &dll_source)?;
+    Ok(TelemetryPrep {
+        launcher_path: launcher.to_string_lossy().to_string(),
+        notice: telemetry_notice(patched),
+    })
+}
+
+/// Mod Engine 2 发布包（soulsmods 官方 release-2.1.0，24.3 KiB 级配置 + 6 MB 二进制）。
+/// 体积与哈希在下载端强校验，避免被中间人替换成别的二进制。
+const MOD_ENGINE_ZIP: &str = "ModEngine-2.1.0.0-win64.zip";
+const MOD_ENGINE_SIZE: u64 = 6_313_501;
+const MOD_ENGINE_SHA256: &str = "8a5952453a8e3851247ed6a9dd8926ca638cf6135aa96c90298b63f15d8900ef";
+/// 官方直连优先，其次两个 GitHub 加速镜像（国内网络常见）。
+const MOD_ENGINE_URLS: [&str; 3] = [
+    "https://github.com/soulsmods/ModEngine2/releases/download/release-2.1.0/ModEngine-2.1.0.0-win64.zip",
+    "https://gh-proxy.com/https://github.com/soulsmods/ModEngine2/releases/download/release-2.1.0/ModEngine-2.1.0.0-win64.zip",
+    "https://ghproxy.net/https://github.com/soulsmods/ModEngine2/releases/download/release-2.1.0/ModEngine-2.1.0.0-win64.zip",
+];
+
+#[derive(serde::Serialize, Clone)]
+struct CompanionProgress {
+    stage: &'static str,
+    message: String,
+    received: u64,
+    total: u64,
+}
+
+/// 一键安装目录，与 `find_mod_launcher` 的候选路径保持一致。
+fn mod_engine_install_dir() -> Result<std::path::PathBuf, String> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| "无法定位 LocalAppData 目录。".to_string())?;
+    Ok(std::path::PathBuf::from(local)
+        .join("GameJarvis")
+        .join("modengine"))
+}
+
+fn fetch_mod_engine(
+    on_progress: &mut impl FnMut(&'static str, String, u64, u64),
+) -> Result<std::path::PathBuf, String> {
+    let cache = mod_engine_install_dir()?
+        .with_file_name("modengine-cache");
+    std::fs::create_dir_all(&cache).map_err(|e| format!("无法创建下载缓存目录：{e}"))?;
+    let zip = cache.join(MOD_ENGINE_ZIP);
+
+    // 上次成功下载过的包直接复用（重装/修复时省一次 6 MB 流量）。
+    if zip.is_file() {
+        if jarvis_core::archive::sha256_file(&zip).is_ok_and(|hash| hash == MOD_ENGINE_SHA256) {
+            return Ok(zip);
+        }
+        let _ = std::fs::remove_file(&zip);
+    }
+
+    let part = cache.join(format!("{MOD_ENGINE_ZIP}.part"));
+    let mut last_error = String::new();
+    for url in MOD_ENGINE_URLS {
+        let _ = std::fs::remove_file(&part);
+        let mut last_emit = std::time::Instant::now();
+        let outcome = jarvis_core::brain::http::winhttp_get_to_file(url, &part, 0, |received, total| {
+            if last_emit.elapsed() >= std::time::Duration::from_millis(200) {
+                let total = total.max(MOD_ENGINE_SIZE);
+                on_progress(
+                    "downloading",
+                    format!(
+                        "正在下载 Mod Engine 2 · {:.1} / {:.1} MB",
+                        received as f64 / 1_048_576.0,
+                        total as f64 / 1_048_576.0
+                    ),
+                    received,
+                    total,
+                );
+                last_emit = std::time::Instant::now();
+            }
+            true
+        });
+
+        if let Err(error) = outcome {
+            last_error = error;
+            continue;
+        }
+        let size = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if size != MOD_ENGINE_SIZE {
+            last_error = format!("下载不完整（{size} / {MOD_ENGINE_SIZE} 字节）");
+            continue;
+        }
+        match jarvis_core::archive::sha256_file(&part) {
+            Ok(hash) if hash == MOD_ENGINE_SHA256 => {}
+            Ok(_) => {
+                last_error = "下载到的文件校验失败，已丢弃".to_string();
+                continue;
+            }
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        }
+        std::fs::rename(&part, &zip).map_err(|e| format!("无法保存下载文件：{e}"))?;
+        return Ok(zip);
+    }
+
+    Err(format!(
+        "Mod Engine 2 下载失败：{last_error}。请检查网络后重试，或点「手动安装」自己下载压缩包。"
+    ))
+}
+
+/// 一键装齐法环离线伴随的完整流程（与 GUI 无关，CLI 诊断也走这里）。
+///
+/// `on_progress(stage, message, received, total)` 上报阶段与下载字节数。
+pub fn install_companion(
+    configured: Option<String>,
+    on_progress: &mut impl FnMut(&'static str, String, u64, u64),
+) -> Result<TelemetryPrep, String> {
+    let dll_source = find_telemetry_dll(&exe_dir()?)?;
+
+    // 用户机器上已经有 Mod Engine 2（自己解压过 / 之前装过）：不重下，只补配置。
+    on_progress("checking", "正在检查 Mod Engine 2…".to_string(), 0, 0);
+    if let Some(launcher) = find_mod_launcher(configured.as_deref().unwrap_or("")) {
+        on_progress("configuring", "正在写入遥测配置…".to_string(), 0, 0);
+        let patched = apply_telemetry(&launcher, &dll_source)?;
+        return Ok(TelemetryPrep {
+            launcher_path: launcher.to_string_lossy().to_string(),
+            notice: telemetry_notice(patched),
+        });
+    }
+
+    on_progress("downloading", "正在下载 Mod Engine 2（约 6 MB）…".to_string(), 0, MOD_ENGINE_SIZE);
+    let zip = fetch_mod_engine(on_progress)?;
+
+    let target = mod_engine_install_dir()?;
+    on_progress("extracting", "正在解压 Mod Engine 2…".to_string(), 0, 0);
+    // 重复安装时保留用户改过的配置：同名配置先备份，再让发布包覆盖。
+    let config = target.join("config_eldenring.toml");
+    if config.is_file() {
+        let backup = target.join("config_eldenring.toml.bak");
+        let _ = std::fs::copy(&config, backup);
+    }
+    jarvis_core::archive::extract_zip(&zip, &target, true)?;
+
+    let launcher = target.join("launchmod_eldenring.bat");
+    if !launcher.is_file() || !target.join("modengine2_launcher.exe").is_file() {
+        return Err("解压完成但缺少 Mod Engine 2 启动文件，请重试或手动安装。".to_string());
+    }
+
+    on_progress("configuring", "正在写入遥测配置…".to_string(), 0, 0);
+    let patched = apply_telemetry(&launcher, &dll_source)?;
+    Ok(TelemetryPrep {
+        launcher_path: launcher.to_string_lossy().to_string(),
+        notice: if patched {
+            "Mod Engine 2 已装好并配置完成。点「启动离线伴随」进游戏，主台出现绿色「实时遥测」即接通。仅限离线单机，联机请用 Steam 正常启动。".to_string()
+        } else {
+            telemetry_notice(patched)
+        },
+    })
+}
+
+/// 一键把法环离线伴随装齐：下载 Mod Engine 2 → 解压到用户目录 → 落遥测 DLL → 写配置。
+///
+/// 只落文件、不启动游戏；进度通过 `companion-install-progress` 事件推送。
+#[tauri::command]
+async fn install_elden_ring_companion(
+    app: tauri::AppHandle,
+    configured_launcher: Option<String>,
+) -> Result<TelemetryPrep, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        install_companion(configured_launcher, &mut |stage, message, received, total| {
+            let _ = app.emit(
+                "companion-install-progress",
+                CompanionProgress { stage, message, received, total },
+            );
+        })
+    })
+    .await
+    .map_err(|_| "安装流程异常中断，请重试。".to_string())?
 }
 
 #[tauri::command]
@@ -412,6 +875,13 @@ pub fn run() {
             open_mod_engine_download,
             open_elden_ring_mod_package,
             select_elden_ring_mod_launcher,
+            prepare_elden_ring_telemetry,
+            install_elden_ring_companion,
+            open_api_key_page,
+            start_model_download,
+            pause_model_download,
+            model_download_active,
+            pick_and_import_model,
             hide_to_tray,
             set_subtitle_overlay_enabled,
             get_subtitle_overlay_enabled,
@@ -425,4 +895,108 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running GameMate tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appends_dll_into_existing_array_and_keeps_comments() {
+        let raw = "[modengine]\n# 保留注释\nexternal_dlls = [\n  \"a.dll\",\n]\ndebug = true\n";
+        let out = ensure_external_dll(raw, "gamemate_er_telemetry.dll");
+        assert!(out.contains("# 保留注释"));
+        assert!(out.contains("\"a.dll\","));
+        assert!(out.contains("\"gamemate_er_telemetry.dll\","));
+        assert!(out.contains("debug = true"));
+        assert_eq!(out.matches("gamemate_er_telemetry.dll").count(), 1);
+    }
+
+    #[test]
+    fn is_idempotent_when_dll_already_listed() {
+        let raw = "[modengine]\nexternal_dlls = [\"gamemate_er_telemetry.dll\"]\n";
+        assert_eq!(ensure_external_dll(raw, "gamemate_er_telemetry.dll"), raw);
+    }
+
+    #[test]
+    fn adds_field_when_missing() {
+        let out = ensure_external_dll("[modengine]\ndebug = true\n", "x.dll");
+        assert!(out.contains("external_dlls = [\"x.dll\"]"));
+    }
+
+    #[test]
+    fn creates_array_when_field_has_no_bracket() {
+        let out = ensure_external_dll("external_dlls = 1\n", "x.dll");
+        assert_eq!(out, "external_dlls = 1\n");
+    }
+
+    /// 发布包必须锁死 tag / 体积 / 哈希：改错任何一个，这里先红，不用等到用户机器上。
+    #[test]
+    fn mod_engine_artifact_is_pinned() {
+        assert_eq!(MOD_ENGINE_ZIP, "ModEngine-2.1.0.0-win64.zip");
+        assert_eq!(MOD_ENGINE_SIZE, 6_313_501);
+        assert_eq!(
+            MOD_ENGINE_SHA256,
+            "8a5952453a8e3851247ed6a9dd8926ca638cf6135aa96c90298b63f15d8900ef"
+        );
+        // 三条源必须指向同一个 tag 与同一个文件名，否则镜像会 404。
+        for url in MOD_ENGINE_URLS {
+            assert!(url.contains("release-2.1.0"), "源未锁定 tag：{url}");
+            assert!(url.ends_with(MOD_ENGINE_ZIP), "源文件名不一致：{url}");
+        }
+    }
+
+    /// 端到端验证「干净机器」路径：真实下载 Mod Engine 2 → 哈希校验 → 解压（剥顶层目录）→ 落 DLL → 写配置。
+    /// 手动跑：cargo test -p jarvis-tauri -- --ignored mod_engine
+    #[test]
+    #[ignore = "network"]
+    fn mod_engine_download_extract_and_patch_end_to_end() {
+        let mut stages: Vec<&'static str> = Vec::new();
+        let zip = fetch_mod_engine(&mut |stage, _message, _received, _total| {
+            if stages.last() != Some(&stage) {
+                stages.push(stage);
+            }
+        })
+        .expect("Mod Engine 2 下载失败");
+
+        let size = std::fs::metadata(&zip).unwrap().len();
+        assert_eq!(size, MOD_ENGINE_SIZE, "下载体积应与发布包一致");
+
+        let dir = std::env::temp_dir().join("gm-modengine-e2e");
+        let _ = std::fs::remove_dir_all(&dir);
+        let written = jarvis_core::archive::extract_zip(&zip, &dir, true).expect("解压失败");
+        assert!(written > 20, "解压文件数异常：{written}");
+
+        // 顶层目录应被剥掉，三个关键文件直接落在目标目录。
+        let launcher = dir.join("launchmod_eldenring.bat");
+        assert!(launcher.is_file(), "缺少 launchmod_eldenring.bat");
+        assert!(dir.join("modengine2_launcher.exe").is_file(), "缺少 modengine2_launcher.exe");
+        assert!(dir.join("config_eldenring.toml").is_file(), "缺少 config_eldenring.toml");
+        assert!(dir.join("modengine2/bin/modengine2.dll").is_file(), "缺少 modengine2.dll");
+
+        // DLL 落位 + 配置补丁（用假 DLL，只验证文件流转与 toml 改写）。
+        let fake_dll = std::env::temp_dir().join("gm-fake-telemetry.dll");
+        std::fs::write(&fake_dll, b"not-a-real-dll").unwrap();
+        let patched = apply_telemetry(&launcher, &fake_dll).expect("写入遥测配置失败");
+        assert!(patched, "首次配置应发生改写");
+        assert!(dir.join("gamemate_er_telemetry.dll").is_file());
+
+        let config = std::fs::read_to_string(dir.join("config_eldenring.toml")).unwrap();
+        assert!(config.contains("external_dlls"), "config 应保留 external_dlls 字段");
+        assert!(config.contains("gamemate_er_telemetry.dll"), "config 应注册遥测 DLL");
+        assert_eq!(
+            config.matches("gamemate_er_telemetry.dll").count(),
+            1,
+            "不应重复注册"
+        );
+        // 注释与其它键必须原样保留。
+        assert!(config.contains("[extension.mod_loader]"));
+        assert!(config.contains("mods = ["));
+
+        // 幂等：再跑一次不应再改写。
+        assert!(!apply_telemetry(&launcher, &fake_dll).expect("二次配置失败"));
+
+        let _ = std::fs::remove_file(&fake_dll);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

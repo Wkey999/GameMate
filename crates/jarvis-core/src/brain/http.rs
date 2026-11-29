@@ -514,6 +514,192 @@ pub fn winhttp_get_text(_url: &str) -> Result<String, String> {
     Err("WinHTTP is only available on Windows".to_string())
 }
 
+/// 大文件下载结果：`interrupted` 表示被调用方主动暂停/取消（`.part` 保留可续传）。
+#[derive(Debug, Clone, Copy)]
+pub struct DownloadOutcome {
+    /// 本次请求实际落盘的字节数（不含续传前已有的部分）。
+    pub written: u64,
+    /// 服务端声明的总长度（Content-Length 或 Content-Range 的 total）。
+    pub total: u64,
+    /// 服务端是否接受了 Range 续传（206）。
+    pub resumed: bool,
+}
+
+/// 分块下载到文件，支持 `Range` 续传与进度回调。
+///
+/// - `resume_from > 0` 时先发 `Range: bytes=N-`；服务端回 206 才追加写，回 200 则从头覆盖。
+/// - `on_progress(received_total, total)` 返回 `false` 表示暂停：函数立即返回 `interrupted`，
+///   已写入的字节保留在 `dest` 里，下次用 `metadata().len()` 续传。
+/// - 不引入 reqwest/ureq：全部走 WinHTTP，沿用系统代理。
+#[cfg(windows)]
+pub fn winhttp_get_to_file(
+    url: &str,
+    dest: &std::path::Path,
+    resume_from: u64,
+    mut on_progress: impl FnMut(u64, u64) -> bool,
+) -> Result<DownloadOutcome, String> {
+    use std::io::Write;
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpAddRequestHeaders, WinHttpConnect, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+        WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+        WinHttpSetTimeouts, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    const CHUNK: usize = 64 * 1024;
+
+    let parsed = parse_http_url(url)?;
+    let host_w = to_wide_null(&parsed.host);
+    let verb_w = to_wide_null("GET");
+    let path_w = to_wide_null(&parsed.path_and_query);
+    let range_header = (resume_from > 0).then(|| format!("Range: bytes={resume_from}-\r\n"));
+
+    let session = shared_winhttp_session()?;
+    unsafe {
+        let connect = WinHttpHandle(WinHttpConnect(
+            session,
+            PCWSTR(host_w.as_ptr()),
+            parsed.port,
+            0,
+        ));
+        if connect.0.is_null() {
+            return Err("WinHttpConnect failed".to_string());
+        }
+        let flags = if parsed.is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpHandle(WinHttpOpenRequest(
+            connect.0,
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        ));
+        if request.0.is_null() {
+            return Err("WinHttpOpenRequest failed".to_string());
+        }
+
+        // 大文件：连接/发送短超时，收数据给足 30 秒。
+        let _ = WinHttpSetTimeouts(request.0, 15_000, 15_000, 30_000, 60_000);
+
+        if let Some(range) = range_header.as_deref() {
+            let wide: Vec<u16> = range.encode_utf16().collect();
+            let _ = WinHttpAddRequestHeaders(request.0, &wide, WINHTTP_ADDREQ_FLAG_ADD);
+        }
+
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0)
+            .map_err(|e| format!("下载请求发送失败：{e}"))?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
+            .map_err(|e| format!("下载响应失败：{e}"))?;
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        let mut idx: u32 = 0;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status_code as *mut u32).cast()),
+            &mut status_len,
+            &mut idx,
+        )
+        .map_err(|e| format!("读取下载状态码失败：{e}"))?;
+
+        if status_code != 200 && status_code != 206 {
+            return Err(format!("下载服务返回 HTTP {status_code}"));
+        }
+
+        let resumed = status_code == 206 && resume_from > 0;
+
+        let mut content_len: u64 = 0;
+        let mut len_size: u32 = std::mem::size_of::<u64>() as u32;
+        let mut len_idx: u32 = 0;
+        if WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut content_len as *mut u64).cast()),
+            &mut len_size,
+            &mut len_idx,
+        )
+        .is_err()
+        {
+            content_len = 0;
+        }
+        let total = if resumed {
+            resume_from + content_len
+        } else {
+            content_len
+        };
+
+        let mut file = if resumed {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(dest)
+                .map_err(|e| format!("无法续写临时文件：{e}"))?
+        } else {
+            std::fs::File::create(dest).map_err(|e| format!("无法创建临时文件：{e}"))?
+        };
+        let mut received = if resumed { resume_from } else { 0 };
+        let mut written: u64 = 0;
+
+        loop {
+            let mut avail: u32 = 0;
+            WinHttpQueryDataAvailable(request.0, &mut avail)
+                .map_err(|e| format!("读取下载数据失败：{e}"))?;
+            if avail == 0 {
+                break;
+            }
+            let mut chunk = vec![0u8; CHUNK.min(avail as usize)];
+            let mut read: u32 = 0;
+            WinHttpReadData(
+                request.0,
+                chunk.as_mut_ptr().cast(),
+                chunk.len() as u32,
+                &mut read,
+            )
+            .map_err(|e| format!("下载数据块失败：{e}"))?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&chunk[..read as usize])
+                .map_err(|e| format!("写入下载文件失败：{e}"))?;
+            received += read as u64;
+            written += read as u64;
+            if !on_progress(received, total) {
+                let _ = file.flush();
+                return Ok(DownloadOutcome {
+                    written,
+                    total,
+                    resumed,
+                });
+            }
+        }
+        let _ = file.flush();
+        Ok(DownloadOutcome {
+            written,
+            total,
+            resumed,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn winhttp_get_to_file(
+    _url: &str,
+    _dest: &std::path::Path,
+    _resume_from: u64,
+    _on_progress: impl FnMut(u64, u64) -> bool,
+) -> Result<DownloadOutcome, String> {
+    Err("WinHTTP is only available on Windows".to_string())
+}
+
 pub fn build_asr_multipart_body(boundary: &str, model: &str, wav_bytes: &[u8]) -> Vec<u8> {
     let effective_model = if model.trim().is_empty() {
         "whisper-1"

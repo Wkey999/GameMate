@@ -8,8 +8,10 @@ pub mod earcon;
 #[cfg(windows)]
 pub(crate) mod fish_stream;
 pub mod hotkey;
+pub mod local_asr;
 pub mod masters;
 pub mod mic;
+pub mod model_fetch;
 #[cfg(windows)]
 mod sensevoice;
 pub mod songs;
@@ -19,6 +21,26 @@ pub use asr::{transcribe_wav, AsrOutcome, AsrRequest};
 pub use ducking::AudioDucker;
 pub use earcon::play_earcon_async;
 pub use hotkey::{HotkeyConfigState, HotkeyMonitorHandle};
+pub use local_asr::{
+    current_status as current_local_asr_status, probe as probe_local_asr,
+    sensevoice_assets as local_asr_assets, worker_path as local_asr_worker_path,
+};
+pub use model_fetch::{DownloadProgress as ModelDownloadProgress, MODEL_FILES, MODEL_SOURCES};
+
+/// 拉起 worker 并等 READY（≤25s），用于「下载/导入完成后立刻可用」的自检。
+/// 自检用的进程用完即停，不常驻。
+#[cfg(windows)]
+pub fn validate_local_asr() -> bool {
+    let worker = sensevoice::SenseVoiceWorker::prewarm();
+    let ready = worker.wait_ready(std::time::Duration::from_secs(25));
+    worker.stop();
+    ready
+}
+
+#[cfg(not(windows))]
+pub fn validate_local_asr() -> bool {
+    false
+}
 pub use masters::{
     list_available_master_persona_ids, list_fish_voice_options_by_persona, load_master_entry,
     resolve_master_wav,

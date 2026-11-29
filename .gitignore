@@ -1,17 +1,31 @@
+# 构建产物
 /target/
 **/target/
-/crates/jarvis-tauri/node_modules/
+crates/jarvis-tauri/dist
 **/node_modules/
 **/dist/
 .tools/
 *.log
 .DS_Store
+
+# 凭据与本地状态
 **/.env
 **/.env.*
 **/*.dpapi
 **/*.pem
 **/*.key
-# 构建产物与本地素材不进仓库
+
+# 安装包等二进制不进仓库
 *.exe
 *.pdb
 本地素材待审核/
+
+# 打包载荷与工具链（体积大 / 第三方素材，不进 MIT 代码仓）
+# 约 400 MB，可按 packaging/README.md 重建
+crates/jarvis-tauri/src-tauri/resources/
+crates/jarvis-tauri/src-tauri/gen/
+packaging/.venv-worker/
+packaging/dist/
+packaging/dist-w/
+packaging/build/
+packaging/build-w/

@@ -590,6 +590,7 @@ impl JarvisRuntime {
             prewarm_cached_count,
             prewarm_total_count,
             env_health: EnvironmentHealthReport::default(),
+            local_asr: crate::audio::local_asr::probe(),
             recent_qa: conversation.restored_records(),
         };
         initial.env_health = compute_environment_health(&initial);
@@ -1745,6 +1746,13 @@ impl JarvisRuntime {
                 });
                 guard.clone()
             }
+            CoreCommand::ProbeLocalAsr => {
+                let status = crate::audio::local_asr::probe();
+                let mut guard = self.state.write().await;
+                guard.local_asr = status;
+                guard.env_health = compute_environment_health(&guard);
+                guard.clone()
+            }
             CoreCommand::GetSnapshotStatus => {
                 let (api_cfg, tone) = {
                     let guard = self.state.read().await;
@@ -1762,6 +1770,7 @@ impl JarvisRuntime {
                 guard.fish_voice_options = list_fish_voice_options_by_persona();
                 guard.prewarm_cached_count = cached;
                 guard.prewarm_total_count = total;
+                guard.local_asr = crate::audio::local_asr::current_status();
                 guard.env_health = compute_environment_health(&guard);
                 guard.clone()
             }

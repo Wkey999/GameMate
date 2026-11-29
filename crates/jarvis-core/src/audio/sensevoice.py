@@ -3,6 +3,11 @@ import json
 import sys
 import wave
 
+# Windows 下 stdout 走管道时默认 locale 编码（cp936），必须锁定 UTF-8，
+# 否则 Rust 侧 from_utf8_lossy 会拿到乱码。
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 import numpy as np
 import sherpa_onnx
 
