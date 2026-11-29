@@ -122,6 +122,7 @@ interface ControlDeckProps {
   onSaveCustomCompanion: (name: string, voiceId: string, artwork: CompanionArtwork) => Promise<void>;
   onProbeLocalAsr: () => Promise<void>;
   onOpenApiKey: (provider: ApiKeyProvider) => void;
+  onSaveApiKey: (key: string) => Promise<boolean>;
   onStartModelDownload: () => Promise<void>;
   onPauseModelDownload: () => void;
   onImportModel: () => Promise<string | null>;
@@ -249,6 +250,7 @@ export function ControlDeck({
   onSaveCustomCompanion,
   onProbeLocalAsr,
   onOpenApiKey,
+  onSaveApiKey,
   onStartModelDownload,
   onPauseModelDownload,
   onImportModel,
@@ -330,7 +332,15 @@ export function ControlDeck({
           ? defaultFishRefId
           : status.advanced_settings.api.tts_voice);
   const activeMimoReady = (status.mimo_master_personas ?? []).includes(status.persona_config.tone);
-  const localAsrReady = localAsrKind(status.local_asr?.state) === 'ready';
+  const asrState = localAsrKind(status.local_asr?.state);
+  const localAsrReady = asrState === 'ready';
+  // 只有真正的组件故障才挂徽章：「模型还没下」是设计内的一步，不是故障；
+  // 首次进入也不该常驻黄标，改用顶部可关闭提示条。
+  const setupNeedsAttention =
+    asrState === 'worker_missing' ||
+    asrState === 'interpreter_missing' ||
+    asrState === 'start_failed' ||
+    asrState === 'model_corrupted';
 
   function finishFirstRun() {
     setFirstRunDone(true);
@@ -394,9 +404,7 @@ export function ControlDeck({
           >
             <IconSpark />
             <span className="gm-nav-label">开箱准备</span>
-            {(!localAsrReady || !firstRunDone) && (
-              <Badge variant={localAsrReady ? 'neutral' : 'warning'} label={localAsrReady ? '待确认' : '待修复'} />
-            )}
+            {setupNeedsAttention && <Badge variant="warning" label="待完成" />}
           </button>
 
           <button
@@ -532,7 +540,7 @@ export function ControlDeck({
           <Banner status="info" container="section" title="浏览器预览 · 操作使用模拟数据" />
         ) : null}
 
-        {firstRunDone && !localAsrReady && !setupBannerDismissed && (
+        {setupNeedsAttention && !setupBannerDismissed && (
           <Banner
             status="warning"
             container="section"
@@ -550,6 +558,7 @@ export function ControlDeck({
               isDesktop={!isBrowserPreview}
               onProbeLocalAsr={onProbeLocalAsr}
               onOpenApiKey={onOpenApiKey}
+              onSaveApiKey={onSaveApiKey}
               onOpenModels={() => setActiveTab('models')}
               onStartModelDownload={onStartModelDownload}
               onPauseModelDownload={onPauseModelDownload}

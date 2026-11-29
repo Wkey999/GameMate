@@ -1,4 +1,16 @@
-import { Badge, Button, Card, Divider, HStack, Heading, ProgressBar, Text, Token, VStack } from '@astryxdesign/core';
+import {
+  Badge,
+  Button,
+  Card,
+  Divider,
+  HStack,
+  Heading,
+  ProgressBar,
+  Text,
+  TextInput,
+  Token,
+  VStack,
+} from '@astryxdesign/core';
 import { useEffect, useRef, useState } from 'react';
 import { modelDownloadActive, subscribeModelDownload, type ApiKeyProvider } from '../services/coreBridge';
 import type {
@@ -24,12 +36,6 @@ const ASR_BADGE: Record<LocalAsrKind, { label: string; variant: BadgeVariant }> 
   start_failed: { label: '启动失败', variant: 'error' },
   crashed: { label: '已退出', variant: 'warning' },
 };
-
-const KEY_PROVIDERS: { id: ApiKeyProvider; label: string }[] = [
-  { id: 'deepseek', label: 'DeepSeek' },
-  { id: 'siliconflow', label: '硅基流动' },
-  { id: 'fishaudio', label: 'Fish Audio' },
-];
 
 function formatSize(bytes: number): string {
   if (bytes <= 0) return '0 MB';
@@ -58,11 +64,16 @@ interface FirstRunSetupProps {
   onOpenModDownload: () => void;
   onOpenModPackage: () => void;
   onEnterDeck: () => void;
+  /** 对话模型 Key 直接在本页保存（复用 update_advanced_settings，不走新接口）。 */
+  onSaveApiKey: (key: string) => Promise<boolean>;
 }
 
 /**
- * 首次启动引导：三张卡片 + 一行 Key 一键注册入口。
- * 失败只留红徽章，绝不阻塞进入主台；每次启动都重新探测。
+ * 首次启动引导：对话模型（必填）、语音识别、语音合成、法环遥测。
+ *
+ * 顺序有讲究——「对话模型」必须排第一：它是唯一「不配就完全不能用」的项，
+ * 语音识别只是把话变成字，不配也照样能打字提问。
+ * 任何一项失败都不阻塞进入主台，失败原因就地写清，不静默降级。
  */
 export function FirstRunSetup({
   status,
@@ -79,13 +90,20 @@ export function FirstRunSetup({
   onOpenModDownload,
   onOpenModPackage,
   onEnterDeck,
+  onSaveApiKey,
 }: FirstRunSetupProps) {
   const [probing, setProbing] = useState(false);
   const [voiceSaving, setVoiceSaving] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [keySaving, setKeySaving] = useState(false);
+  const [keyInput, setKeyInput] = useState('');
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [editingKey, setEditingKey] = useState(false);
   const [telemetryNotice, setTelemetryNotice] = useState<string | null>(null);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
+  const [showManual, setShowManual] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
@@ -139,8 +157,10 @@ export function FirstRunSetup({
   }, [isDesktop]);
 
   const api = status.advanced_settings.api;
+  const apiKeyReady = api.api_key_configured;
   const usingEdge = api.tts_provider === 'edge-tts';
   const ttsReady = usingEdge || api.tts_api_key_configured;
+  const masterCount = (status.mimo_master_personas ?? []).length;
   const telemetryReady =
     (status.env_health?.mod_launcher_ready ?? false) && (status.env_health?.mod_dll_ready ?? false);
   const showFailExits =
@@ -196,22 +216,110 @@ export function FirstRunSetup({
     }
   }
 
+  async function handleSaveKey() {
+    const trimmed = keyInput.trim();
+    if (!trimmed) {
+      setKeyError('请先粘贴 API Key。');
+      return;
+    }
+    setKeySaving(true);
+    setKeyError(null);
+    try {
+      const ok = await onSaveApiKey(trimmed);
+      if (ok) {
+        setKeyInput('');
+        setEditingKey(false);
+      } else {
+        setKeyError('保存失败，请重试。Key 没有被写入。');
+      }
+    } catch (error) {
+      setKeyError(typeof error === 'string' ? error : '保存失败，请重试。');
+    } finally {
+      setKeySaving(false);
+    }
+  }
+
   async function handlePrepare() {
     setPreparing(true);
     setTelemetryNotice(null);
+    setTelemetryError(null);
     try {
       const notice = await onPrepareTelemetry();
-      setTelemetryNotice(notice ?? '已就绪，仅限离线单机');
+      if (notice) {
+        setTelemetryNotice(notice);
+      } else {
+        // 后端把具体原因写在顶部错误条里；这里给出就地提示并把手动入口铺开。
+        setTelemetryError('一键准备没有完成。可以直接用手动安装，或稍后重试。');
+        setShowManual(true);
+      }
+    } catch (error) {
+      setTelemetryError(typeof error === 'string' ? error : '法环遥测准备失败，请重试。');
+      setShowManual(true);
     } finally {
       setPreparing(false);
     }
   }
 
   return (
-    <VStack gap={3}>
+    <VStack gap={3} style={{ minHeight: '100%' }}>
       <Text type="supporting" size="sm">
-        语音组件随包自带，模型首次下载一次即可；没配好的项不挡你进主台。
+        语音组件随包自带，模型首次下载一次即可（229 MB，可暂停续传）；没配好的项不挡你进主台。
       </Text>
+
+      {/* 0 · 对话模型（必填，唯一「不配就完全不能用」的项） */}
+      <Card padding={3}>
+        <VStack gap={2}>
+          <HStack justify="between" align="center" wrap="wrap" gap={2}>
+            <HStack gap={2} align="center">
+              <Heading level={4}>对话模型</Heading>
+              <Badge
+                variant={apiKeyReady ? 'success' : 'error'}
+                label={apiKeyReady ? '已配置' : '未配置 · 必填'}
+              />
+            </HStack>
+            {apiKeyReady && !editingKey && (
+              <Button variant="ghost" size="sm" label="更换 Key" onClick={() => setEditingKey(true)} />
+            )}
+          </HStack>
+
+          {apiKeyReady && !editingKey ? (
+            <Text size="sm">已加密保存在本机，可以直接问答。</Text>
+          ) : (
+            <>
+              <Text size="sm">
+                没有它，问什么都不会回答；语音识别只是把你的话变成字。
+              </Text>
+              <HStack gap={2} wrap="wrap" align="end">
+                <div style={{ flex: 1, minWidth: 260 }}>
+                  <TextInput
+                    type="password"
+                    label="DeepSeek API Key"
+                    value={keyInput}
+                    placeholder="sk-... 开头的 Key"
+                    description="只在当前 Windows 用户下加密保存，不会上传。"
+                    width="100%"
+                    onChange={setKeyInput}
+                  />
+                </div>
+                <Button
+                  variant="secondary"
+                  label={keySaving ? '保存中…' : '保存'}
+                  isLoading={keySaving}
+                  isDisabled={!isDesktop}
+                  onClick={() => void handleSaveKey()}
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  label="拿 Key：DeepSeek ↗"
+                  onClick={() => onOpenApiKey('deepseek')}
+                />
+              </HStack>
+              {keyError && <span className="gm-inline-error">{keyError}</span>}
+            </>
+          )}
+        </VStack>
+      </Card>
 
       {/* 1 · 语音识别 */}
       <Card padding={3}>
@@ -224,7 +332,7 @@ export function FirstRunSetup({
             <HStack gap={1} wrap="wrap">
               {needDownload && (
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   size="sm"
                   label={paused ? '继续下载' : '下载语音模型 · 229 MB'}
                   isLoading={starting && !downloading}
@@ -288,29 +396,39 @@ export function FirstRunSetup({
 
           {showFailExits && (
             <Text type="supporting" size="xsm">
-              可选 `sensevoice-model.zip`，或含 model.int8.onnx 与 tokens.txt 的目录，程序会自校验哈希。
+              可选「sensevoice-model.zip」，或含 model.int8.onnx 与 tokens.txt 的目录，程序会自校验哈希。
             </Text>
           )}
+
+          <HStack gap={1} wrap="wrap" align="center">
+            <Text type="supporting" size="xsm">云端识别兜底（可选，不配也能本地识别）：</Text>
+            <Button
+              variant="ghost"
+              size="sm"
+              label="硅基流动 ↗"
+              onClick={() => onOpenApiKey('siliconflow')}
+            />
+          </HStack>
         </VStack>
       </Card>
 
-      {/* 2 · 语音合成 + Key 一键注册 */}
+      {/* 2 · 语音合成 */}
       <Card padding={3}>
         <VStack gap={2}>
           <HStack justify="between" align="center" wrap="wrap" gap={2}>
             <HStack gap={2} align="center">
               <Heading level={4}>语音合成</Heading>
               <Badge
-                variant={usingEdge ? 'warning' : ttsReady ? 'success' : 'warning'}
-                label={usingEdge ? '保底音色' : ttsReady ? '可用' : '未配置'}
+                variant={usingEdge ? 'neutral' : ttsReady ? 'success' : 'warning'}
+                label={usingEdge ? '免费音色' : ttsReady ? '可用' : '未配置'}
               />
             </HStack>
             <HStack gap={1} wrap="wrap">
-              <Button variant="primary" size="sm" label="配角色声线" onClick={onOpenModels} />
+              <Button variant="ghost" size="sm" label="配角色声线" onClick={onOpenModels} />
               <Button
                 variant="ghost"
                 size="sm"
-                label={usingEdge ? '已用保底音色' : '免费音色（保底）'}
+                label="用免费音色"
                 isLoading={voiceSaving}
                 isDisabled={!isDesktop || usingEdge}
                 onClick={() => void handleFreeVoice()}
@@ -319,23 +437,19 @@ export function FirstRunSetup({
           </HStack>
           <Text size="sm">
             {usingEdge
-              ? '当前是 Edge 免费音色：不推荐，仅作保底，配好声线后建议换掉。'
+              ? '当前用 Edge 免费音色，够用；配好声线会更像。'
               : ttsReady
-                ? '已配置自己的声线，9 位角色可听出差异。'
-                : '还没配声线。建议先按下面的入口拿 Fish Audio Key，实在不想配再用免费音色顶着。'}
+                ? `已配置自己的声线${masterCount > 0 ? `，${masterCount} 位角色有专属音色` : ''}。`
+                : '还没配声线。可以先用免费音色顶上，或在「配角色声线」里配 Fish Audio 的 Key。'}
           </Text>
           <HStack gap={1} wrap="wrap" align="center">
             <Text type="supporting" size="xsm">拿 Key：</Text>
-            {KEY_PROVIDERS.map((provider) => (
-              <Button
-                key={provider.id}
-                variant="ghost"
-                size="sm"
-                label={`${provider.label} ↗`}
-                onClick={() => onOpenApiKey(provider.id)}
-              />
-            ))}
-            <Text type="supporting" size="xsm">拿到后粘到「模型与语音」，只存本机。</Text>
+            <Button
+              variant="ghost"
+              size="sm"
+              label="Fish Audio ↗"
+              onClick={() => onOpenApiKey('fishaudio')}
+            />
           </HStack>
         </VStack>
       </Card>
@@ -351,28 +465,48 @@ export function FirstRunSetup({
                 label={telemetryReady ? '已就绪' : '可选'}
               />
             </HStack>
-            <HStack gap={1} wrap="wrap">
-              <Button
-                variant={telemetryReady ? 'secondary' : 'primary'}
-                size="sm"
-                label={preparing ? '准备中…' : telemetryReady ? '重新检查' : '一键准备'}
-                isLoading={preparing}
-                isDisabled={!isDesktop}
-                onClick={() => void handlePrepare()}
-              />
-              <Button variant="ghost" size="sm" label="选择启动脚本" onClick={onSelectLauncher} />
-            </HStack>
+            <Button
+              variant={telemetryReady ? 'ghost' : 'secondary'}
+              size="sm"
+              label={preparing ? '准备中…' : telemetryReady ? '重新检查' : '一键准备'}
+              isLoading={preparing}
+              isDisabled={!isDesktop}
+              onClick={() => void handlePrepare()}
+            />
           </HStack>
           <Text size="sm">
             {telemetryReady
               ? '已就绪，仅限离线单机'
-              : '一键对齐启动脚本与遥测 DLL；缺 Mod Engine 先下载官方包。'}
+              : '自动获取 Mod Engine 2、放好遥测 DLL 并写好配置，不用你自己改 toml。'}
           </Text>
-          <HStack gap={1} wrap="wrap" align="center">
-            <Button variant="ghost" size="sm" label="下载 Mod Engine 2" onClick={onOpenModDownload} />
-            <Button variant="ghost" size="sm" label="打开 Mod 压缩包" onClick={onOpenModPackage} />
-            {telemetryNotice && <Text type="supporting" size="xsm">{telemetryNotice}</Text>}
-          </HStack>
+
+          {telemetryError && <span className="gm-inline-error">{telemetryError}</span>}
+          {telemetryNotice && <Text type="supporting" size="xsm">{telemetryNotice}</Text>}
+
+          <button
+            type="button"
+            className="gm-manual-toggle"
+            aria-expanded={showManual}
+            onClick={() => setShowManual(!showManual)}
+          >
+            {showManual ? '收起手动步骤' : '手动安装（一般不需要）'}
+          </button>
+
+          {showManual && (
+            <VStack gap={1.5}>
+              <Text type="supporting" size="xsm">
+                1. 安装《艾尔登法环》，打开并登录 Steam。<br />
+                2. 下载 Mod Engine 2 解压到任意目录，选里面的 launchmod_eldenring.bat。<br />
+                3. 回到这里点「一键准备」，把遥测 DLL 放进去并写好配置。
+              </Text>
+              <HStack gap={2} wrap="wrap">
+                <Button variant="ghost" size="sm" label="选择启动脚本" onClick={onSelectLauncher} />
+                <Button variant="ghost" size="sm" label="下载 Mod Engine 2 ↗" onClick={onOpenModDownload} />
+                <Button variant="ghost" size="sm" label="打开 Mod 压缩包" onClick={onOpenModPackage} />
+              </HStack>
+            </VStack>
+          )}
+
           <Divider />
           <Text type="supporting" size="xsm">
             仅限离线单机，联机请用 Steam 正常启动；检测到在线启动会自动关闭遥测。
@@ -380,12 +514,10 @@ export function FirstRunSetup({
         </VStack>
       </Card>
 
-      <HStack justify="between" align="center" wrap="wrap" gap={2}>
-        <Text type="supporting" size="xsm">
-          配置与 Key 都存在本机，换机需重配。
-        </Text>
+      <div className="gm-setup-footer">
+        <Text type="supporting" size="xsm">配置与 Key 都存在本机，换机需重配。</Text>
         <Button variant="primary" label="进入主台" onClick={onEnterDeck} />
-      </HStack>
+      </div>
     </VStack>
   );
 }

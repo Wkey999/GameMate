@@ -246,6 +246,8 @@ export function PartnerHall({
         >
           {CHARACTER_ROSTER.map((char) => {
             const selected = tone === char.id;
+            // mimo_master_personas 返回的就是 persona_id，与 char.id 同一套命名。
+            const hasVoice = (status.mimo_master_personas ?? []).includes(char.id);
             return (
               <button
                 key={char.id}
@@ -274,6 +276,12 @@ export function PartnerHall({
                 {selected && (
                   <div style={{ position: 'absolute', top: 8, right: 8, zIndex: 3 }}>
                     <Badge variant="success" label="出战中" />
+                  </div>
+                )}
+
+                {!hasVoice && (
+                  <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 3 }}>
+                    <Badge variant="neutral" label="未配音色" />
                   </div>
                 )}
 

@@ -1,19 +1,20 @@
-# 角色母带来源与说明
+# 音色母带说明
 
-本目录（以及安装包里的 `voice_masters/`）的音频母带由发布者**自行制作与调校**，
-不是从音色平台下载的现成素材。母带仅作为 TTS 的参考音频（voice cloning reference）使用，
+本目录（以及安装包里的 `voice_masters/`）存放 TTS 使用的参考音频（voice cloning reference），
 服务于个人、非商业的同人作品演示。
 
-## 单项清单
+## 文件清单
 
-| 文件 | 对应角色 | 素材性质 | 说明 |
-|---|---|---|---|
-| `claude.wav` | Claude 娘 | 发布者自制调校 | 角色名仅作风格指代 |
-| `deepseek.wav` | DeepSeek 娘 | 发布者自制调校 | 同上 |
-| `gemini.wav` | Gemini 娘 | 发布者自制调校 | 同上 |
-| `gpt.wav` | GPT 娘 | 发布者自制调校 | 同上 |
-| `grok.wav` | Grok 娘 | 发布者自制调校 | 同上 |
-| `thanos.wav` | 灭霸 | 发布者自制调校 | 角色名涉及第三方 IP，仅作同人命名，与音色本身无关 |
+| 文件 | 对应角色 |
+|---|---|
+| `claude.wav` | Claude 娘 |
+| `deepseek.wav` | DeepSeek 娘 |
+| `gemini.wav` | Gemini 娘 |
+| `gpt.wav` | GPT 娘 |
+| `grok.wav` | Grok 娘 |
+| `thanos.wav` | 灭霸 |
+
+`manifest.json` 中另有三个角色条目（qwen / glm / kimi）暂未附带音频文件，这些角色会回落到 Edge 免费音色。
 
 ## 移除通道
 
@@ -24,6 +25,6 @@
 
 ## 与 MIT 的关系
 
-- 仓库代码为 MIT 许可；本目录下的音频母带由发布者制作，不随代码一并授权给第三方商用。
+- 仓库代码为 MIT 许可；本目录下的音频母带不在该许可范围内，不随代码一并授权给第三方商用。
 - 角色名称与设定归各自权利人，本项目仅在同人语境下使用，与官方无关。
 - 如需复用本项目代码，请自行替换这些音频素材。

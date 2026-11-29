@@ -338,6 +338,15 @@ export default function App() {
     await runCoreCommand({ cmd: 'probe_local_asr' }, '无法重新检测本地识别组件，请重试。');
   }
 
+  /** 首启页直接保存对话模型 Key：复用 update_advanced_settings，不新增后端接口。 */
+  async function handleSaveApiKey(key: string): Promise<boolean> {
+    if (!status) return false;
+    const saved = await handleSaveSettings(status.advanced_settings, key, null, null);
+    if (!saved) return false;
+    await runCoreCommand({ cmd: 'get_snapshot_status' }, '无法刷新配置状态，请重试。');
+    return true;
+  }
+
   function handleOpenApiKey(provider: ApiKeyProvider) {
     void openApiKeyPage(provider).catch(() => {
       setCommandError('无法打开浏览器，请手动访问服务商官网。');
@@ -391,8 +400,10 @@ export default function App() {
       if (saved) await runCoreCommand({ cmd: 'get_snapshot_status' }, '无法刷新遥测状态，请重试。');
       return result.notice;
     } catch (error) {
-      setCommandError(typeof error === 'string' ? error : '法环遥测准备失败，请重试。');
-      return null;
+      const message = typeof error === 'string' ? error : '法环遥测准备失败，请重试。';
+      setCommandError(message);
+      // 引导页要拿原因就地展示并展开手动步骤，所以这里继续向上抛。
+      throw message;
     }
   }
 
@@ -507,6 +518,7 @@ export default function App() {
       onSaveCustomCompanion={handleSaveCustomCompanion}
       onProbeLocalAsr={handleProbeLocalAsr}
       onOpenApiKey={handleOpenApiKey}
+      onSaveApiKey={handleSaveApiKey}
       onStartModelDownload={handleStartModelDownload}
       onPauseModelDownload={handlePauseModelDownload}
       onImportModel={handleImportModel}

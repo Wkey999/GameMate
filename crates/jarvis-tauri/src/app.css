@@ -498,6 +498,30 @@ dialog.gm-game-launcher-dialog {
   color: var(--gm-text);
 }
 
+/* 就地错误提示（Text 组件没有 danger 色，这里单独给一条）。 */
+.gm-inline-error {
+  color: var(--gm-danger);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 首启页唯一出口固定在底部：滚动时始终可见，且是全页唯一的 primary。 */
+.gm-setup-footer {
+  position: sticky;
+  bottom: -20px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px -20px -20px;
+  margin-top: auto;
+  padding: 14px 20px;
+  background: linear-gradient(to top, var(--gm-bg) 72%, transparent);
+  backdrop-filter: blur(8px);
+}
+
 .gm-companion-art-field {
   padding: var(--spacing-2) var(--spacing-3);
   background: var(--gm-glass-card);
