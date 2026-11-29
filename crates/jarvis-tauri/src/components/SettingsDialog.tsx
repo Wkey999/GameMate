@@ -710,7 +710,7 @@ export function SettingsDialog({
 
                             {roleFishOptions.length > 0 && (
                               <Selector
-                                label={`${activeCharacter.name} 预置音色`}
+                                label="预置音色"
                                 options={[
                                   ...roleFishOptions.map((o) => ({
                                     value: o.id,
@@ -718,7 +718,7 @@ export function SettingsDialog({
                                   })),
                                   {
                                     value: 'auto',
-                                    label: '使用内置声线母带',
+                                    label: '自动（内置母带）',
                                   },
                                 ]}
                                 value={

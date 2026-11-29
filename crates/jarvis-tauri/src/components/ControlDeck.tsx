@@ -120,12 +120,12 @@ interface ControlDeckProps {
 function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean): string {
   if (provider === 'fish-tts') {
     if (voice && voice !== 'auto' && !voice.startsWith('zh-')) {
-      return `Fish Audio · 云端ID`;
+      return 'Fish Audio · 自定义音色';
     }
-    return mimoReady ? 'Fish Audio · 母带已就绪' : 'Fish Audio · 降级Edge';
+    return mimoReady ? 'Fish Audio · 预置声线' : 'Fish Audio · Edge 备用';
   }
   if (provider === 'mimo-tts') {
-    return mimoReady ? '小米 MiMo · 母带已就绪' : '小米 MiMo · 降级Edge';
+    return mimoReady ? '小米 MiMo · 预置声线' : '小米 MiMo · Edge 备用';
   }
   if (provider === 'minimax-tts') {
     return voice && voice !== 'auto' ? `MiniMax · ${voice}` : 'MiniMax 云配音 · 随角色';

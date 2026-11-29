@@ -22,6 +22,8 @@ interface PartnerHallProps {
 }
 
 const MANUAL_FISH_VOICE = 'custom-voice';
+const CN_ORDINALS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+const cnOrdinal = (index: number): string => CN_ORDINALS[index] ?? '更多';
 
 function formatBoundVoiceSummary(status: SnapshotStatus): {
   label: string;
@@ -56,7 +58,7 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
       };
     }
     return {
-      label: hasMimoMaster ? 'Fish Audio · 预置声线' : 'Fish Audio · 自动降级 Edge',
+      label: hasMimoMaster ? 'Fish Audio · 预置声线' : 'Fish Audio · Edge 备用',
       tierBadge: hasMimoMaster ? '声线就绪' : '待配置',
       tierVariant: hasMimoMaster ? 'success' : 'warning',
     };
@@ -64,7 +66,7 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
 
   if (api.tts_provider === 'mimo-tts') {
     return {
-      label: hasMimoMaster ? '小米 MiMo · 预置声线' : '小米 MiMo · 自动降级 Edge',
+      label: hasMimoMaster ? '小米 MiMo · 预置声线' : '小米 MiMo · Edge 备用',
       tierBadge: hasMimoMaster ? '声线就绪' : '待配置',
       tierVariant: hasMimoMaster ? 'success' : 'warning',
     };
@@ -180,11 +182,20 @@ export function PartnerHall({
   const provider = normalizeTtsProvider(status.advanced_settings.api.tts_provider);
   const roleFishOptions = status.fish_voice_options?.[tone] ?? [];
   const savedVoice = status.advanced_settings.api.character_voice_overrides?.[tone]?.trim() ?? '';
+  // 手填的 Fish 音色 ID 也进入选择器列表，按同一套序号命名，不再单独回落到裸输入框。
+  const manualFishVoiceRaw = parseFishVoiceId(savedVoice) ?? '';
   const manualFishVoice =
-    savedVoice !== 'auto' && !roleFishOptions.some((option) => option.id === savedVoice)
-      ? savedVoice
+    manualFishVoiceRaw && !roleFishOptions.some((option) => option.id === manualFishVoiceRaw)
+      ? manualFishVoiceRaw
       : '';
-  const showFishVoiceField = roleFishOptions.length === 0 || editingFishVoiceFor === tone || !!manualFishVoice;
+  const boundCustomOption = manualFishVoice
+    ? {
+        value: manualFishVoice,
+        label: `社区精选${cnOrdinal(roleFishOptions.length)}`,
+      }
+    : null;
+  // 只有点「自定义」时才展开输入框；已绑定的 ID 作为一个正常选项显示。
+  const showFishVoiceField = editingFishVoiceFor === tone;
   const hasMaster = (status.mimo_master_personas ?? []).includes(tone);
   const defaultFishRefId =
     roleFishOptions.find((o) => o.recommended)?.id ?? roleFishOptions[0]?.id ?? '';
@@ -347,21 +358,22 @@ export function PartnerHall({
             </Text>
           </VStack>
 
-          {tone !== 'custom' && provider === 'fish-tts' && roleFishOptions.length > 0 && (
+          {tone !== 'custom' && provider === 'fish-tts' && (
             <Selector
-              label={`${active.name} 预置音色`}
+              label="预置音色"
               options={[
                 ...roleFishOptions.map((o) => ({
                   value: o.id,
                   label: o.label,
                 })),
+                ...(boundCustomOption ? [boundCustomOption] : []),
                 {
                   value: 'auto',
-                  label: hasMaster ? '使用内置声线母带' : '使用 Edge 备用声线',
+                  label: hasMaster ? '自动（内置母带）' : '自动（Edge 备用）',
                 },
                 {
                   value: MANUAL_FISH_VOICE,
-                  label: '自定义音色 ID',
+                  label: '自定义',
                 },
               ]}
               value={showFishVoiceField ? MANUAL_FISH_VOICE : savedVoice || defaultFishRefId || 'auto'}
