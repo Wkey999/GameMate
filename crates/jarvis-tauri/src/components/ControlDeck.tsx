@@ -142,12 +142,13 @@ function readFirstRunDone(): boolean {
   }
 }
 
-function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean): string {
+function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean, hasFishOption = false): string {
   if (provider === 'fish-tts') {
     if (voice && voice !== 'auto' && !voice.startsWith('zh-')) {
       return 'Fish Audio · 自定义音色';
     }
-    return mimoReady ? 'Fish Audio · 预置声线' : 'Fish Audio · Edge 备用';
+    // 有平台推荐音色或母带任一即可出专属声线；都没有才落 Edge 兜底。
+    return mimoReady || hasFishOption ? 'Fish Audio · 声线就绪' : 'Fish Audio · Edge 备用';
   }
   if (provider === 'mimo-tts') {
     return mimoReady ? '小米 MiMo · 预置声线' : '小米 MiMo · Edge 备用';
@@ -749,6 +750,7 @@ export function ControlDeck({
                               activeCustom ? 'fish-tts' : status.advanced_settings.api.tts_provider,
                               activeCustom?.fish_voice_id ?? effectiveVoiceForBadge,
                               activeMimoReady,
+                              (status.fish_voice_options?.[status.persona_config.tone] ?? []).length > 0,
                             )}
                           </Text>
                         </VStack>
