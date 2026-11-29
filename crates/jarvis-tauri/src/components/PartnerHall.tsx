@@ -246,8 +246,11 @@ export function PartnerHall({
         >
           {CHARACTER_ROSTER.map((char) => {
             const selected = tone === char.id;
-            // mimo_master_personas 返回的就是 persona_id，与 char.id 同一套命名。
-            const hasVoice = (status.mimo_master_personas ?? []).includes(char.id);
+            // 只有走 MiMo 母带方案时「有没有母带」才决定能否出声；
+            // Fish Audio / Edge 等方案下每个角色都有声线（推荐音色或兜底），
+            // 母带只是可选备份，不据此标灰。
+            const masterOnly =
+              provider === 'mimo-tts' && !(status.mimo_master_personas ?? []).includes(char.id);
             return (
               <button
                 key={char.id}
@@ -279,7 +282,7 @@ export function PartnerHall({
                   </div>
                 )}
 
-                {!hasVoice && (
+                {masterOnly && (
                   <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 3 }}>
                     <Badge variant="neutral" label="未配音色" />
                   </div>
