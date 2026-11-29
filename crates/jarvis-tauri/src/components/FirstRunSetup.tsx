@@ -160,7 +160,6 @@ export function FirstRunSetup({
   const apiKeyReady = api.api_key_configured;
   const usingEdge = api.tts_provider === 'edge-tts';
   const ttsReady = usingEdge || api.tts_api_key_configured;
-  const masterCount = (status.mimo_master_personas ?? []).length;
   const telemetryReady =
     (status.env_health?.mod_launcher_ready ?? false) && (status.env_health?.mod_dll_ready ?? false);
   const showFailExits =
@@ -439,7 +438,7 @@ export function FirstRunSetup({
             {usingEdge
               ? '当前用 Edge 免费音色，够用；配好声线会更像。'
               : ttsReady
-                ? `已配置自己的声线${masterCount > 0 ? `，${masterCount} 位角色有专属音色` : ''}。`
+                ? '已配置自己的声线，角色出声走你配的服务。'
                 : '还没配声线。可以先用免费音色顶上，或在「配角色声线」里配 Fish Audio 的 Key。'}
           </Text>
           <HStack gap={1} wrap="wrap" align="center">
