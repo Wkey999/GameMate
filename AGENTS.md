@@ -24,3 +24,7 @@ Authoritative spec: `../PROJECT_SPEC.md` (Single Source of Truth).
 ## Frontend Conventions (`crates/jarvis-tauri`)
 - Built with **React 19 + TypeScript + Vite + Meta Astryx (`@astryxdesign/core`, `@astryxdesign/theme-neutral`, `@stylexjs/stylex`)**.
 - Always check `@astryxdesign/cli` docs/rules before modifying or adding Astryx UI components.
+
+## Update Versioning
+- Give every user-facing update a new version before pushing or delivering it. Keep the workspace version in `Cargo.toml` and the workspace entries in `Cargo.lock` aligned.
+- When delivering a desktop build or GitHub Release, verify that the app, installer name, and release tag use the same version.
