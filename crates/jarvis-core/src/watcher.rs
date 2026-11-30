@@ -75,6 +75,14 @@ const SUPPORTED_GAMES: &[(&str, &str, &str, &str)] = &[
 
 const COOP_VOICE_APPS: &[&str] = &["discord.exe", "kook.exe", "yy.exe", "ts3client_win64.exe"];
 
+#[cfg(windows)]
+fn is_wuthering_waves_client(path: &std::path::Path) -> bool {
+    path.components().rev()
+        .zip(["Client-Win64-Shipping.exe", "Win64", "Binaries", "Client", "Wuthering Waves Game"])
+        .take_while(|(actual, expected)| actual.as_os_str().to_string_lossy().eq_ignore_ascii_case(expected))
+        .count() == 5
+}
+
 pub fn classify_processes(procs: &[(u32, String)], pvp_auto_sleep: bool) -> ProcessWatchSnapshot {
     let mut coop_voice_active = false;
     let mut pvp_hit: Option<String> = None;
@@ -380,6 +388,17 @@ impl GameProcessWatcher {
             else {
                 continue;
             };
+            if is_wuthering_waves_client(path) {
+                attached.get_or_insert((
+                    window,
+                    GameAttachStatus::Attached {
+                        game_id: "wuthering_waves".into(),
+                        display_name: "《鸣潮》".into(),
+                        save_tier: "截图与联网查证".into(),
+                    },
+                ));
+                continue;
+            }
             let Some(game) = steam_games::identify(&self.steam_games, path) else {
                 continue;
             };
@@ -424,6 +443,17 @@ impl GameProcessWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn distinguishes_wuthering_waves_from_other_unreal_clients() {
+        assert!(is_wuthering_waves_client(std::path::Path::new(
+            r"G:\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+        )));
+        assert!(!is_wuthering_waves_client(std::path::Path::new(
+            r"G:\Other Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+        )));
+    }
 
     #[test]
     fn launch_waits_for_foreground_and_never_repeats_until_exit() {

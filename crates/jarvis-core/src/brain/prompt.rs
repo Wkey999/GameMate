@@ -12,6 +12,8 @@ use crate::brain::rag::RagHit;
 use crate::brain::search::WebEvidenceSnippet;
 use crate::protocol::{GameAttachStatus, PersonaTone, SnapshotStatus, SpoilerPolicy};
 
+const CASUAL_CHAT_RULES: &str = "闲聊、观点、玩梗、写作和生活问题，直接用搭档的口吻回应，可以用常识和对话上下文。游戏开着也照常聊天。遇到陌生梗或只懂一部分时，先接住听懂的部分；会影响意思时只问一个具体问题。给出带条件的看法时说清假设。需要核实的近况或实况细节，说明哪些还不能确认；已经知道的部分继续回答。默认口语简短，玩家要求时再展开。";
+
 /// 玩家是否在宣告「战果/状态已经变了」（打死了、打赢了、捡到了……）。
 pub fn is_state_change_claim(question: &str) -> bool {
     const MARKERS: &[&str] = &[
@@ -260,9 +262,8 @@ pub fn build_system_prompt(
         && status.save_summary.is_none() && rag_hits.is_empty() && web_snippets.is_empty()
     {
         return format!(
-            "你是 GameMate 的语音聊天搭档。现在没开游戏。\n{persona_block}\n{player_preferences_block}\n\
-             保留搭档的语气，跟着玩家正在聊的话题。听到玩家的回应、分享或感受时，先自然接话；要不要提供建议看对方的意思。\
-             默认一两句口语，玩家要求细聊时再展开。不要每次都追问，也不要硬接游戏梗。没有现成依据时，说清无法确定的攻略细节。\
+            "你是 GameMate 的语音聊天搭档。现在没开游戏。\n{persona_block}\n{player_preferences_block}\n{CASUAL_CHAT_RULES}\n\
+             听到玩家的分享或感受时，先自然接话；要不要提供建议看对方的意思。\
              历史对话可能过时，不代表玩家现在的位置和状态。长期偏好由 GameMate 在明确确认后另行保存，不要声称凭对话已写入或替玩家确认。"
         );
     }
@@ -661,8 +662,7 @@ pub fn build_system_prompt(
             );
         } else {
             evidence_block.push_str(
-                "[无百科实据警告] 本地百科与白名单实时搜索均未命中该问题！若当前截屏画面也没有直接写明该物件或机制，严禁凭记忆瞎猜，必须在回答最开头输出 `[REFUSED]` 并老实说明证据不足。\
-                 例外：玩家亲口说明的位置/事实，以及截屏画面能明确辨认的地貌、建筑与 UI 地名，都算有效实证——直接采信并据此回答，不得拒答。\n",
+                "[无百科实据警告] 本地百科与白名单实时搜索未找到资料。玩家明确问眼前游戏的实时状态、机制数值、攻略位置或后果时，按玩家亲口说明和清楚可见的画面回答能确认的部分；其余说清缺少什么，必要时只问一个定位问题。普通聊天和一般知识照常接话。\n",
             );
         }
     }
@@ -670,6 +670,7 @@ pub fn build_system_prompt(
     format!(
         "你是面向 PC 单机与合作 PvE 3A 玩家的语音伴侣 GameMate。\n\
          {game_context}\n\
+         {CASUAL_CHAT_RULES}\n\
          {state_update_block}\
          {grounded_play}\
          {telemetry_block}\n\
@@ -677,6 +678,7 @@ pub fn build_system_prompt(
          {evidence_block}\
          {persona_block}\n\
          {player_preferences_block}\n\
+         以下战时、攻略和防剧透规则只用于玩家在问当前对局或攻略时。\n\
          {spoiler_block}\n\
          【绝对铁律】\n\
          1. 严控 20%~30% 玩梗浓度：仅在问候、轻微转折、防坑提醒或收尾时带出少量口癖（以及至多 1 个 `[轻笑]`/`[停顿]`/`[冷笑]`/`[打哈欠]` 表演标签）；核心数值、Boss 机制与步骤必须干净顺耳、绝不编造。\n\
@@ -839,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_new_game_without_rag_hit_keeps_strict_refusal_warning() {
+    fn game_without_rag_retains_evidence_rules_but_can_chat() {
         let mut status = status_with_stale_region_save();
         status.game_status = GameAttachStatus::Attached {
             game_id: "phantom_blade_zero".to_string(),
@@ -850,6 +852,11 @@ mod tests {
 
         assert!(prompt.contains("[无百科实据警告]"));
         assert!(!prompt.contains("[允许使用自身法环知识]"));
+        assert!(!prompt.contains("`[REFUSED]`"));
+        assert!(prompt.contains("说清缺少什么"));
+        let casual = build_system_prompt(&status, &[], &[], false, "忙了一天，聊点开心的吧");
+        assert!(casual.contains("游戏开着也照常聊天"));
+        assert!(casual.contains("先接住听懂的部分"));
     }
 
     #[test]

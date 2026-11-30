@@ -25,6 +25,38 @@ pub struct CaptureResult {
     pub in_boss_combat: bool,
 }
 
+pub(crate) fn foreground_on_primary_display(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+        // The existing capture backend records the primary display, so don't
+        // use it for a game on another monitor or behind another application.
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut foreground_pid = 0;
+            if window.is_invalid()
+                || GetWindowThreadProcessId(window, Some(&mut foreground_pid)) == 0
+                || foreground_pid != pid
+            {
+                return false;
+            }
+            let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(monitor, &mut info).as_bool() && info.dwFlags & 1 != 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 pub fn default_capture_dir() -> Result<PathBuf, String> {
     let base =
         dirs::data_local_dir().ok_or_else(|| "Unable to resolve local data dir".to_string())?;

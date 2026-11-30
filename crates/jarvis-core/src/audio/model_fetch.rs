@@ -97,16 +97,18 @@ fn overall_total() -> u64 {
 /// 模型落位目录（`%LOCALAPPDATA%\GameJarvis\models\sensevoice`，与查表路径一致）。
 ///
 /// `GAMEMATE_MODEL_DIR` 仅用于自动化测试与便携版调试，正常安装永远走 LocalAppData。
-pub fn model_dir() -> Result<PathBuf, String> {
+pub fn model_target_dir() -> Result<PathBuf, String> {
     if let Some(custom) = std::env::var_os("GAMEMATE_MODEL_DIR") {
         if !custom.is_empty() {
-            let dir = PathBuf::from(custom);
-            std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建模型目录：{e}"))?;
-            return Ok(dir);
+            return Ok(PathBuf::from(custom));
         }
     }
     let base = dirs::data_local_dir().ok_or_else(|| "无法定位 LocalAppData 目录".to_string())?;
-    let dir = base.join("GameJarvis").join("models").join("sensevoice");
+    Ok(base.join("GameJarvis").join("models").join("sensevoice"))
+}
+
+pub fn model_dir() -> Result<PathBuf, String> {
+    let dir = model_target_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建模型目录：{e}"))?;
     Ok(dir)
 }

@@ -378,11 +378,7 @@ export default function App() {
 
   async function handleStartModelDownload() {
     setCommandError(null);
-    try {
-      await startModelDownload();
-    } catch (error) {
-      setCommandError(typeof error === 'string' ? error : '无法开始下载语音模型，请重试。');
-    }
+    await startModelDownload();
   }
 
   function handlePauseModelDownload() {

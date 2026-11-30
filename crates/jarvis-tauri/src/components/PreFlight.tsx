@@ -153,7 +153,6 @@ export function PreFlight({
     new URLSearchParams(window.location.search).has('gm_report'),
   );
   const [sysChecks, setSysChecks] = useState<SysCheck[]>(CHECKING_SYSTEM);
-  const [sysScaned, setSysScaned] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([
     { role: 'assistant', text: '我是启动准备助手。缺什么、装什么，问我就行。' },
   ]);
@@ -214,23 +213,25 @@ export function PreFlight({
   const telemetryReady =
     (status.env_health?.mod_launcher_ready ?? false) && (status.env_health?.mod_dll_ready ?? false);
   const showFailExits = kind === 'model_corrupted' || kind === 'start_failed' || kind === 'crashed';
+  const asrHasFault = showFailExits || kind === 'worker_missing' || kind === 'interpreter_missing';
 
   // 下载中或组件故障时自动展开报告，避免进度被收起来。
   useEffect(() => {
-    if (downloading || kind === 'worker_missing' || kind === 'model_corrupted' || kind === 'start_failed') {
+    if (downloading || asrHasFault) {
       setReportOpen(true);
     }
-  }, [downloading, kind]);
+  }, [downloading, asrHasFault]);
 
   // 首次进入自动扫一遍系统读数（后端实测）。
   useEffect(() => {
-    if (sysScaned) return;
-    setSysScaned(true);
-    const timer = window.setTimeout(() => {
-      void fetchSystemReadings().then((next) => setSysChecks(next));
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [sysScaned]);
+    let disposed = false;
+    void fetchSystemReadings().then((readings) => {
+      if (!disposed) setSysChecks(readings);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -241,7 +242,7 @@ export function PreFlight({
     const list: { label: string; fail: boolean }[] = [];
     if (!apiKeyReady) list.push({ label: '对话模型 Key', fail: true });
     if (needDownload) list.push({ label: '语音模型下载', fail: false });
-    if (kind === 'worker_missing' || kind === 'interpreter_missing' || kind === 'start_failed' || kind === 'model_corrupted')
+    if (asrHasFault)
       list.push({ label: '语音组件修复', fail: true });
     if (!ttsReady) list.push({ label: '语音声线', fail: false });
     if (!telemetryReady) list.push({ label: '法环 Mod（可选）', fail: false });
@@ -253,7 +254,7 @@ export function PreFlight({
     if (disk?.state === 'fail') list.push({ label: '清理数据盘空间', fail: true });
     else if (disk?.state === 'warn') list.push({ label: '磁盘空间偏紧', fail: false });
     return list;
-  }, [apiKeyReady, needDownload, kind, ttsReady, telemetryReady, sysChecks]);
+  }, [apiKeyReady, needDownload, asrHasFault, ttsReady, telemetryReady, sysChecks]);
 
   const summaryText = useMemo(() => {
     if (downloading) return '语音模型下载中…';
@@ -283,10 +284,12 @@ export function PreFlight({
     if (/帧|流畅|画面|优化|卡/.test(q)) {
       const display = sysChecks.find((c) => c.id === 'display');
       const power = sysChecks.find((c) => c.id === 'power_plan');
-      let text = display
-        ? `${display.value}。想更顺滑就把游戏内帧率上限调高些；喜欢稳定低延迟就保持 60——按你自己的偏好来。`
-        : '先让我读一下屏幕信息（体检中），稍后再问。';
-      if (power && power.state === 'warn') text += ` 另外检测到${power.value}，这会拖慢整体性能，切到平衡以上会好很多。`;
+      let text = display?.state === 'good'
+        ? `检测到 ${display.value}。游戏实际帧数要看游戏内的帧数显示。`
+        : display?.state === 'checking'
+          ? '正在读取主屏刷新率，稍后再问。'
+          : '这次没读到主屏刷新率，可以在 Windows 的高级显示设置里确认。';
+      if (power?.state === 'warn') text += ` 当前使用${power.value}，可以切到平衡模式后观察游戏帧数。`;
       return text;
     }
     if (/key|密钥|模型|对话/.test(q)) {
@@ -299,7 +302,7 @@ export function PreFlight({
       if (kind !== 'ready' && kind !== 'disabled') return '语音组件有点问题，报告里有修复提示。';
       return ttsReady ? '语音没问题，识别和发声都就绪了。' : '发声还没配声线，先用免费音色顶着也行，报告里一键切换。';
     }
-    return '接上大模型后我能答得更好。现在先看待办：' + (todos.length ? `${todos.length} 项，点「查看报告」处理。` : '目前全部就绪。');
+    return '我能解释启动准备的检测结果。' + (todos.length ? `目前有 ${todos.length} 项待办，点「查看报告」查看。` : '准备摘要暂时没有待办。');
   }
 
   function sendQuestion(text: string) {

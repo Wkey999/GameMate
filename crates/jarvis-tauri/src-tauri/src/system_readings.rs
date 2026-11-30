@@ -16,18 +16,11 @@ pub struct SystemReading {
     pub detail: Option<String>,
 }
 
-/// 保存模型与语音母带的数据目录（与 jarvis-core 的 %LOCALAPPDATA%\GameJarvis 一致）。
-fn data_dir_drive_root() -> Option<String> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    let path = std::path::Path::new(&base).join("GameJarvis");
-    // ancestors 最后一项是盘根，如 "C:\\"。
-    let root = path.ancestors().last()?;
-    let prefix = root.to_string_lossy().to_string();
-    if prefix.len() == 3 && prefix.ends_with(':') {
-        Some(prefix)
-    } else {
-        None
-    }
+#[cfg(windows)]
+fn disk_probe_directory(path: &std::path::Path) -> Option<&std::path::Path> {
+    // Query the closest existing directory so quotas and mounted volumes are
+    // measured where the model will actually be downloaded.
+    path.ancestors().find(|directory| directory.is_dir())
 }
 
 /// 已知 Windows 内置电源方案 GUID（OEM 自定义方案按名称关键词兜底）。
@@ -75,7 +68,7 @@ fn windows_readings() -> Vec<SystemReading> {
 
 #[cfg(windows)]
 fn power_plan_reading() -> SystemReading {
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::System::Power::{PowerGetActiveScheme, PowerReadFriendlyName};
     use windows_sys::core::GUID;
 
@@ -92,7 +85,7 @@ fn power_plan_reading() -> SystemReading {
             return fail;
         }
         let guid = *scheme;
-        CoTaskMemFree(scheme.cast());
+        LocalFree(scheme.cast());
 
         let mut size: u32 = 0;
         let ret = PowerReadFriendlyName(
@@ -103,7 +96,7 @@ fn power_plan_reading() -> SystemReading {
             std::ptr::null_mut(),
             &mut size,
         );
-        if (ret != 0 && ret != 234) || size < 4 {
+        if (ret != 0 && ret != 234) || size < 4 || size % 2 != 0 {
             return fail;
         }
         let mut buf = vec![0u16; (size as usize) / 2];
@@ -220,8 +213,13 @@ fn memory_reading() -> SystemReading {
 
 #[cfg(windows)]
 fn disk_reading() -> SystemReading {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let Some(root) = data_dir_drive_root() else {
+
+    let target = jarvis_core::audio::model_fetch::model_target_dir()
+        .ok()
+        .and_then(|path| std::path::absolute(path).ok());
+    let Some(directory) = target.as_deref().and_then(disk_probe_directory) else {
         return SystemReading {
             id: "disk".into(),
             label: "磁盘空间".into(),
@@ -230,12 +228,10 @@ fn disk_reading() -> SystemReading {
             detail: None,
         };
     };
-    let root_utf16: Vec<u16> = root.encode_utf16().chain([0]).collect();
+    let path_utf16: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
         let mut free: u64 = 0;
-        let mut total: u64 = 0;
-        let mut total_free: u64 = 0;
-        if GetDiskFreeSpaceExW(root_utf16.as_ptr(), &mut free, &mut total, &mut total_free) == 0 {
+        if GetDiskFreeSpaceExW(path_utf16.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
             return SystemReading {
                 id: "disk".into(),
                 label: "磁盘空间".into(),
@@ -252,12 +248,11 @@ fn disk_reading() -> SystemReading {
         } else {
             "good"
         };
-        let drive = root.trim_end_matches('\\');
         SystemReading {
             id: "disk".into(),
             label: "磁盘空间".into(),
             state: state.into(),
-            value: format!("{drive} 盘剩余 {free_gb} GB"),
+            value: format!("模型所在盘剩余 {free_gb} GB"),
             detail: match state {
                 "fail" => Some("数据盘快满了，语音模型可能下载不了，请先腾出空间".into()),
                 "warn" => Some("剩余空间不多，下载大模型前注意清理".into()),
@@ -322,8 +317,10 @@ fn windows_readings() -> Vec<SystemReading> {
 }
 
 #[tauri::command]
-pub fn system_readings() -> Vec<SystemReading> {
-    let mut readings = windows_readings();
+pub async fn system_readings() -> Vec<SystemReading> {
+    let mut readings = tauri::async_runtime::spawn_blocking(windows_readings)
+        .await
+        .unwrap_or_default();
     if readings.is_empty() {
         // 非 Windows 或全部失败：给出占位，前端按「未读取」显示。
         for (id, label) in [
@@ -337,7 +334,7 @@ pub fn system_readings() -> Vec<SystemReading> {
                 id: id.into(),
                 label: label.into(),
                 state: "skip".into(),
-                value: "当前平台不支持".into(),
+                value: if cfg!(windows) { "未能读取" } else { "当前平台不支持" }.into(),
                 detail: None,
             });
         }
@@ -372,14 +369,20 @@ mod tests {
         assert!(!saver);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn data_drive_root_starts_with_letter_and_backslash() {
-        // 仅在设置了 LOCALAPPDATA 的机器上有意义；否则 None 也是合法结果。
-        if let Some(root) = data_dir_drive_root() {
-            let bytes = root.as_bytes();
-            assert_eq!(bytes.len(), 3, "应为 `X:\\` 形式，实际：{root}");
-            assert!(bytes[0].is_ascii_alphabetic());
-            assert_eq!(&root[1..], ":\\");
-        }
+    fn finds_the_existing_volume_before_a_first_model_download() {
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let missing = base.join(uuid::Uuid::new_v4().to_string()).join("sensevoice");
+        assert_eq!(disk_probe_directory(&missing), Some(base.as_path()));
+        assert!(!missing.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_local_available_disk_space() {
+        let reading = disk_reading();
+        assert!(matches!(reading.state.as_str(), "good" | "warn" | "fail"), "{reading:?}");
+        assert!(reading.value.contains("GB"), "{reading:?}");
     }
 }

@@ -16,14 +16,9 @@ const STOP_WORDS: &[&str] = &[
     "停下",
     "停一下",
     "先停",
-    "等下",
-    "等一下",
     "闭嘴",
-    "知道了",
     "别说了",
     "不要说了",
-    "行了",
-    "好了",
     "安静",
     "stop",
 ];
@@ -223,6 +218,10 @@ mod tests {
         {
             assert_eq!(
                 evaluate_casual_utterance(phrase, &cfg, false, false),
+                UtteranceDecision::Ask(phrase.to_string())
+            );
+            assert_eq!(
+                evaluate_utterance(phrase, &cfg, false),
                 UtteranceDecision::Ask(phrase.to_string())
             );
         }
