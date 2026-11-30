@@ -2905,7 +2905,7 @@ impl JarvisRuntime {
                         news_references.push(community_score_reference("wuwaechotool 角色积点规则", wuthering::CHARACTER_SOURCE));
                     }
                     if let Some(source) = result.card_source {
-                        news_references.push(community_score_reference("鸣潮角色阈值卡", source));
+                        news_references.push(community_score_reference("鸣潮角色阈值卡", &source));
                     }
                     if let Some(Ok(verified)) = general_lookup {
                         news_references.extend(verified.sources);

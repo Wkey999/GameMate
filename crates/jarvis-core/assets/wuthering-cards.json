@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "note": "鸣潮角色卡。由资料调研产出，代码只负责读取和判定，不再内嵌角色数值。新增角色只需往 characters 里加一项，不用改 Rust。未知的值写 null 或省略，不要用通用经验值填空。",
+  "field_notes": {
+    "id": "稳定英文标识，代码内引用用",
+    "name": "游戏内正式名",
+    "aliases": "语音转写常见错法，代码会把这些词归一成 name",
+    "version": "适用版本，例如 3.8",
+    "role": "定位，一句话",
+    "damage_type": "伤害或治疗类型",
+    "thresholds": "可判定的硬性面板门槛。stat 取值见下；min 是门槛数值；condition 写适用条件（如 0链、专武）；note 写为什么是这个数",
+    "thresholds.stat": "crit_rate | crit_damage | energy_regen | attack_percent | hp_percent | defense_percent | basic_damage | heavy_damage | skill_damage | liberation_damage",
+    "sources": "每条规则的出处。kind: official=游戏原文, derived=机制推导, community=社区建议",
+    "teams": "配队方案。留空表示资料未到，不要凭印象补",
+    "build": "声骸/武器/主词条推荐。留空表示资料未到"
+  },
+  "characters": [
+    {
+      "id": "lily",
+      "name": "莉莉",
+      "aliases": ["丽丽", "丽莉", "莉丽"],
+      "version": "3.8",
+      "role": "衍射治疗，兼同奏队与声骸队辅助",
+      "damage_type": "治疗",
+      "thresholds": [
+        {
+          "stat": "energy_regen",
+          "min": 260,
+          "condition": "0链通用",
+          "note": "190%起才开始把共鸣效率转成队伍增益，260%才能吃满7%攻击、10%声骸暴击、20%声骸暴伤；不到260%这部分增益拿不满。副词条优先共鸣效率，其次生命百分比。"
+        }
+      ],
+      "build": {
+        "substat_priority": ["energy_regen", "hp_percent", "hp_flat", "crit_damage", "crit_rate"],
+        "sets": [
+          { "name": "茜染怀想之花", "for": "同奏队（心 + 锁暝 + 莉莉）" },
+          { "name": "隐世回光", "for": "声骸队（西格莉卡 / 嘉贝莉娜）" }
+        ],
+        "weapon_first": "安魂",
+        "weapon_alt": ["华彩乐段"],
+        "cost_layout": "有专武 31111；无专武 33111（两个 C3 都带共鸣效率）"
+      },
+      "teams": [
+        { "members": ["心", "锁暝", "莉莉"], "note": "同奏队，当前强度最高", "kind": "mainstream" }
+      ],
+      "sources": [
+        {
+          "title": "鸣潮V3.8莉莉角色攻略",
+          "url": "https://shouyou.3dmgame.com/gl/642903.html",
+          "kind": "community"
+        },
+        {
+          "title": "鸣潮莉莉培养攻略大全",
+          "url": "https://m.ali213.net/news/gl2611/1824233.html",
+          "kind": "community"
+        }
+      ]
+    }
+  ]
+}

@@ -370,13 +370,16 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
             ("西格莉嘉", "西格莉卡"),
             ("西格利卡", "西格莉卡"),
             ("耙耙卡", "西格莉卡"),
-            ("丽丽", "莉莉"),
-            ("丽莉", "莉莉"),
-            ("莉丽", "莉莉"),
             ("龙凤碟", "龙凤蝶"),
             ("进武门", "今武门"),
         ] {
             question = question.replace(heard, term);
+        }
+        // 角色卡的 aliases 是转写错法的唯一来源，改 JSON 即可生效。
+        for (alias, name) in card_aliases() {
+            if question.contains(alias) {
+                question = question.replace(alias, name);
+            }
         }
     }
     question
@@ -766,7 +769,7 @@ pub(crate) struct ReviewResult {
     pub(crate) scored: bool,
     pub(crate) character_score: bool,
     /// 用到角色卡时的来源，交给上层挂到引用里。
-    pub(crate) card_source: Option<&'static str>,
+    pub(crate) card_source: Option<String>,
 }
 
 pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str) -> ReviewResult {
@@ -989,9 +992,9 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
             let named = public_name(panel.character.as_deref());
             let card = named.and_then(character_card);
             if let Some(card) = card {
-                result.card_source = Some(card.source);
+                result.card_source = card.source_url();
             }
-            let subject = card.map(|card| card.name).or(named);
+            let subject = card.map(|card| card.name.as_str()).or(named);
             let mut head = match (card, named) {
                 (Some(card), _) => format!("{}（{}）", card.name, card.role),
                 (None, Some(name)) => name.to_owned(),
@@ -1025,35 +1028,44 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
             }
             result.answer = format!("{head}：{}。", lines.join("，"));
             // 有角色卡就按卡的阈值判定，没有就直说没有依据，不拿通用经验值顶上去。
-            match card.and_then(|card| card.energy_regen_min.map(|min| (card, min))) {
-                Some((card, (min, note))) => match panel.energy_regen.filter(|v| *v > 0.0) {
-                    Some(regen) => {
-                        let verdict = if regen + 0.05 >= min {
-                            if regen > min + 10.0 {
-                                format!("已经超过{min}%的门槛")
+            match card.and_then(|card| card.threshold(Stat::EnergyRegen).map(|item| (card, item))) {
+                Some((card, threshold)) => {
+                    let min = threshold.min;
+                    let note = threshold.note.as_str();
+                    let condition = threshold
+                        .condition
+                        .as_deref()
+                        .map(|value| format!("（{value}）"))
+                        .unwrap_or_default();
+                    match panel.energy_regen.filter(|v| *v > 0.0) {
+                        Some(regen) => {
+                            let verdict = if regen + 0.05 >= min {
+                                if regen > min + 10.0 {
+                                    format!("已经超过{min}%的门槛")
+                                } else {
+                                    format!("刚好够{min}%的门槛")
+                                }
                             } else {
-                                format!("刚好够{min}%的门槛")
-                            }
-                        } else {
-                            format!("还差{}%到{min}%的门槛", round1(min - regen))
-                        };
-                        result.answer.push_str(&format!(
-                            "{}的硬性门槛是共鸣效率{min}%，你这条{verdict}。{note}",
-                            card.name
-                        ));
-                        result.lookup = Some(format!(
-                            "鸣潮{}配装核对：共鸣效率{}%。用户问题：{question}。只核对公开依据里这条角色的共鸣效率阈值与配套声骸，不推断用户没提供的面板项。",
-                            card.name,
-                            round1(regen)
-                        ));
+                                format!("还差{}%到{min}%的门槛", round1(min - regen))
+                            };
+                            result.answer.push_str(&format!(
+                                "{}的硬性门槛是共鸣效率{min}%{condition}，你这条{verdict}。{note}",
+                                card.name
+                            ));
+                            result.lookup = Some(format!(
+                                "鸣潮{}配装核对：共鸣效率{}%。用户问题：{question}。只核对公开依据里这条角色的共鸣效率阈值与配套声骸，不推断用户没提供的面板项。",
+                                card.name,
+                                round1(regen)
+                            ));
+                        }
+                        None => {
+                            result.answer.push_str(&format!(
+                                "{}的门槛是共鸣效率{min}%{condition}，这页没读到共鸣效率，补一张带这一项的截图我才能判定。",
+                                card.name
+                            ));
+                        }
                     }
-                    None => {
-                        result.answer.push_str(&format!(
-                            "{}的门槛是共鸣效率{min}%，这页没读到共鸣效率，补一张带这一项的截图我才能判定。",
-                            card.name
-                        ));
-                    }
-                },
+                }
                 None => {
                     let hint = if let Some(name) = subject {
                         format!("我手上还没有{name}的可核对阈值卡，先不给达标结论；要判断可以说「联网查一下」。")
@@ -1157,27 +1169,109 @@ fn round1(value: f64) -> String {
     }
 }
 
-/// 可核对的角色卡。只放查证过来源的阈值，缺的宁可不写。
+/// 角色卡从 assets/wuthering-cards.json 读，代码不再内嵌角色数值。
+/// 资料调研产出新的 JSON 后直接替换文件即可，判定逻辑不用改。
+#[derive(Deserialize)]
+#[serde(default)]
 pub(crate) struct CharacterCard {
-    name: &'static str,
-    role: &'static str,
-    /// (门槛值, 机制说明)
-    energy_regen_min: Option<(f64, &'static str)>,
-    source: &'static str,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) role: String,
+    pub(crate) thresholds: Vec<Threshold>,
+    pub(crate) sources: Vec<CardSource>,
 }
 
-const CHARACTER_CARDS: &[CharacterCard] = &[CharacterCard {
-    name: "莉莉",
-    role: "衍射治疗/声骸体系辅助",
-    energy_regen_min: Some((
-        260.0,
-        "190%起才会把共鸣效率转成队伍增益，260%才能吃满7%攻击、10%声骸暴击和20%声骸暴伤，不到260%这部分是拿不满的；副词条优先共鸣效率，其次生命百分比。",
-    )),
-    source: "https://shouyou.3dmgame.com/gl/642903.html",
-}];
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub(crate) struct Threshold {
+    stat: Stat,
+    min: f64,
+    condition: Option<String>,
+    note: String,
+}
+
+impl Default for Threshold {
+    fn default() -> Self {
+        Self {
+            stat: Stat::Unknown,
+            min: 0.0,
+            condition: None,
+            note: String::new(),
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+pub(crate) struct CardSource {
+    title: String,
+    url: String,
+    kind: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CardFile {
+    characters: Vec<CharacterCard>,
+}
+
+impl Default for CharacterCard {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            aliases: Vec::new(),
+            role: String::new(),
+            thresholds: Vec::new(),
+            sources: Vec::new(),
+        }
+    }
+}
+
+impl CharacterCard {
+    fn threshold(&self, stat: Stat) -> Option<&Threshold> {
+        self.thresholds.iter().find(|item| item.stat == stat)
+    }
+
+    fn source_url(&self) -> Option<String> {
+        self.sources
+            .iter()
+            .map(|source| source.url.trim())
+            .find(|url| !url.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+fn cards() -> &'static [CharacterCard] {
+    static CARDS: std::sync::OnceLock<Vec<CharacterCard>> = std::sync::OnceLock::new();
+    CARDS.get_or_init(|| {
+        serde_json::from_str::<CardFile>(include_str!("../../assets/wuthering-cards.json"))
+            .map(|file| file.characters)
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn card_aliases() -> Vec<(&'static str, &'static str)> {
+    cards()
+        .iter()
+        .flat_map(|card| {
+            card.aliases
+                .iter()
+                .map(move |alias| (alias.as_str(), card.name.as_str()))
+        })
+        .collect()
+}
 
 fn character_card(text: &str) -> Option<&'static CharacterCard> {
-    CHARACTER_CARDS.iter().find(|card| text.contains(card.name))
+    cards().iter().find(|card| {
+        !card.name.is_empty()
+            && (text.contains(card.name.as_str())
+                || card
+                    .aliases
+                    .iter()
+                    .any(|alias| text.contains(alias.as_str())))
+    })
 }
 
 /// 一次看号里累积的结构化状态：看的是谁、读过哪些页、还缺哪些页。
