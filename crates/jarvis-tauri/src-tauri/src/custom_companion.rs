@@ -17,9 +17,9 @@ fn valid_image(data: &str, prefix: &str, limit: usize) -> bool {
     data.strip_prefix(prefix).is_some_and(|encoded| {
         !encoded.is_empty()
             && encoded.len() <= limit
-            && encoded.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
-            })
+            && encoded
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
     })
 }
 

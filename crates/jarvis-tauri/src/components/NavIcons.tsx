@@ -89,3 +89,13 @@ export function IconTray(p: IconProps) {
     </svg>
   );
 }
+
+export function IconClipboard(p: IconProps) {
+  return (
+    <svg {...base(p)}>
+      <path d="M7.6 4.4H6.2a1.2 1.2 0 0 0-1.2 1.2v10.8a1.2 1.2 0 0 0 1.2 1.2h7.6a1.2 1.2 0 0 0 1.2-1.2V5.6a1.2 1.2 0 0 0-1.2-1.2h-1.4" />
+      <rect x="7.6" y="3" width="4.8" height="2.8" rx="0.9" />
+      <path d="M7.2 9h5.6M7.2 12h5.6M7.2 15h3.4" />
+    </svg>
+  );
+}

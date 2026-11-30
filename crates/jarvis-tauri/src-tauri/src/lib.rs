@@ -1,13 +1,14 @@
 use jarvis_core::{CoreCommand, CoreEvent, JarvisRuntime, SnapshotStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
+    Emitter, Manager, Theme,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    utils::{config::WindowEffectsConfig, WindowEffect},
-    Emitter, Manager, Theme,
+    utils::{WindowEffect, config::WindowEffectsConfig},
 };
 
 mod custom_companion;
+mod system_readings;
 
 fn open_external_link(url: &str) -> bool {
     #[cfg(windows)]
@@ -15,8 +16,14 @@ fn open_external_link(url: &str) -> bool {
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
         let target: Vec<u16> = url.encode_utf16().chain([0]).collect();
         let result = unsafe {
-            ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), target.as_ptr(),
-                std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
         };
         result as isize > 32
     }
@@ -28,17 +35,30 @@ fn open_external_link(url: &str) -> bool {
 }
 
 #[tauri::command]
-async fn open_news_article(url: String, state: tauri::State<'_, JarvisRuntime>) -> Result<(), String> {
+async fn open_news_article(
+    url: String,
+    state: tauri::State<'_, JarvisRuntime>,
+) -> Result<(), String> {
     if !jarvis_core::brain::search::is_news_article_url(&url) {
         let is_returned_source = jarvis_core::brain::web_lookup::is_public_search_url(&url)
-            && state.handle_command(CoreCommand::GetSnapshotStatus).await.is_ok_and(|snapshot| {
-                snapshot.recent_qa.iter().any(|turn| turn.news_references.iter().any(|source| source.url == url))
-            });
+            && state
+                .handle_command(CoreCommand::GetSnapshotStatus)
+                .await
+                .is_ok_and(|snapshot| {
+                    snapshot
+                        .recent_qa
+                        .iter()
+                        .any(|turn| turn.news_references.iter().any(|source| source.url == url))
+                });
         if !is_returned_source {
             return Err("原文地址不在本次对话的资讯来源中。".to_string());
         }
     }
-    if open_external_link(&url) { Ok(()) } else { Err("无法在浏览器打开原文。".to_string()) }
+    if open_external_link(&url) {
+        Ok(())
+    } else {
+        Err("无法在浏览器打开原文。".to_string())
+    }
 }
 
 #[tauri::command]
@@ -186,7 +206,10 @@ async fn select_file_dialog(
                 Err("无法打开文件选择器。".to_string())
             };
         }
-        let end = path.iter().position(|&unit| unit == 0).unwrap_or(path.len());
+        let end = path
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(path.len());
         Ok(Some(String::from_utf16_lossy(&path[..end])))
     })
     .await
@@ -281,7 +304,11 @@ fn ensure_external_dll(toml_text: &str, dll: &str) -> String {
     let indent = toml_text[..key_pos]
         .rsplit('\n')
         .next()
-        .map(|line| line.chars().take_while(|c| c.is_whitespace()).collect::<String>())
+        .map(|line| {
+            line.chars()
+                .take_while(|c| c.is_whitespace())
+                .collect::<String>()
+        })
         .unwrap_or_default();
     format!(
         "{}{}{} \"{dll}\",\n{}{}",
@@ -335,9 +362,7 @@ fn apply_telemetry(
     } else {
         std::fs::write(
             &config_path,
-            format!(
-                "[modengine]\nexternal_dlls = [\"{dll_name}\"]\n"
-            ),
+            format!("[modengine]\nexternal_dlls = [\"{dll_name}\"]\n"),
         )
         .map_err(|e| format!("无法创建 config_eldenring.toml：{e}"))?;
         patched = true;
@@ -357,7 +382,9 @@ fn telemetry_notice(patched: bool) -> String {
 
 /// 只做 DLL 落位与配置补丁，不下载、不启动游戏。用户自己装好 Mod Engine 2 时走这条。
 #[tauri::command]
-fn prepare_elden_ring_telemetry(configured_launcher: Option<String>) -> Result<TelemetryPrep, String> {
+fn prepare_elden_ring_telemetry(
+    configured_launcher: Option<String>,
+) -> Result<TelemetryPrep, String> {
     let dll_source = find_telemetry_dll(&exe_dir()?)?;
     let launcher = find_mod_launcher(configured_launcher.as_deref().unwrap_or("")).ok_or_else(|| {
         "还没有找到法环离线启动脚本。点「一键配置」会自动装好 Mod Engine 2，或手动选择 launchmod_eldenring.bat。".to_string()
@@ -401,8 +428,7 @@ fn mod_engine_install_dir() -> Result<std::path::PathBuf, String> {
 fn fetch_mod_engine(
     on_progress: &mut impl FnMut(&'static str, String, u64, u64),
 ) -> Result<std::path::PathBuf, String> {
-    let cache = mod_engine_install_dir()?
-        .with_file_name("modengine-cache");
+    let cache = mod_engine_install_dir()?.with_file_name("modengine-cache");
     std::fs::create_dir_all(&cache).map_err(|e| format!("无法创建下载缓存目录：{e}"))?;
     let zip = cache.join(MOD_ENGINE_ZIP);
 
@@ -419,23 +445,24 @@ fn fetch_mod_engine(
     for url in MOD_ENGINE_URLS {
         let _ = std::fs::remove_file(&part);
         let mut last_emit = std::time::Instant::now();
-        let outcome = jarvis_core::brain::http::winhttp_get_to_file(url, &part, 0, |received, total| {
-            if last_emit.elapsed() >= std::time::Duration::from_millis(200) {
-                let total = total.max(MOD_ENGINE_SIZE);
-                on_progress(
-                    "downloading",
-                    format!(
-                        "正在下载 Mod Engine 2 · {:.1} / {:.1} MB",
-                        received as f64 / 1_048_576.0,
-                        total as f64 / 1_048_576.0
-                    ),
-                    received,
-                    total,
-                );
-                last_emit = std::time::Instant::now();
-            }
-            true
-        });
+        let outcome =
+            jarvis_core::brain::http::winhttp_get_to_file(url, &part, 0, |received, total| {
+                if last_emit.elapsed() >= std::time::Duration::from_millis(200) {
+                    let total = total.max(MOD_ENGINE_SIZE);
+                    on_progress(
+                        "downloading",
+                        format!(
+                            "正在下载 Mod Engine 2 · {:.1} / {:.1} MB",
+                            received as f64 / 1_048_576.0,
+                            total as f64 / 1_048_576.0
+                        ),
+                        received,
+                        total,
+                    );
+                    last_emit = std::time::Instant::now();
+                }
+                true
+            });
 
         if let Err(error) = outcome {
             last_error = error;
@@ -486,7 +513,12 @@ pub fn install_companion(
         });
     }
 
-    on_progress("downloading", "正在下载 Mod Engine 2（约 6 MB）…".to_string(), 0, MOD_ENGINE_SIZE);
+    on_progress(
+        "downloading",
+        "正在下载 Mod Engine 2（约 6 MB）…".to_string(),
+        0,
+        MOD_ENGINE_SIZE,
+    );
     let zip = fetch_mod_engine(on_progress)?;
 
     let target = mod_engine_install_dir()?;
@@ -525,19 +557,29 @@ async fn install_elden_ring_companion(
     configured_launcher: Option<String>,
 ) -> Result<TelemetryPrep, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        install_companion(configured_launcher, &mut |stage, message, received, total| {
-            let _ = app.emit(
-                "companion-install-progress",
-                CompanionProgress { stage, message, received, total },
-            );
-        })
+        install_companion(
+            configured_launcher,
+            &mut |stage, message, received, total| {
+                let _ = app.emit(
+                    "companion-install-progress",
+                    CompanionProgress {
+                        stage,
+                        message,
+                        received,
+                        total,
+                    },
+                );
+            },
+        )
     })
     .await
     .map_err(|_| "安装流程异常中断，请重试。".to_string())?
 }
 
 #[tauri::command]
-async fn select_elden_ring_mod_launcher(window: tauri::Window) -> Result<Option<String>, &'static str> {
+async fn select_elden_ring_mod_launcher(
+    window: tauri::Window,
+) -> Result<Option<String>, &'static str> {
     #[cfg(windows)]
     {
         let owner = window.hwnd().map_err(|_| "无法打开文件选择器。")?.0 as usize;
@@ -547,7 +589,9 @@ async fn select_elden_ring_mod_launcher(window: tauri::Window) -> Result<Option<
                 OFN_PATHMUSTEXIST, OPENFILENAMEW,
             };
             let title: Vec<u16> = "选择法环离线启动脚本\0".encode_utf16().collect();
-            let filter: Vec<u16> = "法环启动脚本\0launchmod_eldenring.bat\0\0".encode_utf16().collect();
+            let filter: Vec<u16> = "法环启动脚本\0launchmod_eldenring.bat\0\0"
+                .encode_utf16()
+                .collect();
             let mut path = vec![0u16; 32_768];
             let mut picker = OPENFILENAMEW {
                 lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -566,9 +610,14 @@ async fn select_elden_ring_mod_launcher(window: tauri::Window) -> Result<Option<
                     Err("无法打开文件选择器。")
                 };
             }
-            let end = path.iter().position(|&unit| unit == 0).unwrap_or(path.len());
+            let end = path
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(path.len());
             Ok(Some(String::from_utf16_lossy(&path[..end])))
-        }).await.map_err(|_| "无法打开文件选择器。")?
+        })
+        .await
+        .map_err(|_| "无法打开文件选择器。")?
     }
     #[cfg(not(windows))]
     {
@@ -599,16 +648,16 @@ fn get_appearance(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, St
 #[tauri::command]
 fn save_appearance(app: tauri::AppHandle, config: serde_json::Value) -> Result<(), String> {
     let path = appearance_path(&app)?;
-    std::fs::write(path, serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    std::fs::write(
+        path,
+        serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// 切换原生窗口材质。"system" = 亚克力（真·毛玻璃，Win10+）/ 云母兜底；"none" = 关闭。
 #[tauri::command]
-fn apply_window_material(
-    window: tauri::WebviewWindow,
-    material: String,
-) -> Result<bool, String> {
+fn apply_window_material(window: tauri::WebviewWindow, material: String) -> Result<bool, String> {
     let effects = if material == "system" {
         Some(WindowEffectsConfig {
             effects: vec![WindowEffect::Acrylic, WindowEffect::Mica],
@@ -867,6 +916,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             dispatch_core_command,
+            system_readings::system_readings,
             custom_companion::save_custom_companion,
             custom_companion::load_companion_artwork,
             custom_companion::open_fish_voice_library,
@@ -970,9 +1020,18 @@ mod tests {
         // 顶层目录应被剥掉，三个关键文件直接落在目标目录。
         let launcher = dir.join("launchmod_eldenring.bat");
         assert!(launcher.is_file(), "缺少 launchmod_eldenring.bat");
-        assert!(dir.join("modengine2_launcher.exe").is_file(), "缺少 modengine2_launcher.exe");
-        assert!(dir.join("config_eldenring.toml").is_file(), "缺少 config_eldenring.toml");
-        assert!(dir.join("modengine2/bin/modengine2.dll").is_file(), "缺少 modengine2.dll");
+        assert!(
+            dir.join("modengine2_launcher.exe").is_file(),
+            "缺少 modengine2_launcher.exe"
+        );
+        assert!(
+            dir.join("config_eldenring.toml").is_file(),
+            "缺少 config_eldenring.toml"
+        );
+        assert!(
+            dir.join("modengine2/bin/modengine2.dll").is_file(),
+            "缺少 modengine2.dll"
+        );
 
         // DLL 落位 + 配置补丁（用假 DLL，只验证文件流转与 toml 改写）。
         let fake_dll = std::env::temp_dir().join("gm-fake-telemetry.dll");
@@ -982,8 +1041,14 @@ mod tests {
         assert!(dir.join("gamemate_er_telemetry.dll").is_file());
 
         let config = std::fs::read_to_string(dir.join("config_eldenring.toml")).unwrap();
-        assert!(config.contains("external_dlls"), "config 应保留 external_dlls 字段");
-        assert!(config.contains("gamemate_er_telemetry.dll"), "config 应注册遥测 DLL");
+        assert!(
+            config.contains("external_dlls"),
+            "config 应保留 external_dlls 字段"
+        );
+        assert!(
+            config.contains("gamemate_er_telemetry.dll"),
+            "config 应注册遥测 DLL"
+        );
         assert_eq!(
             config.matches("gamemate_er_telemetry.dll").count(),
             1,

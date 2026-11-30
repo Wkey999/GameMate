@@ -199,6 +199,38 @@ export async function startModelDownload(): Promise<void> {
   return invoke('start_model_download');
 }
 
+/* ── 系统读数（启动准备体检）── */
+
+export type SystemReadingState = 'good' | 'warn' | 'fail' | 'skip' | 'checking';
+
+export interface SystemReading {
+  id: string;
+  label: string;
+  state: SystemReadingState;
+  value: string;
+  detail?: string;
+}
+
+/** 浏览器预览的演示数据（实机走 system_readings 命令，不会用到）。 */
+const PREVIEW_SYSTEM_READINGS: SystemReading[] = [
+  { id: 'power_plan', label: '电源计划', state: 'good', value: '高性能（适合游戏）' },
+  { id: 'power_source', label: '供电方式', state: 'good', value: '交流电源' },
+  { id: 'memory', label: '内存', state: 'good', value: '32 GB（可用 21 GB）' },
+  { id: 'disk', label: '磁盘空间', state: 'good', value: 'D 盘剩余 128 GB' },
+  { id: 'display', label: '屏幕与限帧', state: 'good', value: '165 Hz 主屏' },
+];
+
+/** 读取本机系统读数：电源计划 / 供电 / 内存 / 磁盘 / 屏幕，全部后端实测。 */
+export async function fetchSystemReadings(): Promise<SystemReading[]> {
+  if (!isTauri()) return PREVIEW_SYSTEM_READINGS;
+  try {
+    return await invoke<SystemReading[]>('system_readings');
+  } catch {
+    return PREVIEW_SYSTEM_READINGS.map((c) => ({ ...c, state: 'skip' as const, value: '未能读取' }));
+  }
+}
+
+
 export async function pauseModelDownload(): Promise<void> {
   return invoke('pause_model_download');
 }

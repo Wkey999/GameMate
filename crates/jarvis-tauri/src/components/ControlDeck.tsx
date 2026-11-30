@@ -20,14 +20,14 @@ import type {
 } from '../types/protocol';
 import { PartnerHall } from './PartnerHall';
 import { GameLauncherDialog } from './GameLauncherDialog';
-import { FirstRunSetup } from './FirstRunSetup';
+import { PreFlight } from './PreFlight';
 import {
   IconCaptions,
+  IconClipboard,
   IconHome,
   IconPalette,
   IconPeople,
   IconShield,
-  IconSpark,
   IconTray,
   IconWaveform,
 } from './NavIcons';
@@ -41,9 +41,9 @@ import {
 } from './SettingsPanels';
 
 const DECK_TABS = [
-  'setup',
   'home',
   'roster',
+  'readiness',
   'models',
   'subtitle',
   'appearance',
@@ -68,9 +68,9 @@ function readImageBase64(file: File): Promise<string> {
 type DeckTab = (typeof DECK_TABS)[number];
 
 const TAB_TITLES: Record<DeckTab, string> = {
-  setup: '开箱准备',
   home: '伴随主台',
   roster: '搭档大厅',
+  readiness: '启动准备',
   models: '模型与语音',
   subtitle: '电影字幕',
   appearance: '外观',
@@ -265,9 +265,11 @@ export function ControlDeck({
   // gm_tab 查询参数用于回归截图直接打开指定页，运行时仍从主台开始。
   const [activeTab, setActiveTab] = useState<DeckTab>(() => {
     const tab = new URLSearchParams(window.location.search).get('gm_tab');
-    if ((DECK_TABS as readonly string[]).includes(tab ?? '')) return tab as DeckTab;
-    // 首次启动直接落到「开箱准备」，之后不再强制展示（但每次启动都会重新探测）。
-    return readFirstRunDone() ? 'home' : 'setup';
+    // gm_tab=setup 是旧回归参数，映射到合并后的「启动准备」。
+    const normalized = tab === 'setup' ? 'readiness' : tab;
+    if ((DECK_TABS as readonly string[]).includes(normalized ?? '')) return normalized as DeckTab;
+    // 首次启动直接落到「启动准备」，之后不再强制展示（但每次启动都会重新探测）。
+    return readFirstRunDone() ? 'home' : 'readiness';
   });
   const [firstRunDone, setFirstRunDone] = useState(readFirstRunDone);
   const [setupBannerDismissed, setSetupBannerDismissed] = useState(false);
@@ -417,17 +419,6 @@ export function ControlDeck({
         <nav className="gm-nav" aria-label="主导航">
           <button
             type="button"
-            className={`gm-nav-btn ${activeTab === 'setup' ? 'is-active' : ''}`}
-            aria-current={activeTab === 'setup' ? 'page' : undefined}
-            onClick={() => setActiveTab('setup')}
-          >
-            <IconSpark />
-            <span className="gm-nav-label">开箱准备</span>
-            {setupNeedsAttention && <Badge variant="warning" label="待完成" />}
-          </button>
-
-          <button
-            type="button"
             className={`gm-nav-btn ${activeTab === 'home' ? 'is-active' : ''}`}
             aria-current={activeTab === 'home' ? 'page' : undefined}
             onClick={() => setActiveTab('home')}
@@ -446,6 +437,17 @@ export function ControlDeck({
             <IconPeople />
             <span className="gm-nav-label">搭档大厅</span>
             <Badge variant="neutral" label={`${CHARACTER_ROSTER.length}`} />
+          </button>
+
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'readiness' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'readiness' ? 'page' : undefined}
+            onClick={() => setActiveTab('readiness')}
+          >
+            <IconClipboard />
+            <span className="gm-nav-label">启动准备</span>
+            {setupNeedsAttention && <Badge variant="warning" label="待完成" />}
           </button>
 
           <button
@@ -571,8 +573,8 @@ export function ControlDeck({
         )}
 
         <div key={activeTab} className={`gm-pane-body ${activeTab === 'home' ? 'is-fixed' : ''}`}>
-          {activeTab === 'setup' && (
-            <FirstRunSetup
+          {activeTab === 'readiness' && (
+            <PreFlight
               status={status}
               isDesktop={!isBrowserPreview}
               onProbeLocalAsr={onProbeLocalAsr}

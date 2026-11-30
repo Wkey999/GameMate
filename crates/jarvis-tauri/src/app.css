@@ -796,3 +796,50 @@ body.gm-subtitle-mode::after {
   border: 1px solid var(--gm-border-subtle);
   box-shadow: inset 0 1px 0 var(--gm-highlight);
 }
+
+/* ── 启动准备：助手聊天区 ─────────────────────────────── */
+.gm-preflight-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--gm-radius-md, 10px);
+  background: var(--gm-glass-subtle, rgba(127, 127, 127, 0.06));
+}
+
+.gm-preflight-msg {
+  max-width: 88%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.gm-preflight-msg.is-assistant {
+  align-self: flex-start;
+  background: var(--gm-surface-raised, rgba(127, 127, 127, 0.12));
+  color: var(--gm-text);
+  border-top-left-radius: 4px;
+}
+
+.gm-preflight-msg.is-user {
+  align-self: flex-end;
+  background: var(--gm-accent, #4f8fe8);
+  color: #fff;
+  border-top-right-radius: 4px;
+}
+
+.gm-preflight-msg.is-typing {
+  opacity: 0.6;
+  font-style: italic;
+}
+
+/* 启动准备：Agent 主体放大版聊天区 */
+.gm-preflight-chat.is-hero {
+  max-height: 420px;
+  min-height: 200px;
+}
