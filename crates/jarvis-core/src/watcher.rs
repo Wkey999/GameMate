@@ -184,7 +184,6 @@ pub fn enumerate_processes() -> Vec<(u32, String)> {
 struct VisibleWindow {
     pid: u32,
     foreground: bool,
-    id: usize,
 }
 
 #[cfg(windows)]
@@ -225,7 +224,6 @@ fn visible_windows() -> Vec<VisibleWindow> {
                 collection.windows.push(VisibleWindow {
                     pid,
                     foreground: hwnd == collection.foreground,
-                    id: hwnd as usize,
                 });
             }
         }
@@ -270,21 +268,27 @@ fn executable_path(_pid: u32) -> Option<PathBuf> {
 #[derive(Default)]
 struct LaunchTracker {
     initialized: bool,
-    seen: HashSet<u32>,
-    last_foreground: Option<(u32, usize)>,
+    /// 当前附着的游戏进程。变 None 代表退出游戏，换成新 pid 代表重新进游戏。
+    attached: Option<u32>,
 }
 
 impl LaunchTracker {
-    fn observe(&mut self, alive: &HashSet<u32>, foreground: Option<(u32, usize)>) -> bool {
-        let stable = self.last_foreground == foreground;
-        self.last_foreground = foreground;
-        if !self.initialized {
-            self.initialized = true;
-            self.seen.extend(alive);
+    /// 进游戏时确认一次。判定依据是「附着到一个新的游戏进程」，不看窗口是否在前台：
+    /// 主窗口常常要等加载完才稳定，之前要求连续两次前台扫描，实际一次都不会触发。
+    fn confirm_attach(&mut self, pid: Option<u32>) -> bool {
+        let first_scan = !self.initialized;
+        self.initialized = true;
+        let Some(pid) = pid else {
+            // 退出游戏，允许下次再进时再喊一次
+            self.attached = None;
+            return false;
+        };
+        if self.attached == Some(pid) {
             return false;
         }
-        self.seen.retain(|pid| alive.contains(pid));
-        stable && foreground.is_some_and(|(pid, _)| self.seen.insert(pid))
+        self.attached = Some(pid);
+        // 首次扫描时游戏可能早就开着，这不算「刚进游戏」
+        !first_scan
     }
 }
 
@@ -327,7 +331,7 @@ impl GameProcessWatcher {
                 process_name: name.clone(),
             };
             self.last_game = None;
-            self.launches.observe(&alive, None);
+            self.launches.confirm_attach(None);
             return Some(snapshot);
         }
         if self
@@ -408,7 +412,7 @@ impl GameProcessWatcher {
                         process_name: exe.clone(),
                     };
                     self.last_game = None;
-                    self.launches.observe(&alive, None);
+                    self.launches.confirm_attach(None);
                     return Some(snapshot);
                 }
                 continue;
@@ -422,11 +426,7 @@ impl GameProcessWatcher {
                 },
             ));
         }
-        let foreground_pid = attached
-            .as_ref()
-            .filter(|(window, _)| window.foreground)
-            .map(|(window, _)| (window.pid, window.id));
-        let launched = self.launches.observe(&alive, foreground_pid);
+        let launched = self.launches.confirm_attach(attached.as_ref().map(|(window, _)| window.pid));
         if let Some((window, game_status)) = attached {
             if launched && let GameAttachStatus::Attached { display_name, .. } = &game_status {
                 snapshot.confirmed_launch =
@@ -456,19 +456,29 @@ mod tests {
     }
 
     #[test]
-    fn launch_waits_for_foreground_and_never_repeats_until_exit() {
+    fn launch_announces_once_per_attach_and_resets_after_exit() {
         let mut tracker = LaunchTracker::default();
-        assert!(!tracker.observe(&HashSet::from([1, 2]), Some((2, 20))));
-        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), None));
-        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 29))));
-        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
-        assert!(tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
-        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((2, 20))));
-        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
-        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 30))));
-        assert!(!tracker.observe(&HashSet::from([1, 2]), None));
-        assert!(!tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 31))));
-        assert!(tracker.observe(&HashSet::from([1, 2, 3]), Some((3, 31))));
+        // 首次扫描没有游戏：之后进游戏要喊
+        assert!(!tracker.confirm_attach(None));
+        assert!(tracker.confirm_attach(Some(7)));
+        // 同一进程不重复喊
+        assert!(!tracker.confirm_attach(Some(7)));
+        assert!(!tracker.confirm_attach(Some(7)));
+        // 退出游戏后再进，重新喊
+        assert!(!tracker.confirm_attach(None));
+        assert!(tracker.confirm_attach(Some(8)));
+        assert!(!tracker.confirm_attach(Some(8)));
+    }
+
+    #[test]
+    fn launch_does_not_announce_for_a_game_that_was_already_running() {
+        // GameMate 启动时游戏已经在跑：不算刚进游戏
+        let mut warm = LaunchTracker::default();
+        assert!(!warm.confirm_attach(Some(9)));
+        assert!(!warm.confirm_attach(Some(9)));
+        // 但退出后重新进，仍然要喊
+        assert!(!warm.confirm_attach(None));
+        assert!(warm.confirm_attach(Some(10)));
     }
 
     #[test]

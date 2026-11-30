@@ -881,7 +881,7 @@ impl JarvisRuntime {
                         *runtime.last_pickup_event_ms.lock().await = now_epoch_ms();
                     }
                     if pending_launch.as_ref().is_some_and(|(pid, _, at)| {
-                        Some(*pid) != proc_snap.attached_pid || at.elapsed() > Duration::from_secs(8)
+                        Some(*pid) != proc_snap.attached_pid || at.elapsed() > Duration::from_secs(25)
                     }) {
                         pending_launch = None;
                     }
