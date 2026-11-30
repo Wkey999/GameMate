@@ -1,8 +1,6 @@
-//! 启动准备（合并原「开箱准备」）：Agent 对话为主体，体检收成一份可点开的报告。
-//! 报告默认收起，扫一眼顶部摘要即可；下载中或出现故障时自动展开。
-//! 助手先走本地规则应答（基于真实快照 + 系统读数拼答案），后端接 QA 管线后 UI 不变。
+//! 启动准备助手与独立报告窗共用准备状态。
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -16,7 +14,8 @@ import {
   Token,
   VStack,
 } from '@astryxdesign/core';
-import { modelDownloadActive, subscribeModelDownload, fetchSystemReadings, type ApiKeyProvider } from '../services/coreBridge';
+import { modelDownloadActive, subscribeModelDownload, fetchSystemReadings, openPreparationReport, type ApiKeyProvider } from '../services/coreBridge';
+import { PREPARATION_QUESTION_LIMIT, type usePreparationChat } from '../services/preparationChat';
 import { isTauri } from '../theme/native';
 import type {
   LocalAsrKind,
@@ -56,6 +55,7 @@ function formatEta(secs: number): string {
 
 export interface PreFlightProps {
   status: SnapshotStatus;
+  chat?: ReturnType<typeof usePreparationChat>;
   isDesktop: boolean;
   onProbeLocalAsr: () => Promise<void>;
   onStartModelDownload: () => Promise<void>;
@@ -68,7 +68,8 @@ export interface PreFlightProps {
   onSelectLauncher: () => void;
   onOpenModDownload: () => void;
   onOpenModPackage: () => void;
-  onEnterDeck: () => void;
+  onEnterDeck?: () => void;
+  onCloseReport?: () => void;
   /** 对话模型 Key 直接在本页保存（复用 update_advanced_settings，不走新接口）。 */
   onSaveApiKey: (key: string) => Promise<boolean>;
 }
@@ -105,15 +106,11 @@ const CHECKING_SYSTEM: SysCheck[] = SYS_ITEMS.map((c) => ({ ...c, state: 'checki
 
 /* ── 助手 ── */
 
-interface ChatMessage {
-  role: 'user' | 'assistant';
-  text: string;
-}
-
 const QUICK_ASKS = ['我还缺什么？', '法环 Mod 怎么装？', '画面帧数怎么优化？'];
 
 export function PreFlight({
   status,
+  chat,
   isDesktop,
   onProbeLocalAsr,
   onStartModelDownload,
@@ -127,6 +124,7 @@ export function PreFlight({
   onOpenModDownload,
   onOpenModPackage,
   onEnterDeck,
+  onCloseReport,
   onSaveApiKey,
 }: PreFlightProps) {
   /* 语音识别 / 模型下载（自 FirstRunSetup 合并） */
@@ -147,17 +145,9 @@ export function PreFlight({
   const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
   const [paused, setPaused] = useState(false);
 
-  /* 页面级：报告展开 / 系统读数 / 助手 */
-  // URL 带 gm_report=1 时初始展开报告（截图回归用，与 gm_tab 同款）。
-  const [reportOpen, setReportOpen] = useState(() =>
-    new URLSearchParams(window.location.search).has('gm_report'),
-  );
   const [sysChecks, setSysChecks] = useState<SysCheck[]>(CHECKING_SYSTEM);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    { role: 'assistant', text: '我是启动准备助手。缺什么、装什么，问我就行。' },
-  ]);
-  const [draft, setDraft] = useState('');
-  const [thinking, setThinking] = useState(false);
+  const [openingReport, setOpeningReport] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const asr = status.local_asr;
@@ -215,13 +205,6 @@ export function PreFlight({
   const showFailExits = kind === 'model_corrupted' || kind === 'start_failed' || kind === 'crashed';
   const asrHasFault = showFailExits || kind === 'worker_missing' || kind === 'interpreter_missing';
 
-  // 下载中或组件故障时自动展开报告，避免进度被收起来。
-  useEffect(() => {
-    if (downloading || asrHasFault) {
-      setReportOpen(true);
-    }
-  }, [downloading, asrHasFault]);
-
   // 首次进入自动扫一遍系统读数（后端实测）。
   useEffect(() => {
     let disposed = false;
@@ -235,7 +218,7 @@ export function PreFlight({
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, thinking]);
+  }, [chat?.turns, chat?.thinking]);
 
   /* 待办汇总 */
   const todos = useMemo(() => {
@@ -257,21 +240,26 @@ export function PreFlight({
   }, [apiKeyReady, needDownload, asrHasFault, ttsReady, telemetryReady, sysChecks]);
 
   const summaryText = useMemo(() => {
-    if (downloading) return '语音模型下载中…';
+    if (downloading) return kind === 'model_verifying' ? '正在校验语音模型' : `语音模型下载中 · ${percent}%`;
     const fails = todos.filter((t) => t.fail).length;
     if (todos.length === 0) return '全部就绪，可以开玩了。';
     return fails > 0 ? `${fails} 项必须处理，${todos.length - fails} 项建议。` : `${todos.length} 项建议，不挡开玩。`;
-  }, [todos, downloading]);
+  }, [todos, downloading, kind, percent]);
 
   /* 助手规则应答 */
-  function assistantReply(question: string): string {
+  function assistantReply(question: string): string | null {
     const q = question.trim();
-    if (/mod|伴随|遥测/.test(q)) {
+    if (/装了.{0,6}(什么|哪些)|(什么|哪些).{0,4}mod/i.test(q) && /mod|遥测/i.test(q)) {
       return telemetryReady
-        ? '法环 Mod 已装好，不用再动。进游戏后主台出现绿色「实时遥测」即接通。'
-        : '法环 Mod 还没装：点「查看报告」展开，「法环实时遥测」卡上有个「一键准备」，点一下自动装 Mod Engine、放 DLL、写配置。仅限离线单机。';
+        ? '已检测到 Mod Engine 2 和 GameMate 法环遥测组件的就绪状态。其他 Mod 需要看你自己的 Mod 列表。'
+        : '还没有检测到就绪的法环遥测配置。其他 Mod 需要看你自己的 Mod 列表。';
     }
-    if (/缺|准备|检查|体检|还差/.test(q)) {
+    if (/\bmod\b|遥测|启动.{0,6}法环|法环.{0,6}(离线|启动|安装)/i.test(q)) {
+      return telemetryReady
+        ? '法环 Mod 已就绪。想用遥测，从主台游戏启动台选「启动离线伴随」；联机直接用 Steam 正常启动。'
+        : '想用法环离线遥测，点「查看报告」，在「法环实时遥测」卡点「一键准备」。完成后从主台游戏启动台进入离线伴随。联机直接用 Steam 正常启动。';
+    }
+    if (/我(还)?(缺|差)什么|缺什么配置|待办|体检结果/.test(q)) {
       if (todos.length === 0) return '看了一遍：该装的都装齐了，直接开玩。';
       const must = todos.filter((t) => t.fail).map((t) => `「${t.label}」`);
       const rest = todos.filter((t) => !t.fail).map((t) => `「${t.label}」`);
@@ -281,7 +269,7 @@ export function PreFlight({
       text += '都在下面的报告里，点开就能办。';
       return text;
     }
-    if (/帧|流畅|画面|优化|卡/.test(q)) {
+    if (/帧数|帧率|刷新率|限帧/.test(q)) {
       const display = sysChecks.find((c) => c.id === 'display');
       const power = sysChecks.find((c) => c.id === 'power_plan');
       let text = display?.state === 'good'
@@ -292,30 +280,45 @@ export function PreFlight({
       if (power?.state === 'warn') text += ` 当前使用${power.value}，可以切到平衡模式后观察游戏帧数。`;
       return text;
     }
-    if (/key|密钥|模型|对话/.test(q)) {
+    if (/(对话|大模型|deepseek).{0,6}(key|密钥)|(key|密钥).{0,6}(对话|配置)/i.test(q)) {
       return apiKeyReady
         ? '对话 Key 已配好，直接开聊就行。'
         : '缺对话模型 Key——没有它 AI 说不了话。展开报告，第一张卡里贴上 Key 或点链接去拿。';
     }
-    if (/语音|说话|识别|声线/.test(q)) {
+    if (/语音组件|语音模型|语音识别|语音合成|声线.(好|可)用/.test(q)) {
       if (needDownload) return '本地语音还差一个 229 MB 的模型，报告里点「下载语音模型」即可，可暂停续传。';
       if (kind !== 'ready' && kind !== 'disabled') return '语音组件有点问题，报告里有修复提示。';
       return ttsReady ? '语音没问题，识别和发声都就绪了。' : '发声还没配声线，先用免费音色顶着也行，报告里一键切换。';
     }
-    return '我能解释启动准备的检测结果。' + (todos.length ? `目前有 ${todos.length} 项待办，点「查看报告」查看。` : '准备摘要暂时没有待办。');
+    return null;
   }
 
   function sendQuestion(text: string) {
     const q = text.trim();
-    if (!q || thinking) return;
-    setMessages((prev) => [...prev, { role: 'user', text: q }]);
-    setDraft('');
-    setThinking(true);
-    window.setTimeout(() => {
-      const reply = assistantReply(q);
-      setMessages((prev) => [...prev, { role: 'assistant', text: reply }]);
-      setThinking(false);
-    }, 400);
+    if (!chat || !q || chat.thinking || q.length > PREPARATION_QUESTION_LIMIT) return;
+    const report: [string, string][] = sysChecks.map(({ label, state, value }) => [
+      label, state === 'checking' ? '检测中' : value,
+    ]);
+    report.push(
+      ['法环遥测', telemetryReady ? '已检测到配套组件就绪' : '未检测到组件就绪'],
+      ['本地语音识别', asrBadge.label],
+      ['语音合成', ttsReady ? '已配置' : '未配置'],
+      ['启动准备待办', todos.map(({ label }) => label).join('、') || '暂无'],
+    );
+    void chat.send(q, isDesktop, report, () => assistantReply(q));
+  }
+
+  async function handleOpenReport() {
+    setReportError(null);
+    setOpeningReport(true);
+    try {
+      await openPreparationReport();
+    } catch (error) {
+      setReportError(typeof error === 'string' ? error
+        : error instanceof Error ? error.message : '无法打开报告小窗，请重试。');
+    } finally {
+      setOpeningReport(false);
+    }
   }
 
   /* 报告内各卡的处理函数（自 FirstRunSetup 平移） */
@@ -414,6 +417,8 @@ export function PreFlight({
 
   return (
     <VStack gap={3} style={{ minHeight: '100%' }}>
+      {chat && (
+        <>
       {/* 摘要条：扫一眼就够 */}
       <Card padding={3}>
         <HStack justify="between" align="center" wrap="wrap" gap={2}>
@@ -430,33 +435,42 @@ export function PreFlight({
             </Text>
           </VStack>
           <Button
-            variant={reportOpen ? 'ghost' : 'secondary'}
+            variant="secondary"
             size="sm"
-            label={reportOpen ? '收起报告' : '查看报告'}
-            onClick={() => setReportOpen(!reportOpen)}
+            label="查看报告"
+            isLoading={openingReport}
+            onClick={() => void handleOpenReport()}
           />
         </HStack>
       </Card>
+      {reportError && <Text type="supporting" size="sm">{reportError}</Text>}
 
       {/* 助手：页面主体 */}
       <Card padding={4}>
         <VStack gap={2}>
-          <HStack gap={2} align="center">
-            <Heading level={4}>准备助手</Heading>
-            <Badge variant="neutral" label="规则应答 · 后端待接" />
+          <HStack gap={2} align="center" justify="between" wrap="wrap">
+            <HStack gap={2} align="center">
+              <Heading level={4}>准备助手</Heading>
+              <Badge variant="neutral" label={apiKeyReady ? '模型优先' : '待配置模型'} />
+            </HStack>
+            <Button variant="ghost" size="sm" label={chat.speak ? '语音播报已开 · F9 打断' : '开启语音播报'} isDisabled={!isDesktop} onClick={chat.toggleVoice} />
           </HStack>
           <div className="gm-preflight-chat is-hero">
-            {messages.map((msg, i) => (
-              <div key={i} className={`gm-preflight-msg is-${msg.role}`}>
-                {msg.text}
-              </div>
+            <div className="gm-preflight-msg is-assistant">我是启动准备助手。缺什么、装什么，问我就行。</div>
+            {chat.turns.map((turn, i) => (
+              <Fragment key={i}>
+                <div className="gm-preflight-msg is-user">{turn.question}</div>
+                <div className="gm-preflight-msg is-assistant">
+                  {turn.answer ?? (chat.thinking && i === chat.turns.length - 1 ? '正在等模型回答…' : '上次退出时还未收到答复。')}
+                </div>
+              </Fragment>
             ))}
-            {thinking && <div className="gm-preflight-msg is-assistant is-typing">正在看体检结果…</div>}
             <div ref={chatEndRef} />
           </div>
+          {chat.storageFailed && <Text type="supporting" size="xsm">本地记录暂时无法保存，这次对话仍可继续。</Text>}
           <HStack gap={1} wrap="wrap">
             {QUICK_ASKS.map((q) => (
-              <Button key={q} variant="ghost" size="sm" label={q} isDisabled={thinking} onClick={() => sendQuestion(q)} />
+              <Button key={q} variant="ghost" size="sm" label={q} isDisabled={chat.thinking} onClick={() => sendQuestion(q)} />
             ))}
           </HStack>
           <HStack gap={2} align="end">
@@ -464,26 +478,34 @@ export function PreFlight({
               <TextInput
                 label="问助手"
                 placeholder="例如：我还缺什么？"
-                value={draft}
-                onChange={setDraft}
+                description={chat.draft.trim().length > PREPARATION_QUESTION_LIMIT ? '请把问题缩短到 1500 字以内。' : undefined}
+                value={chat.draft}
+                onChange={chat.setDraft}
                 onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                  if (e.key === 'Enter') sendQuestion(draft);
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) sendQuestion(chat.draft);
                 }}
               />
             </div>
             <Button
               variant="secondary"
               label="发送"
-              isDisabled={!draft.trim() || thinking}
-              onClick={() => sendQuestion(draft)}
+              isDisabled={!chat.draft.trim() || chat.draft.trim().length > PREPARATION_QUESTION_LIMIT || chat.thinking}
+              onClick={() => sendQuestion(chat.draft)}
             />
           </HStack>
         </VStack>
       </Card>
+        </>
+      )}
 
-      {/* 完整报告：默认收起 */}
-      {reportOpen && (
+      {!chat && (
         <>
+          <Card padding={3}>
+            <HStack justify="between" align="center" wrap="wrap" gap={2}>
+              <Heading level={3}>启动准备报告</Heading>
+              <Button variant="secondary" size="sm" label="关闭报告" onClick={onCloseReport} />
+            </HStack>
+          </Card>
           {/* 系统读数 */}
           <Card padding={3}>
             <VStack gap={2}>
@@ -730,10 +752,10 @@ export function PreFlight({
         </>
       )}
 
-      <div className="gm-setup-footer">
+      {chat && <div className="gm-setup-footer">
         <Text type="supporting" size="xsm">配置与 Key 都存在本机，换机需重配。</Text>
         <Button variant="primary" label="进入主台" onClick={onEnterDeck} />
-      </div>
+      </div>}
     </VStack>
   );
 }

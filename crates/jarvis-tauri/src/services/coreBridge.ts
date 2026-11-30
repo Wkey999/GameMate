@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
 import type {
   ConversationArchive,
@@ -430,6 +430,73 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
 export async function dispatchCoreCommand(cmd: CoreCommand): Promise<SnapshotStatus> {
   if (!isTauri()) return applyCommandInMemory(cmd);
   return invoke<SnapshotStatus>('dispatch_core_command', { cmd });
+}
+
+export async function openPreparationReport(): Promise<void> {
+  if (isTauri()) {
+    await invoke('open_preparation_report');
+    return;
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set('view', 'preparation-report');
+  if (!window.open(url.href, 'gamemate-preparation-report', 'popup=yes,width=640,height=620')) {
+    throw new Error('浏览器阻止了报告小窗。');
+  }
+}
+
+export async function showMainModelSettings(): Promise<void> {
+  if (isTauri()) await invoke('show_main_model_settings');
+  else {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('view');
+    url.searchParams.delete('gm_report');
+    url.searchParams.set('gm_tab', 'models');
+    window.open(url.href, '_blank');
+  }
+}
+
+export function subscribeMainModelSettings(onShow: () => void): Promise<() => void> {
+  return isTauri() ? listen('show-main-model-settings', onShow) : Promise.resolve(() => {});
+}
+
+export function notifyPreparationReportChanged(): Promise<void> {
+  return isTauri() ? emitTo('main', 'preparation-report-changed', null) : Promise.resolve();
+}
+
+export function subscribePreparationReportChanged(onChanged: () => void): Promise<() => void> {
+  return isTauri() ? listen('preparation-report-changed', onChanged) : Promise.resolve(() => {});
+}
+
+export async function askPreparationQuestion(
+  payload: Omit<Extract<CoreCommand, { cmd: 'ask_preparation_question' }>['payload'], 'request_id'>,
+): Promise<string> {
+  if (!isTauri()) throw new Error('模型问答在桌面版可用。');
+  const request_id = crypto.randomUUID();
+  type Reply = Extract<CoreEvent, { event: 'preparation_answered' }>['payload']['reply'];
+  let receive!: (reply: Reply) => void;
+  const received = new Promise<Reply>((resolve) => {
+    receive = resolve;
+  });
+  const stop = await listen<CoreEvent>('jarvis-core-event', ({ payload }) => {
+    if (payload.event === 'preparation_answered' && payload.payload.request_id === request_id) {
+      receive(payload.payload.reply);
+    }
+  });
+  let timer: number | undefined;
+  try {
+    await dispatchCoreCommand({ cmd: 'ask_preparation_question', payload: { request_id, ...payload } });
+    const reply = await Promise.race([
+      received,
+      new Promise<Reply>((resolve) => {
+        timer = window.setTimeout(() => resolve({ Err: '没有收到答复，可以重试。' }), 3000);
+      }),
+    ]);
+    if ('Err' in reply) throw new Error(reply.Err);
+    return reply.Ok;
+  } finally {
+    window.clearTimeout(timer);
+    stop();
+  }
 }
 
 export async function subscribeCoreEvents(

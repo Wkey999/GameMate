@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main Game Jarvis control deck and subtitle overlay windows",
-  "windows": ["main", "subtitle"],
+  "description": "Controls for the main deck, subtitle overlay and preparation report windows",
+  "windows": ["main", "subtitle", "preparation-report"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

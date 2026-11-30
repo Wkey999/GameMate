@@ -15,16 +15,14 @@ import {
   loadEffectsPreference,
   loadThemePreference,
 } from './theme/ThemeProvider.tsx';
-import { bootstrapAppearanceFromNative } from './theme/native.ts';
+import { bootstrapAppearanceFromNative, isTauri } from './theme/native.ts';
 
-let isSubtitleView = new URLSearchParams(window.location.search).get('view') === 'subtitle';
-try {
-  if (getCurrentWebviewWindow().label === 'subtitle') {
-    isSubtitleView = true;
-  }
-} catch {
-  // Browser preview mode falls back to query string.
-}
+const params = new URLSearchParams(window.location.search);
+const view = isTauri() ? getCurrentWebviewWindow().label
+  : params.get('view') ?? (params.get('gm_report') === '1' ? 'preparation-report' : 'main');
+const isSubtitleView = view === 'subtitle';
+const isPreparationReport = view === 'preparation-report';
+if (isPreparationReport) document.title = 'GameMate · 启动准备报告';
 
 // 首帧前同步主题与性能档位，防止启动闪白/闪错主题（Provider 挂载后接管维护）。
 async function bootstrap() {
@@ -41,7 +39,7 @@ async function bootstrap() {
         <SubtitleOverlay />
       ) : (
         <GamemateThemeProvider>
-          <App />
+          <App isPreparationReport={isPreparationReport} />
         </GamemateThemeProvider>
       )}
     </React.StrictMode>,

@@ -28,11 +28,12 @@ use crate::brain::tease::{
 };
 use crate::brain::{QaRequestError, image_mime, model_likely_text_only, read_image_search_subject, run_multimodal_qa_streaming};
 use crate::brain::web_lookup::{LookupError, may_need_web_evidence, needs_web_evidence, recent_patch_change_request, search_deepseek};
+use crate::brain::wuthering::{self, Review};
 use crate::conversation::{ConversationMemory, ConversationScope};
 use crate::memory_suggestion::{self, PREFERENCE_LIMIT};
 use crate::protocol::{
     AdvancedSettings, ApiProviderConfig, AudioConfig, CoreCommand, CoreEvent, EnvironmentHealthReport,
-    GameAttachStatus, ListeningMode, MemorySuggestion, PersonaConfig, PersonaTone, QaEvidenceRecord,
+    GameAttachStatus, ListeningMode, MemorySuggestion, NewsReference, PersonaConfig, PersonaTone, QaEvidenceRecord,
     QaFailure, QaLatency, SnapshotStatus, VoicePhase,
 };
 use crate::save::{active_save_mtime, sync_game_save};
@@ -46,7 +47,7 @@ use crate::telemetry::read_fresh_telemetry;
 use crate::vision::death::{
     capture_downsampled_320x180_rgba, detect_death_banner_rgba, LOW_RES_H, LOW_RES_W,
 };
-use crate::vision::{capture_primary_screen_png, default_capture_dir, detect_display_hdr};
+use crate::vision::{CaptureResult, capture_foreground_game_detail, capture_primary_screen_png, default_capture_dir, detect_display_hdr, foreground_wuthering_cloud_pid};
 use crate::watcher::GameProcessWatcher;
 
 /// Central event-driven runtime orchestrating audio, vision, save adapters, RAG, and LLM/TTS.
@@ -258,7 +259,10 @@ fn decode_chat_image(encoded: &str) -> Result<Arc<[u8]>, &'static str> {
 
 fn capture_screenshot_blocking() -> Result<QuestionCapture, String> {
     let dir = default_capture_dir()?;
-    let cap = capture_primary_screen_png(&dir)?;
+    load_question_capture(capture_primary_screen_png(&dir)?)
+}
+
+fn load_question_capture(cap: CaptureResult) -> Result<QuestionCapture, String> {
     let bytes = fs::read(&cap.path).map_err(|e| format!("read capture failed: {e}"))?;
     let path_str = cap.path.to_string_lossy().to_string();
     Ok(QuestionCapture {
@@ -349,26 +353,55 @@ fn is_wuthering_waves(name: &str) -> bool {
         || lower.contains("wuthering waves")
 }
 
+fn community_score_reference(title: &str, url: &str) -> NewsReference {
+    NewsReference {
+        title: title.to_owned(),
+        source: "社区评分规则".to_owned(),
+        published_date: String::new(),
+        url: url.to_owned(),
+        official: false,
+        cached: false,
+        fetched_at: 0,
+    }
+}
+
+fn wuthering_question_context(question: &str, game_id: Option<&str>, game_name: &str, has_image: bool) -> bool {
+    let named = is_wuthering_waves(question);
+    let active = game_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(game_name));
+    let mechanic = ["声骸", "合鸣", "共鸣链", "唤取", "几链"].iter().any(|word| question.contains(word))
+        || wuthering::has_distinct_alias(question)
+        || (wuthering::is_chain_question(question)
+            && !wuthering::named_resonators(&wuthering::expand_glossary(question, true)).is_empty());
+    named || (detect_explicit_game_id_from_query(question).is_none()
+        && (active || (mechanic && (game_id.is_none() || has_image))))
+}
+
 fn wuthering_waves_question(
     question: &str,
     game_id: Option<&str>,
     game_name: &str,
     has_image: bool,
 ) -> (bool, bool) {
-    let named = is_wuthering_waves(question);
-    let active = game_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(game_name));
-    let mechanic = ["声骸", "合鸣", "共鸣链", "唤取", "几链"].iter().any(|word| question.contains(word));
-    let applies = named || (detect_explicit_game_id_from_query(question).is_none()
-        && (active || (mechanic && (game_id.is_none() || has_image))));
-    let visual = ["这套", "这是什么套", "这件", "这条", "这只", "这个角色", "这人", "这是谁", "这段", "图里",
+    let applies = wuthering_question_context(question, game_id, game_name, has_image);
+    let named_or_specific = is_wuthering_waves(question) || wuthering::has_distinct_alias(question);
+    let interpreted = wuthering::expand_glossary(question, applies);
+    let used_alias = interpreted.as_ref() != question;
+    let question = interpreted.as_ref();
+    let chain = wuthering::is_chain_question(question);
+    let mechanic = chain || ["声骸", "合鸣", "共鸣链", "唤取", "几链"].iter().any(|word| question.contains(word));
+    let review = applies && wuthering::review_intent(question, true).is_some();
+    let visual = review || ["这套", "这是什么套", "这件", "这条", "这只", "这个角色", "这人", "这是谁", "这段", "图里",
         "屏幕", "画面", "截图", "截屏", "看图", "他是不是", "她是不是"]
         .iter().any(|cue| question.contains(cue));
     let asks_fact = ["是什么", "是谁", "哪", "怎么", "多少", "有什么", "什么用", "好不好",
         "怎么样", "值不值", "值得", "几链", "改过", "强不强", "好人", "坏人", "剧情", "效果",
-        "加成", "套装", "保底", "评分", "算分", "适合"]
+        "加成", "套装", "保底", "评分", "算分", "适合", "合适", "什么意思", "是什么梗", "还行吗", "还能用", "换谁"]
         .iter().any(|cue| question.contains(cue));
     let guide = asks_for_game_guide(question);
-    let lookup = applies && (asks_fact || guide) && (named || mechanic || visual || guide)
+    let chain_request = chain && (question.starts_with("我说") || question.contains("呢")
+        || question.contains("怎么抽") || question.contains("提升"));
+    let lookup = applies && (asks_fact || guide || review || chain_request)
+        && (named_or_specific || mechanic || visual || guide || used_alias)
         && !image_lookup_is_out_of_scope(question);
     (applies && visual, lookup)
 }
@@ -1628,6 +1661,63 @@ impl JarvisRuntime {
                 });
                 self.state.read().await.clone()
             }
+            CoreCommand::AskPreparationQuestion { request_id, question, history, report, speak, local_fallback } => {
+                let question = question.trim().to_string();
+                if request_id.is_empty() || request_id.len() > 64
+                    || question.is_empty() || question.chars().count() > 1500
+                {
+                    return Err("invalid_preparation_question");
+                }
+                let initial_speech_gen = self.speech_generation.load(Ordering::SeqCst);
+                let config = self.state.read().await.advanced_settings.api.clone();
+                let reply = match load_api_key_for_base_url_dpapi(&config.base_url) {
+                    Ok(Some(key)) if !key.trim().is_empty() => {
+                        let start = history.len().saturating_sub(6);
+                        let history: Vec<_> = history.into_iter().skip(start).map(|[user, assistant]| {
+                            crate::brain::ChatTurn {
+                                user: user.chars().take(1500).collect(),
+                                assistant: assistant.chars().take(1500).collect(),
+                            }
+                        }).collect();
+                        let request = tokio::task::spawn_blocking(move || {
+                            crate::brain::answer_preparation_question(&question, &history, &report, &config, &key)
+                                .map_err(|error| model_request_failure(error).1)
+                        });
+                        match tokio::time::timeout(Duration::from_secs(35), request).await {
+                            Ok(Ok(reply)) => reply,
+                            Ok(Err(_)) => Err("准备助手暂时无法连接模型，可以重试。".into()),
+                            Err(_) => Err("模型回答超时，可以重试。".into()),
+                        }
+                    }
+                    Ok(_) => Err("这题需要模型回答。请先在「模型与语音」配置对话模型 Key。".into()),
+                    Err(_) => Err("无法读取本机保存的模型 Key，请在「模型与语音」检查配置。".into()),
+                };
+                let speech = if speak {
+                    reply.as_ref().ok().or(local_fallback.as_ref())
+                        .map(|text| text.chars().take(1500).collect::<String>())
+                } else {
+                    None
+                };
+                let _ = self.events_tx.send(CoreEvent::PreparationAnswered { request_id, reply });
+                if let Some(text) = speech {
+                    let can_speak = {
+                        let status = self.state.read().await;
+                        matches!(status.voice_phase, VoicePhase::Idle | VoicePhase::Listening)
+                            && !self.qa_in_flight.load(Ordering::Acquire)
+                    };
+                    if can_speak && self.speech_generation.load(Ordering::SeqCst) == initial_speech_gen {
+                        let request = self.build_tts_request("", false).await;
+                        let timing = Arc::new(ReplyTiming::new(Instant::now(), None));
+                        let tx = self.spawn_streaming_tts_consumer(initial_speech_gen, request, timing);
+                        for sentence in split_tts_sentences(&text) {
+                            if tx.send(sentence).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                self.state.read().await.clone()
+            }
             CoreCommand::TestEarcon => {
                 tokio::task::spawn_blocking(play_earcon_async);
                 self.state.read().await.clone()
@@ -2135,7 +2225,11 @@ impl JarvisRuntime {
         };
 
         let cleaned_question = if voice_input.is_some() {
-            normalize_elden_ring_patch_question(&cleaned_question)
+            let in_wuthering = matches!(&snapshot_before.game_status, GameAttachStatus::Attached { game_id, display_name, .. }
+                if is_wuthering_waves(game_id) || is_wuthering_waves(display_name))
+                || (snapshot_before.game_status == GameAttachStatus::NoGame && foreground_wuthering_cloud_pid().is_some());
+            let question = wuthering::normalize_speech(&cleaned_question, in_wuthering);
+            normalize_elden_ring_patch_question(&question)
         } else {
             cleaned_question
         };
@@ -2311,12 +2405,42 @@ impl JarvisRuntime {
             .find(|turn| !is_news_lookup_followup(&turn.user)).map(|turn| turn.user.as_str());
         let cleaned_question = normalize_lvg_lookup(&cleaned_question, previous_news_question)
             .unwrap_or(cleaned_question);
-        let (wuthering_visual, wuthering_lookup) = wuthering_waves_question(
-            &cleaned_question, attached_game_id, &active_game_name, attached_image.is_some(),
+        let cloud_pid = if no_game && include_screenshot && voice_input.is_some() && attached_image.is_none() {
+            foreground_wuthering_cloud_pid()
+        } else {
+            None
+        };
+        let wuthering_context_id = attached_game_id.or(cloud_pid.map(|_| "wuthering_waves"));
+        let chain_followup = history.last().and_then(|turn| {
+            (detect_explicit_game_id_from_query(&cleaned_question).is_none()
+                && detect_explicit_game_id_from_query(&turn.user).is_none()
+                && wuthering_question_context(&turn.user, wuthering_context_id, &active_game_name, false))
+                .then(|| wuthering::chain_followup_subject(&cleaned_question, &turn.user))
+                .flatten().map(|name| format!("鸣潮「{name}」，{cleaned_question}"))
+        });
+        let wuthering_input = chain_followup.as_deref().unwrap_or(&cleaned_question);
+        let wuthering_context = wuthering_question_context(
+            wuthering_input, wuthering_context_id, &active_game_name, attached_image.is_some(),
         );
+        let wuthering_question = wuthering::expand_glossary(wuthering_input, wuthering_context);
+        let glossary_reply = if wuthering_context && attached_image.is_none() {
+            wuthering::glossary_definition(&cleaned_question)
+        } else {
+            None
+        };
+        let (wuthering_visual, wuthering_lookup) = wuthering_waves_question(
+            wuthering_input, wuthering_context_id, &active_game_name, attached_image.is_some(),
+        );
+        let in_wuthering = wuthering_context_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(&active_game_name));
+        let build_review = if wuthering_visual && !image_lookup_is_out_of_scope(&cleaned_question) {
+            wuthering::review_intent(&wuthering_question, wuthering_context)
+                .filter(|review| *review == Review::Echo || in_wuthering || attached_image.is_some())
+        } else {
+            None
+        };
         let image_context_lookup = attached_image.is_some() && image_context_needs_lookup(&cleaned_question);
-        let wuthering_capture = wuthering_visual && include_screenshot
-            && attached_game_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(&active_game_name));
+        let wuthering_capture = wuthering_visual && include_screenshot && in_wuthering
+            && (cloud_pid.is_none() || build_review.is_some());
         let game_context_requested = asks_about_game_context(&cleaned_question) || wuthering_visual || wuthering_lookup
             || (attached_game_id.is_some() && cleaned_question.contains(active_game_name.trim_matches(['《', '》'])))
             || (is_followup_rag_query(&cleaned_question)
@@ -2510,7 +2634,7 @@ impl JarvisRuntime {
         let external_fact = wuthering_lookup || image_context_lookup || generic_guide || patch_check || explicit_lookup || needs_web_evidence(&cleaned_question)
             || asks_for_unverified_game_fact(&cleaned_question) || lookup_followup;
         let attach_screenshot = game_context_requested && attached_image.is_none() && news_topic.is_none() && npc_question.is_none()
-            && (wuthering_capture || (!is_generic_game && !patch_check
+            && (wuthering_capture || (cloud_pid.is_none() && !is_generic_game && !patch_check
                 && (!external_fact || has_visual_cue(&cleaned_question))
                 && should_attach_screenshot(&cleaned_question, &snapshot_before.game_status, include_screenshot)));
         let unsupported_lookup = attached_image.is_none() && no_game && news_topic.is_none()
@@ -2554,16 +2678,16 @@ impl JarvisRuntime {
                 return None;
             }
             let pid = if wuthering_capture {
-                Some((*self.attached_pid.read().await)?)
+                Some(cloud_pid.or(*self.attached_pid.read().await)?)
             } else {
                 None
             };
             tokio::task::spawn_blocking(move || {
-                if pid.is_some_and(|pid| !crate::vision::foreground_on_primary_display(pid)) {
-                    return None;
+                if let Some(pid) = pid {
+                    let dir = default_capture_dir().ok()?;
+                    return load_question_capture(capture_foreground_game_detail(&dir, pid, cloud_pid.is_some()).ok()?).ok();
                 }
-                let capture = capture_screenshot_blocking().ok()?;
-                pid.is_none_or(crate::vision::foreground_on_primary_display).then_some(capture)
+                capture_screenshot_blocking().ok()
             })
                 .await
                 .ok()
@@ -2571,6 +2695,36 @@ impl JarvisRuntime {
         };
 
         let (web_snippets, fresh_capture) = tokio::join!(web_fut, capture_fut);
+        let review_result = if let Some(review) = build_review {
+            let image = attached_image.clone().or_else(|| {
+                fresh_capture.as_ref().map(|capture| Arc::from(capture.bytes.as_slice()))
+            });
+            Some(match image {
+                Some(image) => {
+                    let config = snapshot_before.advanced_settings.api.clone();
+                    let task = tokio::task::spawn_blocking(move || {
+                        let key = load_api_key_for_base_url_dpapi(&config.base_url)
+                            .ok().flatten().filter(|key| !key.trim().is_empty())
+                            .ok_or("配置「模型与语音」里的识图模型和 API Key 后，我就能直接从图里读。")?;
+                        wuthering::read_build(&image, &config, &key)
+                    });
+                    match tokio::time::timeout(Duration::from_secs(18), task).await {
+                        Ok(Ok(Ok(readout))) => Ok(wuthering::review_image(review, readout, &wuthering_question)),
+                        Ok(Ok(Err(message))) => Err(message),
+                        _ => Err("这次识图没有及时完成，可以再问一次或上传截图。"),
+                    }
+                }
+                None if cloud_pid.is_some() => Err("这次没抓到云·鸣潮画面。请在游戏标签页全屏后再问，或直接上传截图。"),
+                None => match review {
+                    Review::Echo => Err("这次没抓到鸣潮画面。把游戏切到前台并停在声骸详情页，再问一次，或直接上传这页截图。"),
+                    Review::Team => Err("这次没抓到鸣潮画面。把游戏切到前台并停在编队页，再问一次，或直接上传编队截图。"),
+                },
+            })
+        } else {
+            None
+        };
+        let review_lookup = review_result.as_ref().and_then(|result| result.as_ref().ok())
+            .and_then(|result| result.lookup.as_deref());
         let mut news_references: Vec<_> = web_snippets.iter()
             .filter_map(|item| item.news_reference.clone()).collect();
         for s in &web_snippets {
@@ -2591,8 +2745,8 @@ impl JarvisRuntime {
             && (explicit_lookup || snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
         let must_lookup = npc_lookup || external_fact || news_topic.is_some()
             || (attached_image.is_some() && may_need_web_evidence(&cleaned_question));
-        let general_lookup = if generic_allowed && generic_gap
-            && (must_lookup || (no_game && may_need_web_evidence(&cleaned_question)))
+        let general_lookup = if glossary_reply.is_none() && generic_allowed && generic_gap
+            && review_result.as_ref().map_or(must_lookup || (no_game && may_need_web_evidence(&cleaned_question)), |_| review_lookup.is_some())
         {
             let mut context: Vec<_> = history.iter().rev().take(if npc_lookup { 0 } else { 4 })
                 .map(|turn| turn.user.chars().take(160).collect::<String>())
@@ -2616,7 +2770,7 @@ impl JarvisRuntime {
                 let lookup_image = attached_image.as_deref().or_else(|| {
                     fresh_capture.as_ref().filter(|_| wuthering_lookup).map(|cap| cap.bytes.as_slice())
                 });
-                let image_subject = if let Some(image) = lookup_image
+                let image_subject = if review_result.is_none() && let Some(image) = lookup_image
                     && !matches!(npc_question, Some(NpcQuestion::Search(_)))
                 {
                     let config = api.clone();
@@ -2666,7 +2820,10 @@ impl JarvisRuntime {
                     Some(NpcQuestion::Search(query)) => query.clone(),
                     Some(NpcQuestion::IdentifyImage) => format!(
                         "《艾尔登法环》NPC 攻略查证：{cleaned_question}。使用图中明确可读的角色名查证，不凭形象推测身份或掉落。"),
-                    _ => cleaned_question.clone(),
+                    _ if wuthering_lookup && review_lookup.is_none() && wuthering::has_team_alias(&cleaned_question) => {
+                        format!("鸣潮配队：{wuthering_question}")
+                    }
+                    _ => review_lookup.unwrap_or(&wuthering_question).to_owned(),
                 };
                 let purpose = if wuthering_lookup {
                     crate::brain::web_lookup::LookupPurpose::WutheringWaves
@@ -2690,7 +2847,37 @@ impl JarvisRuntime {
             None
         };
         let official_reference = news_references.iter().find(|reference| reference.official);
-        let direct_answer = match general_lookup {
+        let direct_answer = if let Some(definition) = glossary_reply {
+            sources.push("鸣潮 · 玩家用语词典".to_owned());
+            Some(definition)
+        } else if let Some(result) = review_result {
+            Some(match result {
+                Ok(result) => {
+                    let mut answer = result.answer;
+                    if result.scored {
+                        sources.push("鸣潮 · 本地声骸算分".to_owned());
+                        news_references.push(community_score_reference("WuWa Tools Echo Scorer", wuthering::SCORE_SOURCE));
+                    }
+                    if result.character_score {
+                        news_references.push(community_score_reference("wuwaechotool 角色积点规则", wuthering::CHARACTER_SOURCE));
+                    }
+                    if let Some(Ok(verified)) = general_lookup {
+                        news_references.extend(verified.sources);
+                        sources.push("DeepSeek Search & Fetch · 鸣潮配装查证".to_string());
+                        answer.push('\n');
+                        answer.push_str(&verified.answer);
+                    } else if result.lookup.is_some() {
+                        answer.push_str(if generic_allowed {
+                            "本轮没查到能核对的角色配装资料。"
+                        } else {
+                            "本轮按画面分析，需要时可以说「联网查一下」。"
+                        });
+                    }
+                    answer
+                }
+                Err(message) => message.to_owned(),
+            })
+        } else { match general_lookup {
             Some(Ok(verified)) => {
                 news_references = verified.sources;
                 sources.push("DeepSeek Search & Fetch · 原文查证".to_string());
@@ -2699,7 +2886,11 @@ impl JarvisRuntime {
             Some(Err(error)) => {
                 news_references.clear();
                 sources.push("DeepSeek Search & Fetch · 未取得可核实结论".to_string());
-                Some(if (wuthering_lookup || image_context_lookup) && matches!(error, LookupError::Clarify | LookupError::ClarifyGameGuide) {
+                Some(if wuthering_lookup && wuthering::is_chain_question(&wuthering_question)
+                    && matches!(error, LookupError::Clarify | LookupError::ClarifyGameGuide)
+                {
+                    "你想查哪位鸣潮角色的共鸣链？".to_string()
+                } else if (wuthering_lookup || image_context_lookup) && matches!(error, LookupError::Clarify | LookupError::ClarifyGameGuide) {
                     "这次还没确定你指的是哪个套装、声骸或角色。告诉我一个名字，或者再发一小段台词，我就能接着查。".to_string()
                 } else if npc_lookup && matches!(error, LookupError::ImageSubject) {
                     "这张图上看不清 NPC 的名字。你能发一下对话里显示的名字或台词吗？".to_string()
@@ -2754,7 +2945,7 @@ impl JarvisRuntime {
             }),
             _ => None,
             },
-        };
+        }};
         if let Some(answer) = direct_answer {
             let screenshot_thumb_path = fresh_capture.as_ref().map(|capture| {
                 sources.push(capture.backend.clone());
@@ -2862,7 +3053,7 @@ impl JarvisRuntime {
         if !inject_save {
             snapshot_for_llm.save_summary = None;
         }
-        let q_clone = if let Some(topic) = news_topic {
+        let mut q_clone = if let Some(topic) = news_topic {
             let lookup = if explicit_news_lookup(&cleaned_question) { "联网查一下。" } else { "" };
             format!("{lookup}{}\n玩家本轮原话：{cleaned_question}", topic.question())
         } else if wuthering_visual || (wuthering_lookup && attached_image.is_some()) {
@@ -2873,6 +3064,10 @@ impl JarvisRuntime {
         } else {
             cleaned_question.clone()
         };
+        if wuthering_question.as_ref() != cleaned_question {
+            q_clone.push_str("\n按鸣潮玩家用语展开后的问题：");
+            q_clone.push_str(&wuthering_question);
+        }
         let history_clone = history.clone();
         let rag_clone = rag_hits.clone();
         let web_clone = web_snippets.clone();
@@ -4184,6 +4379,32 @@ mod tests {
         assert!(runtime.state.read().await.recent_qa.is_empty());
     }
 
+    #[tokio::test]
+    async fn preparation_question_without_a_model_key_answers_outside_main_chat() {
+        let runtime = JarvisRuntime::new();
+        let before = {
+            let mut status = runtime.state.write().await;
+            status.advanced_settings.api.base_url = "https://preparation-test.example/v1".into();
+            status.recent_qa.len()
+        };
+        let mut events = runtime.subscribe();
+        let status = runtime.handle_command(CoreCommand::AskPreparationQuestion {
+            request_id: "preparation-test".into(),
+            question: "启动游戏前要做什么？".into(),
+            history: Vec::new(),
+            report: Vec::new(),
+            speak: false,
+            local_fallback: None,
+        }).await.unwrap();
+        assert_eq!(status.recent_qa.len(), before);
+        let CoreEvent::PreparationAnswered { request_id, reply } = events.try_recv().unwrap() else {
+            panic!("expected an independent preparation answer");
+        };
+        assert_eq!(request_id, "preparation-test");
+        assert!(reply.unwrap_err().contains("模型"));
+        assert!(events.try_recv().is_err());
+    }
+
     #[test]
     fn routes_partial_wuthering_waves_screenshots_and_text_to_public_lookup() {
         for question in ["这套有什么用", "这件声骸怎么样", "这个角色是好人吗？", "她是不是好人？"] {
@@ -4197,6 +4418,58 @@ mod tests {
         assert!(!image_context_needs_lookup("只读图，这套有什么用？"));
         assert_eq!(wuthering_waves_question("法环这件装备在哪里拿？", Some("wuthering_waves"), "《鸣潮》", false), (false, false));
         assert_eq!(wuthering_waves_question("今天怎么样？", Some("wuthering_waves"), "《鸣潮》", false), (false, false));
+        assert_eq!(wuthering_waves_question("这件骸给耙耙柑几分？", None, "", true), (true, true));
+        assert_eq!(wuthering_waves_question("龙凤蝶配队怎么样？", Some("wuthering_waves"), "《鸣潮》", false), (false, true));
+        assert_eq!(wuthering_waves_question("法环哪把武器像羊咩手？", Some("wuthering_waves"), "《鸣潮》", false), (false, false));
+    }
+
+    #[test]
+    fn routes_named_resonance_chain_questions_in_idle_without_requesting_a_screenshot() {
+        for transcript in [
+            "六恋的锁名强不强？",
+            "我说六恋的星月湖啊。",
+            "今汐六链提升在哪里？",
+            "小土豆六命值不值得抽？",
+        ] {
+            let normalized = wuthering::normalize_speech(transcript, false);
+            assert_eq!(wuthering_waves_question(&normalized, None, "", false), (false, true), "{normalized}");
+        }
+        assert_eq!(wuthering_waves_question("原神夜兰六命强不强？", None, "", false), (false, false));
+        assert_eq!(wuthering::chain_followup_subject("那六链呢？", "我在问锁暝的共鸣链"), Some("锁暝"));
+        assert_eq!(wuthering::chain_followup_subject("那六链呢？", "我说的是心月狐"), Some("心"));
+        assert_eq!(wuthering::chain_followup_subject("那六链呢？", "锁暝和今汐哪个好"), None);
+        assert_eq!(wuthering::chain_followup_subject("那今汐六链呢？", "我在问锁暝的共鸣链"), None);
+        assert_eq!(wuthering::chain_followup_subject("那只狐狸六链呢？", "我在问锁暝的共鸣链"), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the configured DeepSeek Search & Fetch key"]
+    async fn idle_wuthering_chain_questions_complete_the_desktop_reply_path() {
+        let runtime = JarvisRuntime::new();
+        {
+            let mut status = runtime.state.write().await;
+            status.audio_config.mode = ListeningMode::AutoJarvis;
+            status.audio_config.earcon_enabled = false;
+            status.advanced_settings.save.live_search_whitelist_enabled = true;
+            status.advanced_settings.api.tts_provider = "local-sapi".to_owned();
+        }
+        for (question, spoken, expected, effect) in [
+            ("联网查一下，鸣潮锁暝六链提升在哪里？", false, "锁暝六链", "同奏"),
+            ("我说六恋的星月湖啊。", true, "六链的心月狐", "电磁"),
+            ("那六链呢？", true, "那六链呢", "电磁"),
+        ] {
+            let generation = runtime.speech_generation.load(Ordering::SeqCst);
+            runtime.execute_qa_pipeline(question.to_owned(), true, None,
+                spoken.then_some(("回放转写".to_owned(), 70, generation)), Instant::now()).await;
+            runtime.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
+            let status = runtime.state.read().await;
+            assert_eq!(status.game_status, GameAttachStatus::NoGame);
+            let record = status.recent_qa.first().expect("question must produce a desktop reply");
+            assert!(record.question.contains(expected), "{}", record.question);
+            assert!(record.screenshot_thumb_path.is_none());
+            assert!(!record.news_references.is_empty() && record.answer.contains(effect), "{}", record.answer);
+            println!("{} | {}", record.question, record.answer);
+        }
     }
 
     #[test]

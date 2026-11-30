@@ -840,6 +840,13 @@ body.gm-subtitle-mode::after {
 
 /* 启动准备：Agent 主体放大版聊天区 */
 .gm-preflight-chat.is-hero {
-  max-height: 420px;
-  min-height: 200px;
+  max-height: clamp(140px, 36vh, 420px);
+  min-height: 140px;
+}
+
+.gm-report-window {
+  box-sizing: border-box;
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--spacing-4);
 }

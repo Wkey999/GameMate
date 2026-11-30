@@ -700,6 +700,46 @@ async fn dispatch_core_command(
     state.handle_command(cmd).await
 }
 
+const PREPARATION_REPORT_WINDOW: &str = "preparation-report";
+
+#[tauri::command]
+async fn open_preparation_report(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(PREPARATION_REPORT_WINDOW) {
+        window.show().map_err(|err| err.to_string())?;
+        window.unminimize().map_err(|err| err.to_string())?;
+        return window.set_focus().map_err(|err| err.to_string());
+    }
+
+    let builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        PREPARATION_REPORT_WINDOW,
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("GameMate · 启动准备报告")
+    .inner_size(640.0, 620.0)
+    .min_inner_size(440.0, 400.0)
+    .center()
+    .skip_taskbar(true);
+
+    #[cfg(windows)]
+    let builder = if let Some(main) = app.get_webview_window("main") {
+        builder.owner(&main).map_err(|err| err.to_string())?
+    } else {
+        builder
+    };
+
+    builder.build().map(|_| ()).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn show_main_model_settings(app: tauri::AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("主窗口已关闭。")?;
+    window.show().map_err(|err| err.to_string())?;
+    window.unminimize().map_err(|err| err.to_string())?;
+    window.set_focus().map_err(|err| err.to_string())?;
+    app.emit_to("main", "show-main-model-settings", ()).map_err(|err| err.to_string())
+}
+
 #[tauri::command]
 fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
@@ -916,6 +956,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             dispatch_core_command,
+            open_preparation_report,
+            show_main_model_settings,
             system_readings::system_readings,
             custom_companion::save_custom_companion,
             custom_companion::load_companion_artwork,

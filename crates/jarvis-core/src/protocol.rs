@@ -589,6 +589,18 @@ pub enum CoreCommand {
         #[serde(default)]
         image_base64: Option<String>,
     },
+    AskPreparationQuestion {
+        request_id: String,
+        question: String,
+        #[serde(default)]
+        history: Vec<[String; 2]>,
+        #[serde(default)]
+        report: Vec<[String; 2]>,
+        #[serde(default)]
+        speak: bool,
+        #[serde(default)]
+        local_fallback: Option<String>,
+    },
     TestEarcon,
     TestScreenCapture,
     TestDeathTease,
@@ -607,6 +619,10 @@ pub enum CoreCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
+    PreparationAnswered {
+        request_id: String,
+        reply: Result<String, String>,
+    },
     ConversationTurnsChanged(usize),
     ConversationChanged {
         conversation_revision: u64,

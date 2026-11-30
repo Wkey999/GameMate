@@ -5,7 +5,7 @@ import appIcon from '../assets/app-icon.svg';
 import { CHARACTER_ROSTER, getCharacterProfile } from '../data/characters';
 import { parseFishVoiceId } from '../data/fishVoiceId';
 import { useCompanionArtwork } from '../data/useCompanionArtwork';
-import type { ApiKeyProvider, CompanionArtwork, SubtitleStyleConfig } from '../services/coreBridge';
+import { subscribeMainModelSettings, type ApiKeyProvider, type CompanionArtwork, type SubtitleStyleConfig } from '../services/coreBridge';
 import { useAppearance } from '../theme/ThemeProvider';
 import { localAsrKind } from '../types/protocol';
 import type {
@@ -21,6 +21,7 @@ import type {
 import { PartnerHall } from './PartnerHall';
 import { GameLauncherDialog } from './GameLauncherDialog';
 import { PreFlight } from './PreFlight';
+import { usePreparationChat } from '../services/preparationChat';
 import {
   IconCaptions,
   IconClipboard,
@@ -272,6 +273,19 @@ export function ControlDeck({
     return readFirstRunDone() ? 'home' : 'readiness';
   });
   const [firstRunDone, setFirstRunDone] = useState(readFirstRunDone);
+  const preparationChat = usePreparationChat();
+  useEffect(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    void subscribeMainModelSettings(() => setActiveTab('models')).then((off) => {
+      if (disposed) off();
+      else unsubscribe = off;
+    }, () => {});
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, []);
   const [setupBannerDismissed, setSetupBannerDismissed] = useState(false);
   const [quickQuestion, setQuickQuestion] = useState('');
   const [chatImage, setChatImage] = useState<{ file: File; preview: string } | null>(null);
@@ -576,6 +590,7 @@ export function ControlDeck({
           {activeTab === 'readiness' && (
             <PreFlight
               status={status}
+              chat={preparationChat}
               isDesktop={!isBrowserPreview}
               onProbeLocalAsr={onProbeLocalAsr}
               onOpenApiKey={onOpenApiKey}

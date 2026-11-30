@@ -25,36 +25,35 @@ pub struct CaptureResult {
     pub in_boss_combat: bool,
 }
 
-pub(crate) fn foreground_on_primary_display(pid: u32) -> bool {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
-        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+#[cfg(any(windows, test))]
+fn is_wuthering_cloud_title(title: &str) -> bool {
+    const TITLES: [&str; 3] = ["云·鸣潮 - Wuthering Waves", "云·鸣潮", "云鸣潮 - Wuthering Waves"];
+    const BROWSERS: [&str; 3] = [" - Microsoft Edge", " - Google Chrome", " — Mozilla Firefox"];
+    let title = title.trim().trim_end_matches('。');
+    TITLES.contains(&title)
+        || BROWSERS.iter().any(|suffix| title.strip_suffix(suffix).is_some_and(|text| TITLES.contains(&text.trim())))
+}
 
-        // The existing capture backend records the primary display, so don't
-        // use it for a game on another monitor or behind another application.
-        unsafe {
-            let window = GetForegroundWindow();
-            let mut foreground_pid = 0;
-            if window.is_invalid()
-                || GetWindowThreadProcessId(window, Some(&mut foreground_pid)) == 0
-                || foreground_pid != pid
-            {
-                return false;
-            }
-            let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            GetMonitorInfoW(monitor, &mut info).as_bool() && info.dwFlags & 1 != 0
-        }
+#[cfg(windows)]
+pub(crate) fn foreground_wuthering_cloud_pid() -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return None;
     }
-    #[cfg(not(windows))]
-    {
-        let _ = pid;
-        false
+    let mut buffer = [0u16; 160];
+    let length = unsafe { GetWindowTextW(window, &mut buffer) };
+    if length <= 0 || !is_wuthering_cloud_title(&String::from_utf16_lossy(&buffer[..length as usize])) {
+        return None;
     }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn foreground_wuthering_cloud_pid() -> Option<u32> {
+    None
 }
 
 pub fn default_capture_dir() -> Result<PathBuf, String> {
@@ -420,16 +419,21 @@ fn capture_via_dxgi_duplication(
 
 #[cfg(windows)]
 fn capture_via_gdi_fallback(hdr_detected: bool) -> Result<(u32, u32, Vec<u8>, &'static str), String> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    capture_gdi_region(0, 0, width, height, hdr_detected)
+}
+
+#[cfg(windows)]
+fn capture_gdi_region(x: i32, y: i32, width: i32, height: i32, hdr_detected: bool)
+    -> Result<(u32, u32, Vec<u8>, &'static str), String>
+{
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         SRCCOPY,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
-
     unsafe {
-        let width = GetSystemMetrics(SM_CXSCREEN);
-        let height = GetSystemMetrics(SM_CYSCREEN);
         if width <= 0 || height <= 0 {
             return Err("Invalid primary screen dimensions".to_string());
         }
@@ -452,7 +456,7 @@ fn capture_via_gdi_fallback(hdr_detected: bool) -> Result<(u32, u32, Vec<u8>, &'
         }
 
         let old_obj = SelectObject(hdc_mem, hbm.into());
-        let blt_res = BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_screen), 0, 0, SRCCOPY);
+        let blt_res = BitBlt(hdc_mem, 0, 0, width, height, Some(hdc_screen), x, y, SRCCOPY);
         if let Err(err) = blt_res {
             SelectObject(hdc_mem, old_obj);
             let _ = DeleteObject(hbm.into());
@@ -568,17 +572,104 @@ pub fn encode_rgba_as_rgb_png(rgba: &[u8], width: u32, height: u32) -> Result<Ve
 pub fn capture_primary_screen_png(output_dir: &Path) -> Result<CaptureResult, String> {
     let started = Instant::now();
     let hdr_detected = detect_display_hdr();
-    fs::create_dir_all(output_dir).map_err(|e| format!("create capture dir failed: {e}"))?;
 
-    let (raw_w, raw_h, raw_rgba, backend_label) = capture_via_dxgi_duplication(hdr_detected)
+    let pixels = capture_via_dxgi_duplication(hdr_detected)
         .or_else(|_| capture_via_gdi_fallback(hdr_detected))?;
+    save_capture(output_dir, pixels, hdr_detected, false, started)
+}
 
-    let combat_match = combat::detect_boss_health_bar_rgba(&raw_rgba, raw_w, raw_h);
+#[cfg(windows)]
+pub(crate) fn capture_foreground_game_detail(output_dir: &Path, pid: u32, cloud_tab: bool)
+    -> Result<CaptureResult, String>
+{
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClientRect, GetForegroundWindow,
+        GetWindowLongW, GetWindowThreadProcessId, WS_CAPTION};
+
+    let started = Instant::now();
+    if cloud_tab && foreground_wuthering_cloud_pid() != Some(pid) {
+        return Err("the cloud game tab is no longer in the foreground".into());
+    }
+    let (window, region, primary) = unsafe {
+        let window = GetForegroundWindow();
+        let mut foreground_pid = 0;
+        if window.is_invalid() || GetWindowThreadProcessId(window, Some(&mut foreground_pid)) == 0
+            || foreground_pid != pid
+        {
+            return Err("game is not in the foreground".into());
+        }
+        let mut client = RECT::default();
+        GetClientRect(window, &mut client).map_err(|error| format!("read game bounds: {error}"))?;
+        let mut top_left = POINT { x: client.left, y: client.top };
+        let mut bottom_right = POINT { x: client.right, y: client.bottom };
+        let mut monitor = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !ClientToScreen(window, &mut top_left).as_bool() || !ClientToScreen(window, &mut bottom_right).as_bool()
+            || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &mut monitor).as_bool()
+        {
+            return Err("cannot locate game on its display".into());
+        }
+        let bounds = monitor.rcMonitor;
+        if cloud_tab && (GetWindowLongW(window, GWL_STYLE) as u32 & WS_CAPTION.0 != 0
+            || top_left.x > bounds.left || top_left.y > bounds.top
+            || bottom_right.x < bounds.right || bottom_right.y < bounds.bottom)
+        {
+            return Err("the cloud game tab is not fullscreen".into());
+        }
+        let region = RECT {
+            left: top_left.x.max(bounds.left), top: top_left.y.max(bounds.top),
+            right: bottom_right.x.min(bounds.right), bottom: bottom_right.y.min(bounds.bottom),
+        };
+        (window, region, monitor.dwFlags & 1 != 0)
+    };
+    let width = region.right - region.left;
+    let height = region.bottom - region.top;
+    if width < 320 || height < 180 {
+        return Err("game window is too small to read".into());
+    }
+    let hdr = primary && detect_display_hdr();
+    let mut pixels = capture_gdi_region(region.left, region.top, width, height, hdr)?;
+    // Exclusive fullscreen can produce a blank GDI frame.
+    if primary && pixels.2.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]) {
+        pixels = capture_via_dxgi_duplication(hdr)?;
+        let (w, h, rgba, backend) = pixels;
+        if region.left < 0 || region.top < 0 || region.right as u32 > w || region.bottom as u32 > h {
+            return Err("game bounds exceed the captured display".into());
+        }
+        let crop = rgba.chunks_exact(w as usize * 4)
+            .skip(region.top as usize).take(height as usize)
+            .flat_map(|row| &row[region.left as usize * 4..region.right as usize * 4])
+            .copied().collect();
+        pixels = (width as u32, height as u32, crop, backend);
+    }
+    if unsafe { GetForegroundWindow() } != window
+        || (cloud_tab && foreground_wuthering_cloud_pid() != Some(pid))
+        || !pixels.2.chunks_exact(4).any(|p| p[..3] != [0, 0, 0])
+    {
+        return Err("game focus changed or the captured frame is blank".into());
+    }
+    save_capture(output_dir, pixels, hdr, true, started)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_foreground_game_detail(_output_dir: &Path, _pid: u32, _cloud_tab: bool) -> Result<CaptureResult, String> {
+    Err("Screen capture is only implemented on Windows".to_string())
+}
+
+#[cfg(windows)]
+fn save_capture(
+    output_dir: &Path, pixels: (u32, u32, Vec<u8>, &'static str),
+    hdr_detected: bool, detail: bool, started: Instant,
+) -> Result<CaptureResult, String> {
+    fs::create_dir_all(output_dir).map_err(|e| format!("create capture dir failed: {e}"))?;
+    let (raw_w, raw_h, raw_rgba, backend_label) = pixels;
+    let in_boss_combat = !detail && combat::detect_boss_health_bar_rgba(&raw_rgba, raw_w, raw_h).in_boss_combat;
+    let max_width = if detail { 1920 } else { MAX_CAPTURE_WIDTH };
     let (mut width, mut height, rgba) =
-        downsample_rgba_max_width(&raw_rgba, raw_w, raw_h, MAX_CAPTURE_WIDTH);
+        downsample_rgba_max_width(&raw_rgba, raw_w, raw_h, max_width);
     let mut png_bytes = encode_rgba_as_rgb_png(&rgba, width, height)?;
 
-    if png_bytes.len() > MAX_CAPTURE_PNG_BYTES && width > FALLBACK_COMPACT_WIDTH {
+    if !detail && png_bytes.len() > MAX_CAPTURE_PNG_BYTES && width > FALLBACK_COMPACT_WIDTH {
         let (cw, ch, c_rgba) =
             downsample_rgba_max_width(&raw_rgba, raw_w, raw_h, FALLBACK_COMPACT_WIDTH);
         if let Ok(compact_png) = encode_rgba_as_rgb_png(&c_rgba, cw, ch) {
@@ -603,7 +694,7 @@ pub fn capture_primary_screen_png(output_dir: &Path) -> Result<CaptureResult, St
         elapsed_ms: started.elapsed().as_millis() as u64,
         hdr_detected,
         capture_backend: backend_label.to_string(),
-        in_boss_combat: combat_match.in_boss_combat,
+        in_boss_combat,
     })
 }
 
@@ -615,6 +706,14 @@ pub fn capture_primary_screen_png(_output_dir: &Path) -> Result<CaptureResult, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_the_official_cloud_game_tab_without_matching_guide_pages() {
+        assert!(is_wuthering_cloud_title("云·鸣潮 - Wuthering Waves - Google Chrome"));
+        assert!(is_wuthering_cloud_title("云·鸣潮 - Microsoft Edge"));
+        assert!(!is_wuthering_cloud_title("云·鸣潮下载攻略 - Google Chrome"));
+        assert!(!is_wuthering_cloud_title("鸣潮贴吧 - Microsoft Edge"));
+    }
 
     #[test]
     fn hdr_tone_mapping_compresses_highlights_without_clipping_darks() {

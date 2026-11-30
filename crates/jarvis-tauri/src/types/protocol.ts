@@ -330,6 +330,14 @@ export type CoreCommand =
         image_base64?: string;
       };
     }
+  | { cmd: 'ask_preparation_question'; payload: {
+      request_id: string;
+      question: string;
+      history: [string, string][];
+      report: [string, string][];
+      speak: boolean;
+      local_fallback: string | null;
+    } }
   | { cmd: 'test_earcon' }
   | { cmd: 'test_screen_capture' }
   | { cmd: 'test_death_tease' }
@@ -343,6 +351,7 @@ export type CoreCommand =
   | { cmd: 'get_snapshot_status' };
 
 export type CoreEvent =
+  | { event: 'preparation_answered'; payload: { request_id: string; reply: { Ok: string } | { Err: string } } }
   | { event: 'conversation_turns_changed'; payload: number }
   | { event: 'conversation_changed'; payload: Pick<SnapshotStatus,
       'conversation_revision' | 'conversation_turns' | 'conversation_archives' | 'recent_qa'> }

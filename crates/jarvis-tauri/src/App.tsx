@@ -1,11 +1,14 @@
-import { Button, EmptyState, Spinner, VStack } from '@astryxdesign/core';
+import { Banner, Button, EmptyState, Spinner, VStack } from '@astryxdesign/core';
 import { useEffect, useRef, useState } from 'react';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { ControlDeck } from './components/ControlDeck';
+import { PreFlight } from './components/PreFlight';
 import {
   DEFAULT_SUBTITLE_STYLE,
   dispatchCoreCommand,
   hideWindowToTray,
   loadSubtitleStyle,
+  notifyPreparationReportChanged,
   openEldenRingModPackage,
   openModEngineDownload,
   openApiKeyPage,
@@ -21,7 +24,9 @@ import {
   previewSubtitleOverlay,
   saveSubtitleStyle,
   setSubtitleOverlayEnabled,
+  showMainModelSettings,
   subscribeCoreEvents,
+  subscribePreparationReportChanged,
   updateSubtitleOverlayStyle,
   type SubtitleStyleConfig,
 } from './services/coreBridge';
@@ -75,6 +80,7 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
       return { ...prev, ...ev.payload, memory_suggestion: null };
     case 'conversation_storage_failed':
     case 'conversation_storage_recovered':
+    case 'preparation_answered':
       return prev;
     case 'memory_suggestion_changed':
       return { ...prev, memory_suggestion: ev.payload };
@@ -134,7 +140,7 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
   }
 }
 
-export default function App() {
+export default function App({ isPreparationReport = false }: { isPreparationReport?: boolean }) {
   const [status, setStatus] = useState<SnapshotStatus | null>(null);
   const [startupFailed, setStartupFailed] = useState(false);
   const [connectionAttempt, setConnectionAttempt] = useState(0);
@@ -153,11 +159,11 @@ export default function App() {
   );
 
   useEffect(() => {
-    void setSubtitleOverlayEnabled(subtitleEnabled);
-  }, [subtitleEnabled]);
+    if (!isPreparationReport) void setSubtitleOverlayEnabled(subtitleEnabled);
+  }, [isPreparationReport, subtitleEnabled]);
 
   useEffect(() => {
-    void updateSubtitleOverlayStyle(subtitleStyle, false);
+    if (!isPreparationReport) void updateSubtitleOverlayStyle(subtitleStyle, false);
   }, []);
 
   // 性能护栏：游戏附着状态交给外观 Provider（配合"自动降级"开关切到 data-perf="low"）。
@@ -175,11 +181,11 @@ export default function App() {
   // 首次连接成功或失败后显示窗口，让用户可以看到连接错误并重试。
   const revealed = useRef(false);
   useEffect(() => {
-    if ((status || startupFailed) && !revealed.current) {
+    if (!isPreparationReport && (status || startupFailed) && !revealed.current) {
       revealed.current = true;
       revealMainWindow();
     }
-  }, [status, startupFailed]);
+  }, [isPreparationReport, status, startupFailed]);
 
   useEffect(() => {
     let active = true;
@@ -226,6 +232,25 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (isPreparationReport || !isTauri()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void subscribePreparationReportChanged(() => {
+      void dispatchCoreCommand({ cmd: 'get_snapshot_status' }).then(
+        (fresh) => { if (active) setStatus((prev) => acceptSnapshot(prev, fresh)); },
+        () => {},
+      );
+    }).then((off) => {
+      if (active) unlisten = off;
+      else off();
+    }, () => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isPreparationReport]);
+
   if (!status) {
     return (
       <VStack height="100%" justify="center" align="center" gap={3}>
@@ -254,6 +279,7 @@ export default function App() {
       const updatesThroughEvents = command.cmd === 'ask_text_question'
         || command.cmd === 'clear_conversation' || command.cmd === 'open_conversation_archive';
       if (!isTauri() || !updatesThroughEvents) setStatus((prev) => acceptSnapshot(prev, snapshot));
+      if (isPreparationReport) void notifyPreparationReportChanged().catch(() => {});
       return true;
     } catch (error) {
       const detail = typeof error === 'string' ? CORE_ERROR_MESSAGES.get(error) : undefined;
@@ -505,6 +531,43 @@ export default function App() {
     handleSubtitleStyleChange({ ...DEFAULT_SUBTITLE_STYLE });
   }
 
+  const preparationActions = {
+    onProbeLocalAsr: handleProbeLocalAsr,
+    onOpenApiKey: handleOpenApiKey,
+    onSaveApiKey: handleSaveApiKey,
+    onStartModelDownload: handleStartModelDownload,
+    onPauseModelDownload: handlePauseModelDownload,
+    onImportModel: handleImportModel,
+    onPrepareTelemetry: handlePrepareTelemetry,
+    onSelectLauncher: () => void handleSelectLauncher(),
+    onOpenModDownload: () => void handleOpenModDownload(),
+    onOpenModPackage: () => void handleOpenModPackage(),
+  };
+
+  if (isPreparationReport) {
+    return (
+      <VStack className="gm-report-window" gap={2}>
+        {commandError && <Banner status="error" container="section" title={commandError} />}
+        <PreFlight
+          {...preparationActions}
+          status={status}
+          isDesktop={isTauri()}
+          onUseFreeVoice={() => handleSaveSettings({
+            ...status.advanced_settings,
+            api: { ...status.advanced_settings.api, tts_provider: 'edge-tts', tts_voice: 'auto' },
+          }, null, null, null)}
+          onOpenModels={() => {
+            void showMainModelSettings().catch(() => setCommandError('无法打开主窗口的模型设置，请重试。'));
+          }}
+          onCloseReport={() => {
+            if (isTauri()) void getCurrentWebviewWindow().close().catch(() => setCommandError('无法关闭报告，请用标题栏关闭。'));
+            else window.close();
+          }}
+        />
+      </VStack>
+    );
+  }
+
   return (
     <ControlDeck
       status={status}
@@ -536,16 +599,7 @@ export default function App() {
       onAudioChange={handleAudioChange}
       onPersonaChange={handlePersonaChange}
       onSaveCustomCompanion={handleSaveCustomCompanion}
-      onProbeLocalAsr={handleProbeLocalAsr}
-      onOpenApiKey={handleOpenApiKey}
-      onSaveApiKey={handleSaveApiKey}
-      onStartModelDownload={handleStartModelDownload}
-      onPauseModelDownload={handlePauseModelDownload}
-      onImportModel={handleImportModel}
-      onPrepareTelemetry={handlePrepareTelemetry}
-      onSelectLauncher={() => void handleSelectLauncher()}
-      onOpenModDownload={() => void handleOpenModDownload()}
-      onOpenModPackage={() => void handleOpenModPackage()}
+      {...preparationActions}
     />
   );
 }
