@@ -331,6 +331,9 @@ pub fn build_system_prompt(
             if let Some(ref region) = t.region_name {
                 lines.push(format!("- 当前所在区域：{region}"));
             }
+            if let Some(facts) = super::leyndell::prompt_facts(t) {
+                lines.push(format!("- 本周目王城实证：{facts}"));
+            }
             if let Some(ref grace) = t.last_grace_name {
                 lines.push(format!("- 最近激活赐福：{grace}"));
             }
@@ -729,6 +732,7 @@ mod tests {
             prewarm_cached_count: 0,
             prewarm_total_count: 0,
             env_health: crate::protocol::EnvironmentHealthReport::default(),
+            local_asr: crate::protocol::LocalAsrStatus::default(),
             recent_qa: Vec::new(),
         }
     }

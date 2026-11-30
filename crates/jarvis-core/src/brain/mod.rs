@@ -3,6 +3,7 @@
 //! -> honest refusal (`[REFUSED]`) when evidence is missing.
 
 pub mod boss_db;
+pub(crate) mod leyndell;
 pub mod gate;
 pub mod http;
 pub mod item_db;

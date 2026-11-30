@@ -2197,7 +2197,15 @@ impl JarvisRuntime {
             || (is_followup_rag_query(&cleaned_question)
                 && history.last().is_some_and(|turn| is_idle_guide_request(&turn.user))));
 
-        let rag_hits = if look_up_guide {
+        let leyndell_answer = if attached_image.is_none() && !patch_check && news_topic.is_none() {
+            live_tel.as_ref().and_then(|telemetry| crate::brain::leyndell::answer(
+                &cleaned_question, history.last().map(|turn| turn.user.as_str()),
+                location_question, telemetry,
+            ))
+        } else {
+            None
+        };
+        let rag_hits = if look_up_guide && leyndell_answer.is_none() {
             let idx = self.rag_index.read().await;
             match idx.search(Some("elden_ring"), &rag_query, 3) {
                 RagSearchResult::Matched(hits) => {
@@ -2212,7 +2220,12 @@ impl JarvisRuntime {
             Vec::new()
         };
 
-        if let Some(answer) = hoarfrost_pickup_answer(&cleaned_question, &rag_hits) {
+        let fact_answer = leyndell_answer.map(str::to_owned)
+            .or_else(|| hoarfrost_pickup_answer(&cleaned_question, &rag_hits));
+        if let Some(answer) = fact_answer {
+            if leyndell_answer.is_some() {
+                sources.push("法环 · 本周目王城".to_string());
+            }
             let record = QaEvidenceRecord {
                 id: timing.id.clone(),
                 timestamp_ms: now_epoch_ms(),
@@ -2627,6 +2640,7 @@ impl JarvisRuntime {
             return false;
         }
         let requires_live_context = record.refused
+            || record.evidence_sources.iter().any(|source| source == "法环 · 本周目王城")
             || (record.news_references.is_empty() && record.evidence_sources.iter().any(|source| source == "聊天图片"))
             || (record.screenshot_thumb_path.is_some() && has_visual_cue(&record.question))
             || is_spatial_or_local_turn(&record.question, &record.answer);
@@ -3933,6 +3947,60 @@ mod tests {
                     evidence.contains("terraria") || evidence.contains("泰拉瑞亚")
                 }));
             }
+            runtime.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "supply the recorded game telemetry and conversation for offline replay"]
+    async fn replays_recorded_leyndell_questions_through_the_voice_pipeline() {
+        let frame_path = std::env::var_os("GAMEMATE_LEYNDELL_FRAME").unwrap();
+        let turns_path = std::env::var_os("GAMEMATE_LEYNDELL_TURNS").unwrap();
+        let raw = fs::read_to_string(frame_path).unwrap();
+        let frame_time = serde_json::from_str::<serde_json::Value>(&raw).unwrap()["timestamp_ms"]
+            .as_u64()
+            .unwrap();
+        let frame = crate::telemetry::parse_telemetry_json(&raw, frame_time).unwrap();
+        assert_eq!(frame.leyndell_phase(), Some(crate::telemetry::LeyndellPhase::RoyalCapital));
+        assert!(frame.world_milestones.as_ref().unwrap().morgott_defeated);
+        let turns: Vec<serde_json::Value> =
+            serde_json::from_str(&fs::read_to_string(turns_path).unwrap()).unwrap();
+        let runtime = JarvisRuntime::new();
+        {
+            let mut status = runtime.state.write().await;
+            status.game_status = GameAttachStatus::Attached {
+                game_id: "elden_ring".to_string(),
+                display_name: "《艾尔登法环》".to_string(),
+                save_tier: String::new(),
+            };
+            status.audio_config.mode = ListeningMode::AutoJarvis;
+            status.advanced_settings.api.tts_provider = "local-sapi".to_string();
+        }
+        for (prefix, expected) in [
+            ("这里是哪里", &["王城罗德尔", "还没有变成灰烬王城"][..]),
+            ("我没烧", &["王城罗德尔", "还没有变成灰烬王城"]),
+            ("这是谁的尸体", &["艾尔登宝座", "蒙葛特"]),
+            ("这里说拒绝", &["梅琳娜", "完整的洛德符节"]),
+            ("那我怎么去雪原烧树", &["禁域", "洛德大升降机", "巨人山顶"]),
+            ("那那个升降机", &["王城东侧", "禁域", "洛德大升降机"]),
+        ] {
+            let question = turns.iter().filter_map(|turn| turn["question"].as_str())
+                .find(|question| question.starts_with(prefix)).unwrap();
+            let mut live = frame.clone();
+            live.timestamp_ms = now_epoch_ms();
+            runtime.state.write().await.live_telemetry = Some(live);
+            let generation = runtime.speech_generation.load(Ordering::SeqCst);
+            runtime.execute_qa_pipeline(
+                question.to_string(), true, None,
+                Some(("实机转写回放".to_string(), 0, generation)), Instant::now(),
+            ).await;
+            let state = runtime.state.read().await;
+            let record = state.recent_qa.first().expect("voice replay produced no answer");
+            assert_eq!(&record.question, question);
+            assert!(record.failure.is_none() && expected.iter().all(|word| record.answer.contains(word)), "{}", record.answer);
+            assert!(record.evidence_sources.iter().any(|source| source == "法环 · 本周目王城"));
+            println!("{question} => {}", record.answer);
+            drop(state);
             runtime.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
         }
     }

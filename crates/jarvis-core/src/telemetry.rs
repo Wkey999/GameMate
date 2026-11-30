@@ -218,6 +218,35 @@ pub struct LiveTelemetrySnapshot {
     pub summary_line: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeyndellPhase {
+    RoyalCapital,
+    AshenCapital,
+    Unconfirmed,
+}
+
+impl LeyndellPhase {
+    fn from_live_map(map_id: &str, milestones: Option<&WorldMilestonesSnapshot>) -> Option<Self> {
+        let (map_phase, maliketh_defeated) = if map_id.starts_with("m11_00_") {
+            (Self::RoyalCapital, false)
+        } else if map_id.starts_with("m11_05_") {
+            (Self::AshenCapital, true)
+        } else {
+            return None;
+        };
+        if milestones.is_some_and(|progress| progress.maliketh_defeated != maliketh_defeated) {
+            return Some(Self::Unconfirmed);
+        }
+        Some(map_phase)
+    }
+}
+
+impl LiveTelemetrySnapshot {
+    pub(crate) fn leyndell_phase(&self) -> Option<LeyndellPhase> {
+        LeyndellPhase::from_live_map(self.map_id_str.as_deref()?, self.world_milestones.as_ref())
+    }
+}
+
 pub fn telemetry_file_path(game_id: &str) -> Option<PathBuf> {
     let base = dirs::data_local_dir()?;
     Some(
@@ -419,10 +448,16 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
     }
 
     let (map_id_str, region_name) = match payload.map_id {
-        Some([a, b, c, d]) if a > 0 => (
-            Some(format!("m{a:02}_{b:02}_{c:02}_{d:02}")),
-            map_id_to_region_name(a, b, c, d).map(|s| s.to_string()),
-        ),
+        Some([a, b, c, d]) if a > 0 => {
+            let map_id = format!("m{a:02}_{b:02}_{c:02}_{d:02}");
+            let phase = LeyndellPhase::from_live_map(&map_id, payload.world_milestones.as_ref());
+            let region = if phase == Some(LeyndellPhase::Unconfirmed) {
+                Some("罗德尔（王城状态待确认）")
+            } else {
+                map_id_to_region_name(a, b, c, d)
+            };
+            (Some(map_id), region.map(str::to_string))
+        }
         _ => (None, None),
     };
 
@@ -655,6 +690,29 @@ mod tests {
             snap.nearby_threats[1].vertical_hint.as_deref(),
             Some("下方坑/崖底")
         );
+    }
+
+    #[test]
+    fn leyndell_uses_current_map_and_progress_without_carrying_over_a_journey() {
+        let now = 1_795_800_000_000u64;
+        for (map, progress, expected, name) in [
+            (0, Some(false), LeyndellPhase::RoyalCapital, "王城罗德尔"),
+            (5, Some(true), LeyndellPhase::AshenCapital, "灰烬王城罗德尔"),
+            (0, Some(false), LeyndellPhase::RoyalCapital, "王城罗德尔"),
+            (0, Some(true), LeyndellPhase::Unconfirmed, "罗德尔（王城状态待确认）"),
+            (5, Some(false), LeyndellPhase::Unconfirmed, "罗德尔（王城状态待确认）"),
+            (5, None, LeyndellPhase::AshenCapital, "灰烬王城罗德尔"),
+        ] {
+            let json = serde_json::json!({
+                "game_id": "elden_ring",
+                "timestamp_ms": now,
+                "map_id": [11, map, 0, 0],
+                "world_milestones": progress.map(|flag| serde_json::json!({"maliketh_defeated": flag}))
+            });
+            let snapshot = parse_telemetry_json(&json.to_string(), now).unwrap();
+            assert_eq!(snapshot.leyndell_phase(), Some(expected));
+            assert_eq!(snapshot.region_name.as_deref(), Some(name));
+        }
     }
 
     #[test]

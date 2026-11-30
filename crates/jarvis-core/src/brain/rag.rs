@@ -555,6 +555,15 @@ fn builtin_entries() -> Vec<WikiEntry> {
             source_tag: "内置法环百科 · 结局锁死警告".into(),
         },
         WikiEntry {
+            id: "er-rold-medallion".into(),
+            game_id: "elden_ring".into(),
+            title: "洛德符节与前往巨人山顶的主线路线".into(),
+            aliases: vec!["洛德符节".into(), "洛德大升降机".into(), "黄金树入口荆棘".into(), "去巨人山顶".into()],
+            anti_trap_warning: None,
+            content: "击败蒙葛特后，查看黄金树入口的荆棘，再回艾尔登宝座赐福休息。梅琳娜会给你完整的洛德符节。经王城东侧穿过禁域，在洛德大升降机举起这枚符节可前往巨人山顶。圣树秘密符节才分左右两半，用于同一座升降机的另一条路线，前往化圣雪原。".into(),
+            source_tag: "内置法环百科 · 主线".into(),
+        },
+        WikiEntry {
             id: "er-snowfield-albus".into(),
             game_id: "elden_ring".into(),
             title: "化圣雪原圣树秘密符节（白金村老头防漏）".into(),

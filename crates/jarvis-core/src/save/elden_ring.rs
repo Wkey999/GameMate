@@ -124,7 +124,7 @@ pub fn map_id_to_region_name(a: u8, b: u8, c: u8, _d: u8) -> Option<&'static str
     match a {
         10 => Some("史东薇尔城 / 交界地城堡地牢"),
         11 => match b {
-            0 => Some("王城罗德尔 / 灰烬王城"),
+            0 => Some("王城罗德尔"),
             5 => Some("灰烬王城罗德尔"),
             10 => Some("圆桌厅堂"),
             _ => Some("王城罗德尔区域"),
@@ -484,7 +484,8 @@ mod tests {
         assert_eq!(map_id_to_region_name(60, 49, 40, 0), Some("盖利德 · 艾奥尼亚沼泽"));
         assert_eq!(map_id_to_region_name(60, 40, 55, 0), Some("亚坛高原北部（风车村 / 日荫城方向）"));
         assert_eq!(map_id_to_region_name(60, 52, 52, 0), Some("巨人山顶 · 火焰大锅 / 巨人墓碑"));
-        assert_eq!(map_id_to_region_name(11, 0, 0, 0), Some("王城罗德尔 / 灰烬王城"));
+        assert_eq!(map_id_to_region_name(11, 0, 0, 0), Some("王城罗德尔"));
+        assert_eq!(map_id_to_region_name(11, 5, 0, 0), Some("灰烬王城罗德尔"));
         assert_eq!(map_id_to_region_name(61, 46, 45, 0), Some("幽影地 · 墓地平原"));
         assert_eq!(map_id_to_region_name(61, 50, 49, 0), Some("幽影地 · 幽影亚坛（幽影城外围）"));
         assert_eq!(map_id_to_region_name(61, 54, 40, 0), Some("幽影地 · 谷底森林（癫火区）"));
