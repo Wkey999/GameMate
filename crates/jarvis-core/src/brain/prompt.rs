@@ -318,10 +318,18 @@ pub fn build_system_prompt(
         }
     };
 
-    let upcoming_boss_arena = status
-        .live_telemetry
-        .as_ref()
-        .and_then(find_upcoming_boss_arena);
+    let upcoming_boss_arena = if ["门后", "雾门", "门的另一边"].iter().any(|term| question.contains(term)) {
+        status.live_telemetry.as_ref().and_then(find_upcoming_boss_arena)
+    } else {
+        None
+    };
+
+    let grounded_play = if matches!(&status.game_status, GameAttachStatus::Attached { game_id, .. } if game_id == "elden_ring") {
+        "[实况回答规则] 从玩家本轮明说的意图判断是要推进主线、探索、找道具还是打当前敌人。仅在明确指代上一轮玩家提到的目标时延续话题。路线须对应已确认的起点、目标和必要进度；不清楚时问一个能缩小范围的问题。通用攻略、旧回复和附近目标都不能证明玩家选择了那条路线、持有关键道具、跨过了门或打完了支线。\n\
+         当前地点优先依据新鲜的地图实证；玩家刚报告的动作、肉眼观察和纠正优先于滞后画面和历史对话。实况有冲突时说明哪部分无法确认。截图只在能辨认地名、目标或界面信息时作为实证。正在交手的目标已核实时才按实况给对应打法；附近怪、赐福或地标不能用来补猜敌人数、当前遭遇、掉落、必经方向或可通行路径。\n"
+    } else {
+        ""
+    };
 
     let telemetry_block = match &status.live_telemetry {
         Some(t) => {
@@ -335,7 +343,7 @@ pub fn build_system_prompt(
                 lines.push(format!("- 本周目王城实证：{facts}"));
             }
             if let Some(ref grace) = t.last_grace_name {
-                lines.push(format!("- 最近激活赐福：{grace}"));
+                lines.push(format!("- 最近激活过的赐福（可能在其他区域）：{grace}"));
             }
             if let (Some(hp), Some(max_hp)) = (t.hp, t.max_hp) {
                 if max_hp > 0 && (hp as f32 / max_hp as f32) < 0.45 {
@@ -353,7 +361,7 @@ pub fn build_system_prompt(
                 }
             }
             if t.nearby_threats.is_empty() {
-                lines.push("- 周围感知：眼前这片暂时没察觉到高威胁大怪或隐藏 Boss。".to_string());
+                lines.push("- 没有可确认的附近高威胁目标，不能据此排除敌人。".to_string());
             } else {
                 lines.push("- 周围潜伏大怪（方位已换算为游戏内指南针罗盘世界方向：正北/东北/正东/东南/正南/西南/正西/西北；请统一按指南针方向如“东北边/正南方向”加距离感自然提醒，严禁擅自改回相对视角的“前后左右”，也别念米数和具体血量）：".to_string());
                 for threat in t.nearby_threats.iter().take(4) {
@@ -382,7 +390,7 @@ pub fn build_system_prompt(
                 lines.push("- 附近真实赐福（已换算为指南针世界方位：东南西北及东北/东南/西南/西北，报点时请统一用指南针方向，别用前后左右也别念米数）：".to_string());
                 for g in t.nearby_graces.iter().take(4) {
                     let dist_feel = distance_feel_zh(g.distance_m);
-                    let status = if g.discovered { "已激活" } else { "尚未激活" };
+                    let status = if g.discovered { "已激活" } else { "尚未确认激活" };
                     let v = g
                         .vertical_hint
                         .as_deref()
@@ -401,9 +409,9 @@ pub fn build_system_prompt(
                     let status = if l.cleared {
                         "已通关"
                     } else if l.discovered {
-                        "已发现/未清"
+                        "已发现，未确认是否通关"
                     } else {
-                        "未探索完"
+                        "探索进度未确认"
                     };
                     let v = l
                         .vertical_hint
@@ -423,7 +431,7 @@ pub fn build_system_prompt(
                     && !m.morgott_defeated
                 {
                     let gate_boss = if m.draconic_tree_sentinel_defeated {
-                        "已击败（城门已可进）"
+                        "已击败"
                     } else {
                         "尚未击败"
                     };
@@ -469,8 +477,8 @@ pub fn build_system_prompt(
                     .map(|h| format!("（{h}）"))
                     .unwrap_or_default();
                 lines.push(format!(
-                    "- 【前方雾门/Boss 房实证】{}{}{}有一座尚未激活的 Boss 战后赐福「{}」，守门 Boss 就是「{}」。当玩家问“门后是什么 Boss”时，必须直接依据此实证确认是「{}」，严禁凭画面里的金色树影或大教堂地名瞎猜成黄金树化身等其他区域 Boss。",
-                    arena.bearing, v, dist_feel, arena.grace_name, arena.boss_name, arena.boss_name
+                    "- 【附近 Boss 区域线索】{}{}{}有一座尚未确认激活的 Boss 战后赐福「{}」，关联 Boss 为「{}」。它的位置不能证明玩家面对的是对应雾门，不能单靠它确认当前交战对象。",
+                    arena.bearing, v, dist_feel, arena.grace_name, arena.boss_name
                 ));
             }
             lines.push(
@@ -596,6 +604,7 @@ pub fn build_system_prompt(
         if let Some(active_boss) = status
             .live_telemetry
             .as_ref()
+            .filter(|t| t.in_combat)
             .and_then(|t| t.active_boss_name.as_deref())
         {
             if let Some(entry) = find_boss_counter_by_name(active_boss) {
@@ -648,7 +657,7 @@ pub fn build_system_prompt(
             evidence_block.push_str(
                 "[允许使用自身法环知识] 本地百科仅收录了高频断档防坑点，未命中属于正常情况，严禁因此触发 `[REFUSED]`！\
                  请直接结合当前实时截屏（如血条上的 Boss 名字、图标或地形建筑）与你自身掌握的《艾尔登法环》本体及「黄金树幽影」攻略知识，\
-                 回答打法要点、弱点、半血转场/飞走机制与掉落物；只有当画面实在看不清且无法确认玩家指哪个对象时，才输出 `[REFUSED]` 说明看不清。\n",
+                 回答已明确命名对象的通用打法或机制。当前场景缺少确认时只说能确认的部分，必要时问一个定位问题。\n",
             );
         } else {
             evidence_block.push_str(
@@ -662,6 +671,7 @@ pub fn build_system_prompt(
         "你是面向 PC 单机与合作 PvE 3A 玩家的语音伴侣 GameMate。\n\
          {game_context}\n\
          {state_update_block}\
+         {grounded_play}\
          {telemetry_block}\n\
          {save_block}\n\
          {evidence_block}\
@@ -671,7 +681,7 @@ pub fn build_system_prompt(
          【绝对铁律】\n\
          1. 严控 20%~30% 玩梗浓度：仅在问候、轻微转折、防坑提醒或收尾时带出少量口癖（以及至多 1 个 `[轻笑]`/`[停顿]`/`[冷笑]`/`[打哈欠]` 表演标签）；核心数值、Boss 机制与步骤必须干净顺耳、绝不编造。\n\
          2. 讲笑话、宫崎英高段子或哼唱改词时，必须完全用当前角色的口语对话人称直接跟玩家聊出来（例如用“哥们我跟你说个事儿”“你听说过没”接梗），严禁干巴巴照念 `1. 2. 3.` 列表或说明书腔！每次只挑 1~2 个最有趣的点展开（35~80字），讲完自然问玩家还想听哪个。\n\
-         3. 禁止念出沉重商战术语（KPI、MoE、MLA、封号等）。位置与眼前战局判断严格遵守：玩家当场亲口告知的位置/事实 > 当前实时游戏截屏画面 > 历史对话与百科。截图可能比现实滞后 1~3 秒（死亡动画、残留血条、结算横幅），严禁用滞后画面或过时记录去反驳玩家刚说的话。若画面看不清且确实无法确认玩家问的对象（或未知新游缺乏实据），才在最开头输出 `[REFUSED]` 并老实说明看不清；已从截屏认出《艾尔登法环》里的 Boss/物品/场景时，直接结合自身攻略知识作答，绝不装傻拒答。\n\
+         3. 禁止念出沉重商战术语（KPI、MoE、MLA、封号等）。实况优先采用玩家当场明确报告的事实和当前可靠定位，再参考可明确辨认的画面。历史对话用于衔接话题，百科用于回答通用玩法。画面可能有死亡动画、残留血条或结算横幅，避免用滞后信息反驳玩家刚说的话。\n\
          4. 回答用于耳机语音播报，禁止输出 Markdown 标题、星号、代码块或列表符号。\n\
          5. 严禁原句复读上一轮答案，更严禁死扛历史误判：玩家追问同一件事时必须换角度补充新信息；只要玩家点出具体地名（如艾尔登宝座）或反问质疑你的判断，必须立刻对照当前地名与前方 Boss 房实证重新核对，发现前文说错 Boss 名或认错怪时大方承认并当场纠正，严禁顺着上一轮错话继续硬圆。严禁编造血条、掉落物、地名或“眼前就有赐福”。\n\
          6. 真人陪玩口吻铁律：绝对禁止说“雷达上标着”“截屏里”“截图里”“画面里”“存档显示”“血量九千零八十四”“系统提示”这类机器人/破壁词汇！你要像坐在玩家旁边看他打游戏的搭档，完全入戏地用当前角色的口癖、关心或小吐槽把攻略聊出来，报方向时统一说指南针方位（东南西北/东北/东南/西南/西北），别说“左手边/右手边”（例如“前头大门大树守卫俩兄弟看着吓人，咱先别硬刚，往正北直冲进门摸完后头赐福再回头挨个收拾；对了，东南边坑里还蹲着只坠星兽物别踩空了”）。\n\
@@ -724,6 +734,8 @@ mod tests {
             wiki_entry_count: 0,
             death_count: 0,
             conversation_turns: 0,
+            conversation_revision: 0,
+            conversation_archives: Vec::new(),
             memory_suggestion: None,
             mimo_master_personas: Vec::new(),
             fish_voice_options: std::collections::HashMap::new(),
@@ -755,7 +767,8 @@ mod tests {
         let status = status_with_stale_region_save();
         let prompt = build_system_prompt(&status, &[], &[], false, "");
 
-        assert!(prompt.contains("玩家当场亲口告知的位置/事实 > 当前实时游戏截屏画面 > 历史对话与百科"));
+        assert!(prompt.contains("玩家当场明确报告的事实和当前可靠定位"));
+        assert!(prompt.contains("历史对话用于衔接话题，百科用于回答通用玩法"));
     }
 
     /// 玩家宣告战果时，必须注入最高优先级块，避免模型拿滞后的残留血条反驳玩家（「慢半拍」）。
@@ -953,7 +966,7 @@ mod tests {
         assert!(!prompt.contains("王城外围幻影树"));
         assert!(prompt.contains("附近真实赐福"));
         assert!(prompt.contains("王城城墙前方"));
-        assert!(prompt.contains("尚未激活"));
+        assert!(prompt.contains("尚未确认激活"));
         assert!(prompt.contains("附近真实地标/地牢"));
         assert!(prompt.contains("隐居商人的破屋"));
         assert!(!prompt.contains("92.0"));
@@ -1102,7 +1115,8 @@ mod tests {
         });
 
         let prompt = build_system_prompt(&status, &[], &[], false, "这门后是什么boss?");
-        assert!(prompt.contains("【前方雾门/Boss 房实证】"));
+        assert!(prompt.contains("【附近 Boss 区域线索】"));
+        assert!(prompt.contains("不能单靠它确认当前交战对象"));
         assert!(prompt.contains("艾尔登宝座"));
         assert!(prompt.contains("“恶兆王”蒙葛特"));
         assert!(prompt.contains("[Boss 弱点与对策参考"));
@@ -1114,7 +1128,7 @@ mod tests {
             }
         }
         let after_defeat = build_system_prompt(&status, &[], &[], false, "这门后是什么boss?");
-        assert!(!after_defeat.contains("【前方雾门/Boss 房实证】"));
+        assert!(!after_defeat.contains("【附近 Boss 区域线索】"));
 
         if let Some(ref mut t) = status.live_telemetry {
             if let Some(ref mut m) = t.world_milestones {
@@ -1123,7 +1137,7 @@ mod tests {
             t.nearby_graces[1].discovered = true;
         }
         let after_discover = build_system_prompt(&status, &[], &[], false, "这门后是什么boss?");
-        assert!(!after_discover.contains("【前方雾门/Boss 房实证】"));
+        assert!(!after_discover.contains("【附近 Boss 区域线索】"));
     }
 
     #[test]

@@ -473,6 +473,7 @@ button.gm-hero-card:hover {
 }
 
 dialog.gm-custom-companion-dialog,
+dialog.gm-conversation-archives-dialog,
 dialog.gm-game-launcher-dialog {
   background: var(--gm-glass-card-solid);
 }

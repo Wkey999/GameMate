@@ -40,6 +40,7 @@ const CORE_ERROR_MESSAGES = new Map([
   ['mic_unavailable', '无法开启麦克风。请检查输入设备和 Windows 麦克风权限。'],
   ['settings_write_failed', '无法写入本地设置。请检查配置目录是否可写。'],
   ['conversation_write_failed', '无法更新本地对话记录。当前话题已保留，请重试。'],
+  ['conversation_archive_unavailable', '这段对话已不在最近三个存档中。'],
   ['memory_suggestion_unavailable', '这条记忆建议已经结束。'],
   ['player_preferences_full', '长期偏好已满，请先在「模型与语音」删掉几条。'],
   ['model_key_write_failed', '大模型 API Key 保存失败。'],
@@ -53,10 +54,25 @@ const CORE_ERROR_MESSAGES = new Map([
 
 const CONVERSATION_WRITE_NOTICE = '暂时无法写入本地对话记录。后续回复时会自动重试。';
 
+function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): SnapshotStatus {
+  if (!prev || fresh.conversation_revision >= prev.conversation_revision) return fresh;
+  return {
+    ...fresh,
+    conversation_revision: prev.conversation_revision,
+    conversation_turns: prev.conversation_turns,
+    conversation_archives: prev.conversation_archives,
+    recent_qa: prev.recent_qa,
+    memory_suggestion: prev.memory_suggestion,
+  };
+}
+
 function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
   switch (ev.event) {
     case 'conversation_turns_changed':
       return { ...prev, conversation_turns: ev.payload };
+    case 'conversation_changed':
+      if (ev.payload.conversation_revision < prev.conversation_revision) return prev;
+      return { ...prev, ...ev.payload, memory_suggestion: null };
     case 'conversation_storage_failed':
     case 'conversation_storage_recovered':
       return prev;
@@ -190,7 +206,7 @@ export default function App() {
       }
       if (ev.event === 'save_synced') {
         void dispatchCoreCommand({ cmd: 'get_snapshot_status' }).then(
-          (fresh) => { if (active) setStatus(fresh); },
+          (fresh) => { if (active) setStatus((prev) => acceptSnapshot(prev, fresh)); },
           () => { if (active) setCommandError('无法刷新存档状态，界面保留上次收到的信息。'); },
         );
         return;
@@ -234,8 +250,10 @@ export default function App() {
     setCommandError(null);
     try {
       const snapshot = await dispatchCoreCommand(command);
-      // Desktop questions finish through events; a submission snapshot may predate a local reply.
-      if (command.cmd !== 'ask_text_question' || !isTauri()) setStatus(snapshot);
+      // Keep reply and topic changes ordered by the desktop event stream.
+      const updatesThroughEvents = command.cmd === 'ask_text_question'
+        || command.cmd === 'clear_conversation' || command.cmd === 'open_conversation_archive';
+      if (!isTauri() || !updatesThroughEvents) setStatus((prev) => acceptSnapshot(prev, snapshot));
       return true;
     } catch (error) {
       const detail = typeof error === 'string' ? CORE_ERROR_MESSAGES.get(error) : undefined;
@@ -261,7 +279,11 @@ export default function App() {
   }
 
   async function handleClearConversation() {
-    await runCoreCommand({ cmd: 'clear_conversation' }, '无法清除对话，请重试。');
+    return runCoreCommand({ cmd: 'clear_conversation' }, '无法开启新话题，请重试。');
+  }
+
+  async function handleOpenConversationArchive(id: number) {
+    return runCoreCommand({ cmd: 'open_conversation_archive', payload: id }, '无法打开这段对话，请重试。');
   }
 
   async function handleSavePlayerPreferences(preferences: string) {
@@ -314,7 +336,8 @@ export default function App() {
   }
 
   async function handleSaveCustomCompanion(name: string, voiceId: string, artwork: CompanionArtwork) {
-    setStatus(await saveCustomCompanion(name, voiceId, artwork));
+    const snapshot = await saveCustomCompanion(name, voiceId, artwork);
+    setStatus((prev) => acceptSnapshot(prev, snapshot));
   }
 
   async function handleSaveSettings(
@@ -507,6 +530,7 @@ export default function App() {
       onToggleSession={handleToggleSession}
       onInterruptSpeech={handleInterruptSpeech}
       onClearConversation={handleClearConversation}
+      onOpenConversationArchive={handleOpenConversationArchive}
       onLaunchEldenRingMod={handleLaunchEldenRingMod}
       onCheckGameInstallation={handleCheckGameInstallation}
       onTestDeathTease={handleTestDeathTease}

@@ -3,6 +3,8 @@
 //! -> honest refusal (`[REFUSED]`) when evidence is missing.
 
 pub mod boss_db;
+pub(crate) mod elden_ring_guide;
+pub(crate) mod elden_ring_npc;
 pub(crate) mod leyndell;
 pub mod gate;
 pub mod http;

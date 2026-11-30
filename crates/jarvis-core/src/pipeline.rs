@@ -20,6 +20,7 @@ use crate::audio::{
 use crate::brain::gate::{evaluate_casual_utterance, evaluate_utterance, mic_check_reply, normalize_voice_wake_name, UtteranceDecision};
 use crate::brain::http::parse_http_url;
 use crate::brain::rag::{LocalKnowledgeIndex, RagHit, RagSearchResult};
+use crate::brain::elden_ring_npc::{self, NpcQuestion};
 use crate::brain::search::{NewsTopic, asks_for_unverified_game_fact, esports_fact_reply, explicit_news_lookup, game_news_topic, is_news_lookup_followup, lynn_vision_results_reply, normalize_elden_ring_patch_question, normalize_lvg_lookup, official_gta_release_reply, official_patch_reply, resolve_esports_fact, search_recent_game_news, search_whitelisted_guides};
 use crate::brain::tease::{
     collect_prewarm_lines, format_boss_victory_line, format_grace_discovered_line,
@@ -582,6 +583,8 @@ impl JarvisRuntime {
             wiki_entry_count,
             death_count: 0,
             conversation_turns,
+            conversation_revision: conversation.revision(),
+            conversation_archives: conversation.archives(),
             memory_suggestion: None,
             mimo_master_personas: list_available_master_persona_ids(),
             fish_voice_options: list_fish_voice_options_by_persona(),
@@ -1396,18 +1399,37 @@ impl JarvisRuntime {
                 self.interrupt_active_speech().await;
                 self.state.read().await.clone()
             }
-            CoreCommand::ClearConversation => {
+            command @ (CoreCommand::ClearConversation | CoreCommand::OpenConversationArchive(_)) => {
+                let archive = match command {
+                    CoreCommand::OpenConversationArchive(id) => Some(id),
+                    _ => None,
+                };
                 let mut guard = self.state.write().await;
                 let mut memory = self.conversation.lock().await;
+                memory.switch_topic(archive).map_err(|err| {
+                    let code = if err.kind() == std::io::ErrorKind::NotFound {
+                        "conversation_archive_unavailable"
+                    } else {
+                        "conversation_write_failed"
+                    };
+                    command_failure(code, err.to_string())
+                })?;
+                self.cancel_active_reply();
                 let scope = ConversationScope::new(&guard.persona_config.tone, &guard.game_status);
-                let removed = memory.clear(&scope)
-                    .map_err(|err| command_failure("conversation_write_failed", err.to_string()))?;
-                guard.recent_qa.retain(|record| !removed.contains(&record.id));
-                self.clear_memory_suggestion(&mut guard);
-                self.update_conversation_count(&mut guard, &memory);
+                guard.recent_qa = memory.restored_records();
+                guard.conversation_revision = memory.revision();
+                guard.conversation_archives = memory.archives();
+                guard.conversation_turns = memory.turn_count(&scope);
+                guard.memory_suggestion = None;
+                let _ = self.events_tx.send(CoreEvent::ConversationChanged {
+                    conversation_revision: guard.conversation_revision,
+                    conversation_turns: guard.conversation_turns,
+                    conversation_archives: guard.conversation_archives.clone(),
+                    recent_qa: guard.recent_qa.clone(),
+                });
                 drop(memory);
                 drop(guard);
-                self.interrupt_active_speech().await;
+                self.finish_speech_interrupt().await;
                 self.state.read().await.clone()
             }
             CoreCommand::AskTextQuestion {
@@ -1779,12 +1801,20 @@ impl JarvisRuntime {
     }
 
     async fn interrupt_active_speech(&self) {
+        self.cancel_active_reply();
+        self.finish_speech_interrupt().await;
+    }
+
+    fn cancel_active_reply(&self) {
         self.speech_generation.fetch_add(1, Ordering::SeqCst);
         self.mic_flags
             .suppress_auto_vad
             .store(false, Ordering::Relaxed);
         self.tts.stop_now();
         self.qa_interrupts.send_replace(());
+    }
+
+    async fn finish_speech_interrupt(&self) {
         self.ducker.lock().await.restore();
 
         let mut guard = self.state.write().await;
@@ -1854,6 +1884,9 @@ impl JarvisRuntime {
             }
         } else if let Some(text) = memory_suggestion::candidate(question) {
             let mut status = self.state.write().await;
+            if status.conversation_revision != snapshot.conversation_revision {
+                return true;
+            }
             if status.game_status != GameAttachStatus::NoGame || status.persona_config.tone != snapshot.persona_config.tone
                 || status.advanced_settings.player_preferences.contains(text) {
                 return false;
@@ -1892,10 +1925,8 @@ impl JarvisRuntime {
         if voice_input.as_ref().is_some_and(|(_, _, generation)| *generation != initial_speech_gen) {
             return;
         }
-        let (snapshot_before, conversation_revision) = {
-            let status = self.state.read().await;
-            (status.clone(), self.conversation.lock().await.revision())
-        };
+        let snapshot_before = self.state.read().await.clone();
+        let conversation_revision = snapshot_before.conversation_revision;
         let corrected_address = if voice_input.is_some() {
             normalize_voice_wake_name(&raw_question, &snapshot_before.audio_config.wake_name)
         } else {
@@ -2197,15 +2228,33 @@ impl JarvisRuntime {
             || (is_followup_rag_query(&cleaned_question)
                 && history.last().is_some_and(|turn| is_idle_guide_request(&turn.user))));
 
-        let leyndell_answer = if attached_image.is_none() && !patch_check && news_topic.is_none() {
-            live_tel.as_ref().and_then(|telemetry| crate::brain::leyndell::answer(
-                &cleaned_question, history.last().map(|turn| turn.user.as_str()),
-                location_question, telemetry,
-            ))
+        let npc_question = if attached_game_id == Some("elden_ring") && !patch_check && news_topic.is_none() {
+            let previous = history.last().map(|turn| turn.user.as_str());
+            let npc_request = if is_news_lookup_followup(&cleaned_question) {
+                previous.unwrap_or(&cleaned_question)
+            } else {
+                &cleaned_question
+            };
+            elden_ring_npc::classify(
+                npc_request, previous,
+                live_tel.as_ref(), attached_image.is_some(),
+            )
         } else {
             None
         };
-        let rag_hits = if look_up_guide && leyndell_answer.is_none() {
+        let npc_lookup = matches!(npc_question, Some(NpcQuestion::Search(_) | NpcQuestion::IdentifyImage));
+        let local_guide = if attached_game_id == Some("elden_ring") && attached_image.is_none()
+            && npc_question.is_none()
+            && !patch_check && news_topic.is_none()
+        {
+            crate::brain::elden_ring_guide::answer(
+                &cleaned_question, history.last().map(|turn| turn.user.as_str()),
+                live_tel.as_ref(),
+            )
+        } else {
+            None
+        };
+        let rag_hits = if look_up_guide && local_guide.is_none() && npc_question.is_none() {
             let idx = self.rag_index.read().await;
             match idx.search(Some("elden_ring"), &rag_query, 3) {
                 RagSearchResult::Matched(hits) => {
@@ -2220,11 +2269,12 @@ impl JarvisRuntime {
             Vec::new()
         };
 
-        let fact_answer = leyndell_answer.map(str::to_owned)
+        let is_local_guide = local_guide.is_some();
+        let fact_answer = local_guide
             .or_else(|| hoarfrost_pickup_answer(&cleaned_question, &rag_hits));
         if let Some(answer) = fact_answer {
-            if leyndell_answer.is_some() {
-                sources.push("法环 · 本周目王城".to_string());
+            if is_local_guide {
+                sources.push("法环 · 实况判断".to_string());
             }
             let record = QaEvidenceRecord {
                 id: timing.id.clone(),
@@ -2263,11 +2313,12 @@ impl JarvisRuntime {
         let external_fact = generic_guide || patch_check || explicit_lookup || needs_web_evidence(&cleaned_question)
             || asks_for_unverified_game_fact(&cleaned_question) || lookup_followup;
         let attach_screenshot = !is_generic_game && !patch_check && attached_image.is_none() && news_topic.is_none()
+            && npc_question.is_none()
             && (!external_fact || has_visual_cue(&cleaned_question))
             && should_attach_screenshot(&cleaned_question, &snapshot_before.game_status, include_screenshot);
         let unsupported_lookup = attached_image.is_none() && no_game && news_topic.is_none()
             && !attach_screenshot && external_fact;
-        let should_search_web = look_up_guide && rag_hits.is_empty()
+        let should_search_web = look_up_guide && rag_hits.is_empty() && npc_question.is_none()
             && !location_question
             && snapshot_before
                 .advanced_settings
@@ -2330,12 +2381,12 @@ impl JarvisRuntime {
         let generic_allowed = !declined_lookup && !attach_screenshot
             && !matches!(snapshot_before.game_status, GameAttachStatus::PausedForPvp { .. })
             && (explicit_lookup || snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
-        let must_lookup = external_fact || news_topic.is_some()
+        let must_lookup = npc_lookup || external_fact || news_topic.is_some()
             || (attached_image.is_some() && may_need_web_evidence(&cleaned_question));
         let general_lookup = if generic_allowed && generic_gap
             && (must_lookup || (no_game && may_need_web_evidence(&cleaned_question)))
         {
-            let mut context: Vec<_> = history.iter().rev().take(4)
+            let mut context: Vec<_> = history.iter().rev().take(if npc_lookup { 0 } else { 4 })
                 .map(|turn| turn.user.chars().take(160).collect::<String>())
                 .collect();
             context.reverse();
@@ -2354,9 +2405,15 @@ impl JarvisRuntime {
                 });
             let lookup = async {
                 let api = &snapshot_before.advanced_settings.api;
-                let image_subject = if let Some(image) = attached_image.as_ref() {
+                let image_subject = if let Some(image) = attached_image.as_ref()
+                    && !matches!(npc_question, Some(NpcQuestion::Search(_)))
+                {
                     let config = api.clone();
-                    let question = cleaned_question.clone();
+                    let question = if matches!(npc_question, Some(NpcQuestion::IdentifyImage)) {
+                        "读出画面中能清晰辨认的 NPC 对话说话者姓名。只用名字或可辨认的台词自我介绍；角色长相、服装和地名不能识别说话者。没有明确姓名时输出 UNKNOWN。".to_owned()
+                    } else {
+                        cleaned_question.clone()
+                    };
                     let image = Arc::clone(image);
                     let task = tokio::task::spawn_blocking(move || {
                         let key = load_api_key_for_base_url_dpapi(&config.base_url)
@@ -2378,8 +2435,21 @@ impl JarvisRuntime {
                 };
                 let event_terms = if image_subject.is_some() { None } else { event_terms };
                 let game_context = attached_game_id.map(|_| active_game_name.clone());
-                search_deepseek(cleaned_question.clone(), context, event_terms, image_subject, game_context,
-                    must_lookup, api.base_url.clone()).await
+                let search_question = match &npc_question {
+                    Some(NpcQuestion::Search(query)) => query.clone(),
+                    Some(NpcQuestion::IdentifyImage) => format!(
+                        "《艾尔登法环》NPC 攻略查证：{cleaned_question}。使用图中明确可读的角色名查证，不凭形象推测身份或掉落。"),
+                    _ => cleaned_question.clone(),
+                };
+                let purpose = if npc_lookup {
+                    crate::brain::web_lookup::LookupPurpose::NpcGuide
+                } else if must_lookup {
+                    crate::brain::web_lookup::LookupPurpose::Required
+                } else {
+                    crate::brain::web_lookup::LookupPurpose::Auto
+                };
+                search_deepseek(search_question, context, event_terms, image_subject, game_context,
+                    purpose, api.base_url.clone()).await
             }.await;
             match lookup {
                 Ok(None) => None,
@@ -2399,7 +2469,21 @@ impl JarvisRuntime {
             Some(Err(error)) => {
                 news_references.clear();
                 sources.push("DeepSeek Search & Fetch · 未取得可核实结论".to_string());
-                Some(error.message().to_string())
+                Some(if npc_lookup && matches!(error, LookupError::ImageSubject) {
+                    "这张图上看不清 NPC 的名字。你能发一下对话里显示的名字或台词吗？".to_string()
+                } else {
+                    error.message().to_string()
+                })
+            }
+            None if npc_question.is_some() => {
+                let answer = match npc_question {
+                    Some(NpcQuestion::Clarify(message)) => message,
+                    _ if declined_lookup => "这次按你的要求只看本地资料，目前没有足够依据确认这个 NPC 的交互或掉落。",
+                    _ if !generic_allowed => "自动联网查询已关闭。你可以说「联网查一下」，我再核对这个 NPC。",
+                    _ => "这次没有查到能核对的 NPC 资料，暂时无法确认交互或掉落。",
+                };
+                sources.push("法环 · NPC 待查证".to_string());
+                Some(answer.to_string())
             }
             None => match news_topic {
             Some(NewsTopic::EldenRingPatch) => official_reference.map(official_patch_reply),
@@ -2641,6 +2725,8 @@ impl JarvisRuntime {
         }
         let requires_live_context = record.refused
             || record.evidence_sources.iter().any(|source| source == "法环 · 本周目王城")
+            || record.evidence_sources.iter().any(|source| source == "法环 · 实况判断")
+            || record.evidence_sources.iter().any(|source| source == "法环 · NPC 待查证")
             || (record.news_references.is_empty() && record.evidence_sources.iter().any(|source| source == "聊天图片"))
             || (record.screenshot_thumb_path.is_some() && has_visual_cue(&record.question))
             || is_spatial_or_local_turn(&record.question, &record.answer);
@@ -3916,7 +4002,7 @@ mod tests {
             ("steam:105600", "Terraria", "工作台怎么做？"),
         ] {
             runtime.state.write().await.game_status = GameAttachStatus::Attached {
-                game_id: game_id.to_string(),
+                    game_id: game_id.to_string(),
                 display_name: display_name.to_string(),
                 save_tier: String::new(),
             };
@@ -3952,6 +4038,51 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "uses configured DeepSeek Search & Fetch and replays NPC voice transcriptions"]
+    async fn npc_replays_use_verified_pages_for_named_npcs() {
+        let runtime = JarvisRuntime::new();
+        {
+            let mut status = runtime.state.write().await;
+            status.game_status = GameAttachStatus::Attached {
+                game_id: "elden_ring".to_string(),
+                display_name: "艾尔登法环".to_string(),
+                save_tier: String::new(),
+            };
+            status.audio_config.mode = ListeningMode::AutoJarvis;
+            status.advanced_settings.save.live_search_whitelist_enabled = true;
+            status.advanced_settings.api.tts_provider = "local-sapi".to_string();
+        }
+        let mut events = runtime.subscribe();
+        for (question, expected) in [
+            ("这不是下波丽莉吗？", "夏玻利利"),
+            ("这个指头老太婆可以杀了吗？", "解指老妪"),
+        ] {
+            let generation = runtime.speech_generation.load(Ordering::SeqCst);
+            runtime.execute_qa_pipeline(
+                question.to_string(), true, None,
+                Some(("转写回放".to_string(), 0, generation)), Instant::now(),
+            ).await;
+            let record = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let CoreEvent::QaCompleted(record) = events.recv().await.unwrap()
+                        && record.question == question
+                    {
+                        break record;
+                    }
+                }
+            }).await.expect("NPC lookup produced no response");
+            runtime.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
+            println!("{question} => {}", record.answer);
+            for reference in &record.news_references {
+                println!("{} | {}", reference.source, reference.url);
+            }
+            assert!(record.answer.contains(expected), "{}", record.answer);
+            assert!(!record.news_references.is_empty(), "{}", record.answer);
+            assert!(record.evidence_sources.iter().any(|source| source.contains("DeepSeek Search & Fetch · 原文查证")));
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "supply the recorded game telemetry and conversation for offline replay"]
     async fn replays_recorded_leyndell_questions_through_the_voice_pipeline() {
         let frame_path = std::env::var_os("GAMEMATE_LEYNDELL_FRAME").unwrap();
@@ -3981,7 +4112,7 @@ mod tests {
             ("我没烧", &["王城罗德尔", "还没有变成灰烬王城"]),
             ("这是谁的尸体", &["艾尔登宝座", "蒙葛特"]),
             ("这里说拒绝", &["梅琳娜", "完整的洛德符节"]),
-            ("那我怎么去雪原烧树", &["禁域", "洛德大升降机", "巨人山顶"]),
+            ("那我怎么去雪原烧树", &["背包里有洛德符节了吗", "洛德大升降机", "巨人山顶"]),
             ("那那个升降机", &["王城东侧", "禁域", "洛德大升降机"]),
         ] {
             let question = turns.iter().filter_map(|turn| turn["question"].as_str())
@@ -3998,7 +4129,7 @@ mod tests {
             let record = state.recent_qa.first().expect("voice replay produced no answer");
             assert_eq!(&record.question, question);
             assert!(record.failure.is_none() && expected.iter().all(|word| record.answer.contains(word)), "{}", record.answer);
-            assert!(record.evidence_sources.iter().any(|source| source == "法环 · 本周目王城"));
+            assert!(record.evidence_sources.iter().any(|source| source == "法环 · 实况判断"));
             println!("{question} => {}", record.answer);
             drop(state);
             runtime.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
@@ -4093,7 +4224,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clears_only_the_selected_conversation_and_rejects_in_flight_turns() {
+    async fn switches_the_whole_conversation_and_rejects_in_flight_turns() {
         let runtime = JarvisRuntime::new();
         let thanos = ConversationScope::new(&PersonaTone::ThanosBro, &GameAttachStatus::NoGame);
         let deepseek = ConversationScope::new(&PersonaTone::TsundereTease, &GameAttachStatus::NoGame);
@@ -4121,17 +4252,32 @@ mod tests {
             deepseek.clone(), 0, record("deepseek", PersonaTone::TsundereTease), &timing,
         ).await);
         assert_eq!(runtime.state.read().await.conversation_turns, 1);
+        runtime.push_qa_record(record("transient", PersonaTone::ThanosBro)).await;
 
+        let mut events = runtime.subscribe();
         let cleared = runtime.handle_command(CoreCommand::ClearConversation).await.unwrap();
         assert_eq!(cleared.conversation_turns, 0);
-        assert_eq!(cleared.recent_qa.len(), 1);
-        assert_eq!(cleared.recent_qa[0].id, "deepseek");
+        assert!(cleared.recent_qa.is_empty());
+        assert_eq!(cleared.conversation_archives.len(), 1);
+        assert!(matches!(events.try_recv().unwrap(), CoreEvent::ConversationChanged {
+            conversation_revision: 1, conversation_turns: 0, recent_qa, ..
+        } if recent_qa.is_empty()));
         assert!(!runtime.finish_conversation_turn(
             thanos.clone(), 0, record("late", PersonaTone::ThanosBro), &timing,
         ).await);
-        let memory = runtime.conversation.lock().await;
-        assert!(memory.history(&thanos).is_empty());
-        assert_eq!(memory.history(&deepseek).len(), 1);
+        {
+            let memory = runtime.conversation.lock().await;
+            assert!(memory.history(&thanos).is_empty());
+            assert!(memory.history(&deepseek).is_empty());
+        }
+        let reopened = runtime.handle_command(CoreCommand::OpenConversationArchive(
+            cleared.conversation_archives[0].id,
+        )).await.unwrap();
+        assert_eq!(reopened.conversation_revision, 2);
+        assert_eq!(reopened.conversation_turns, 1);
+        assert_eq!(reopened.recent_qa.len(), 2);
+        assert!(reopened.conversation_archives.is_empty());
+        assert_eq!(runtime.conversation.lock().await.history(&deepseek).len(), 1);
     }
 
     #[test]

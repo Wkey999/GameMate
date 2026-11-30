@@ -430,6 +430,18 @@ pub fn elden_ring_npc_name(name_id: i32) -> Option<&'static str> {
     zh_name_tables().npc_names.get(&name_id).map(String::as_str)
 }
 
+pub(crate) fn elden_ring_named_npc_in(text: &str) -> Option<&'static str> {
+    zh_name_tables()
+        .npc_names
+        .iter()
+        // These are the localized character names; hostile enemy/boss display IDs
+        // are in the larger 9-digit range.
+        .filter(|(id, name)| (100_000..200_000).contains(*id)
+            && name.chars().count() >= 2 && text.contains(name.as_str()))
+        .map(|(_, name)| name.as_str())
+        .max_by_key(|name| (name.chars().count(), *name))
+}
+
 fn vertical_hint_from_dy(dy_m: f32) -> Option<String> {
     if dy_m > 7.0 {
         Some("上方高处".to_string())
@@ -454,7 +466,12 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
             let region = if phase == Some(LeyndellPhase::Unconfirmed) {
                 Some("罗德尔（王城状态待确认）")
             } else {
-                map_id_to_region_name(a, b, c, d)
+                // Discrete dungeons and towers have a PlaceName entry for their map group.
+                // Open-world map tiles use a different namespace.
+                let named_dungeon = matches!(a, 30..=35 | 39..=43)
+                    .then(|| elden_ring_place_name(i32::from(a) * 1_000 + i32::from(b) * 10))
+                    .flatten();
+                named_dungeon.or_else(|| map_id_to_region_name(a, b, c, d))
             };
             (Some(map_id), region.map(str::to_string))
         }
@@ -605,7 +622,7 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
 pub fn read_fresh_telemetry(game_id: &str, now_ms: u64) -> Option<LiveTelemetrySnapshot> {
     let path = telemetry_file_path(game_id)?;
     let raw = fs::read_to_string(path).ok()?;
-    parse_telemetry_json(&raw, now_ms)
+    parse_telemetry_json(&raw, now_ms).filter(|frame| frame.game_id == game_id)
 }
 
 #[cfg(test)]
@@ -633,7 +650,7 @@ mod tests {
         assert_eq!(snap.map_id_str.as_deref(), Some("m39_20_00_00"));
         assert_eq!(
             snap.region_name.as_deref(),
-            Some("古遗迹断崖 / 交界地山体地牢")
+            Some("古遗迹断崖")
         );
         assert_eq!(snap.last_grace_name.as_deref(), Some("弃置棺材"));
         assert!(snap.in_combat);

@@ -1,4 +1,4 @@
-import { Badge, Banner, Button, Card, Divider, EmptyState, Heading, HStack, ProgressBar, SegmentedControl, SegmentedControlItem, StatusDot, Switch, Text, TextInput, Token, VStack } from '@astryxdesign/core';
+import { Badge, Banner, Button, Card, Dialog, DialogHeader, Divider, EmptyState, Heading, HStack, ProgressBar, SegmentedControl, SegmentedControlItem, StatusDot, Switch, Text, TextInput, Token, VStack } from '@astryxdesign/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { useEffect, useRef, useState } from 'react';
 import appIcon from '../assets/app-icon.svg';
@@ -110,7 +110,8 @@ interface ControlDeckProps {
   onOpenNewsArticle: (url: string) => Promise<void>;
   onToggleSession: () => void;
   onInterruptSpeech: () => void;
-  onClearConversation: () => void;
+  onClearConversation: () => Promise<boolean>;
+  onOpenConversationArchive: (id: number) => Promise<boolean>;
   onLaunchEldenRingMod: () => Promise<boolean>;
   onCheckGameInstallation: () => Promise<boolean>;
   onTestDeathTease: () => void;
@@ -240,6 +241,7 @@ export function ControlDeck({
   onToggleSession,
   onInterruptSpeech,
   onClearConversation,
+  onOpenConversationArchive,
   onLaunchEldenRingMod,
   onCheckGameInstallation,
   onTestDeathTease,
@@ -273,6 +275,8 @@ export function ControlDeck({
   const [chatImage, setChatImage] = useState<{ file: File; preview: string } | null>(null);
   const [chatImageError, setChatImageError] = useState<string | null>(null);
   const [isSubmittingQuestion, setSubmittingQuestion] = useState(false);
+  const [archivesOpen, setArchivesOpen] = useState(false);
+  const [topicSwitchPending, setTopicSwitchPending] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const submittingQuestion = useRef(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
@@ -369,7 +373,7 @@ export function ControlDeck({
 
   async function submitQuickQuestion() {
     const trimmed = quickQuestion.trim();
-    if ((!trimmed && !chatImage) || submittingQuestion.current || status.voice_phase === 'retrieving') return;
+    if ((!trimmed && !chatImage) || submittingQuestion.current || topicSwitchPending || status.voice_phase === 'retrieving') return;
     submittingQuestion.current = true;
     setSubmittingQuestion(true);
     setChatImageError(null);
@@ -384,6 +388,20 @@ export function ControlDeck({
     } finally {
       submittingQuestion.current = false;
       setSubmittingQuestion(false);
+    }
+  }
+
+  async function switchChatTopic(openTopic: () => Promise<boolean>) {
+    setTopicSwitchPending(true);
+    try {
+      if (await openTopic()) {
+        setQuickQuestion('');
+        setChatImage(null);
+        setChatImageError(null);
+        setArchivesOpen(false);
+      }
+    } finally {
+      setTopicSwitchPending(false);
     }
   }
 
@@ -937,15 +955,21 @@ export function ControlDeck({
                           <Badge variant="info" label={`连续记忆 ${status.conversation_turns} 轮`} />
                         )}
                       </HStack>
-                      <HStack gap={1}>
-                        {(status.conversation_turns > 0 || evidenceFeed.length > 0) && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            label="开启新话题"
-                            onClick={onClearConversation}
-                          />
-                        )}
+                      <HStack gap={1} wrap="wrap">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label="对话存档"
+                          onClick={() => setArchivesOpen(true)}
+                          isDisabled={topicSwitchPending}
+                        />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label="开启新话题"
+                          onClick={() => void switchChatTopic(onClearConversation)}
+                          isDisabled={topicSwitchPending || isSubmittingQuestion}
+                        />
                       </HStack>
                     </HStack>
 
@@ -1132,7 +1156,7 @@ export function ControlDeck({
                           <Button
                             variant="primary"
                             label={!isEldenRingAttached || chatImage ? '发送' : '抓帧提问'}
-                            isDisabled={(!quickQuestion.trim() && !chatImage) || status.voice_phase === 'retrieving'}
+                            isDisabled={(!quickQuestion.trim() && !chatImage) || topicSwitchPending || status.voice_phase === 'retrieving'}
                             isLoading={isSubmittingQuestion}
                             onClick={submitQuickQuestion}
                           />
@@ -1187,6 +1211,40 @@ export function ControlDeck({
           )}
         </div>
       </main>
+      {archivesOpen && (
+        <Dialog
+          isOpen
+          onOpenChange={setArchivesOpen}
+          width={480}
+          maxHeight="88dvh"
+          padding={4}
+          className="gm-conversation-archives-dialog"
+        >
+          <DialogHeader title="对话存档" subtitle="最近三个已保存的话题" onOpenChange={setArchivesOpen} />
+          <VStack gap={2} paddingBlockStart={3} isScrollable>
+            {status.conversation_archives.length === 0 && (
+              <EmptyState isCompact title="暂无存档" description="开启新话题后，可以在这里继续刚才的对话。" />
+            )}
+            {status.conversation_archives.map((archive) => (
+              <Card key={archive.id} padding={2}>
+                <HStack align="center" justify="between" wrap="wrap" gap={2}>
+                  <VStack gap={0.5}>
+                    <Text size="sm" weight="semibold" wordBreak="break-word">{archive.title}</Text>
+                    <Text type="supporting" size="xsm">{new Date(archive.updated_at_ms).toLocaleString()}</Text>
+                  </VStack>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label="继续对话"
+                    onClick={() => void switchChatTopic(() => onOpenConversationArchive(archive.id))}
+                    isDisabled={topicSwitchPending || isSubmittingQuestion}
+                  />
+                </HStack>
+              </Card>
+            ))}
+          </VStack>
+        </Dialog>
+      )}
       {gameLauncherOpen && (
         <GameLauncherDialog
           isDesktop={!isBrowserPreview}

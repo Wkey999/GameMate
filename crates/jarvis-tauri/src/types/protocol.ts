@@ -262,6 +262,12 @@ export interface ModelDownloadFinished {
   message: string;
 }
 
+export interface ConversationArchive {
+  id: number;
+  title: string;
+  updated_at_ms: number;
+}
+
 export interface SnapshotStatus {
   running: boolean;
   game_status: GameAttachStatus;
@@ -280,6 +286,8 @@ export interface SnapshotStatus {
   wiki_entry_count: number;
   death_count: number;
   conversation_turns: number;
+  conversation_revision: number;
+  conversation_archives: ConversationArchive[];
   memory_suggestion?: MemorySuggestion | null;
   mimo_master_personas: string[];
   fish_voice_options?: Record<string, FishVoiceOption[]>;
@@ -308,6 +316,7 @@ export type CoreCommand =
     }
   | { cmd: 'interrupt_speech' }
   | { cmd: 'clear_conversation' }
+  | { cmd: 'open_conversation_archive'; payload: number }
   | { cmd: 'update_player_preferences'; payload: string }
   | { cmd: 'resolve_memory_suggestion'; payload: { id: string; accept: boolean } }
   | {
@@ -332,6 +341,8 @@ export type CoreCommand =
 
 export type CoreEvent =
   | { event: 'conversation_turns_changed'; payload: number }
+  | { event: 'conversation_changed'; payload: Pick<SnapshotStatus,
+      'conversation_revision' | 'conversation_turns' | 'conversation_archives' | 'recent_qa'> }
   | { event: 'conversation_storage_failed' }
   | { event: 'conversation_storage_recovered' }
   | { event: 'memory_suggestion_changed'; payload: MemorySuggestion | null }

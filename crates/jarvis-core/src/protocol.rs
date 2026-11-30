@@ -505,6 +505,10 @@ pub struct SnapshotStatus {
     #[serde(default)]
     pub conversation_turns: usize,
     #[serde(default)]
+    pub conversation_revision: u64,
+    #[serde(default)]
+    pub conversation_archives: Vec<ConversationArchive>,
+    #[serde(default)]
     pub memory_suggestion: Option<MemorySuggestion>,
     #[serde(default)]
     pub mimo_master_personas: Vec<String>,
@@ -526,6 +530,13 @@ pub struct SnapshotStatus {
     pub recent_qa: Vec<QaEvidenceRecord>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationArchive {
+    pub id: u64,
+    pub title: String,
+    pub updated_at_ms: u64,
+}
+
 /// Commands accepted by `jarvis-core` from any UI shell or plugin host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
@@ -545,6 +556,7 @@ pub enum CoreCommand {
     },
     InterruptSpeech,
     ClearConversation,
+    OpenConversationArchive(u64),
     UpdatePlayerPreferences(String),
     ResolveMemorySuggestion { id: String, accept: bool },
     AskTextQuestion {
@@ -572,6 +584,12 @@ pub enum CoreCommand {
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
     ConversationTurnsChanged(usize),
+    ConversationChanged {
+        conversation_revision: u64,
+        conversation_turns: usize,
+        conversation_archives: Vec<ConversationArchive>,
+        recent_qa: Vec<QaEvidenceRecord>,
+    },
     ConversationStorageFailed,
     ConversationStorageRecovered,
     MemorySuggestionChanged(Option<MemorySuggestion>),

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
 import type {
+  ConversationArchive,
   CoreCommand,
   CoreEvent,
   ModelDownloadFinished,
@@ -64,6 +65,8 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   wiki_entry_count: 13,
   death_count: 0,
   conversation_turns: 0,
+  conversation_revision: 0,
+  conversation_archives: [],
   mimo_master_personas: [],
   fish_voice_options: {},
   prewarm_cached_count: 0,
@@ -78,6 +81,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
 };
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
+let previewArchives: (ConversationArchive & { records: SnapshotStatus['recent_qa'] })[] = [];
 
 export interface CompanionArtwork {
   portrait: string;
@@ -298,12 +302,32 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       };
       break;
     case 'clear_conversation':
+    case 'open_conversation_archive': {
+      const archive = cmd.cmd === 'open_conversation_archive'
+        ? previewArchives.find((item) => item.id === cmd.payload) : undefined;
+      if (cmd.cmd === 'open_conversation_archive' && !archive) throw 'conversation_archive_unavailable';
+      const [latest] = browserPreviewState.recent_qa;
+      previewArchives = previewArchives.filter((item) => item.id !== archive?.id);
+      if (latest) {
+        previewArchives.unshift({
+          id: browserPreviewState.conversation_revision,
+          title: latest.question.slice(0, 48),
+          updated_at_ms: latest.timestamp_ms,
+          records: browserPreviewState.recent_qa,
+        });
+      }
+      previewArchives = previewArchives.slice(0, 3);
+      const records = archive?.records ?? [];
       browserPreviewState = {
         ...browserPreviewState,
-        conversation_turns: 0,
+        conversation_revision: browserPreviewState.conversation_revision + 1,
+        conversation_turns: Math.min(records.length, 4),
+        conversation_archives: previewArchives.map(({ id, title, updated_at_ms }) => ({ id, title, updated_at_ms })),
         memory_suggestion: null,
+        recent_qa: records,
       };
       break;
+    }
     case 'resolve_memory_suggestion':
       if (browserPreviewState.memory_suggestion?.id === cmd.payload.id) {
         browserPreviewState = { ...browserPreviewState, memory_suggestion: null };
@@ -321,6 +345,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'ask_text_question':
       browserPreviewState = {
         ...browserPreviewState,
+        conversation_turns: Math.min(browserPreviewState.conversation_turns + 1, 4),
         recent_qa: [
           {
             id: `preview-${Date.now()}`,

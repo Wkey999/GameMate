@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -5,12 +6,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::brain::ChatTurn;
-use crate::protocol::{GameAttachStatus, NewsReference, PersonaTone, QaEvidenceRecord};
+use crate::protocol::{
+    ConversationArchive, GameAttachStatus, NewsReference, PersonaTone, QaEvidenceRecord,
+};
 use crate::secrets::replace_file;
 
 const CONTEXT_TURNS: usize = 4;
 const STORED_TURNS: usize = 120;
 const STORED_TEXT_CHARS: usize = 3_000;
+const ARCHIVE_LIMIT: usize = 3;
+const TOPICS_FILE: &str = "conversation-topics.json";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ConversationScope {
@@ -33,6 +38,8 @@ impl ConversationScope {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedTurn {
+    #[serde(default)]
+    topic: u64,
     scope: ConversationScope,
     id: String,
     timestamp_ms: u64,
@@ -50,10 +57,23 @@ struct SavedTurn {
 #[derive(Default)]
 pub(crate) struct ConversationMemory {
     turns: Vec<SavedTurn>,
+    active_topic: u64,
     path: Option<PathBuf>,
     pending: Vec<SavedTurn>,
     load_error: Option<String>,
     revision: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct TopicStore {
+    active_topic: u64,
+    turns: Vec<SavedTurn>,
+}
+
+enum TopicChange {
+    Keep,
+    New,
+    Open(u64),
 }
 
 impl ConversationMemory {
@@ -65,7 +85,7 @@ impl ConversationMemory {
                 ..Self::default()
             };
         };
-        let path = dir.join("GameJarvis").join("conversation.json");
+        let path = dir.join("GameJarvis").join(TOPICS_FILE);
         Self::load(path.clone()).unwrap_or_else(|err| {
             tracing::warn!("conversation memory could not be loaded: {err}");
             Self {
@@ -76,8 +96,10 @@ impl ConversationMemory {
     }
 
     fn load(path: PathBuf) -> io::Result<Self> {
+        let store = read_topics(&path)?;
         Ok(Self {
-            turns: read_turns(&path)?,
+            turns: store.turns,
+            active_topic: store.active_topic,
             path: Some(path),
             ..Self::default()
         })
@@ -92,7 +114,7 @@ impl ConversationMemory {
             .turns
             .iter()
             .rev()
-            .filter(|turn| turn.is_usable_in(scope))
+            .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope))
             .take(CONTEXT_TURNS)
             .map(|turn| ChatTurn {
                 user: turn.question.clone(),
@@ -106,7 +128,7 @@ impl ConversationMemory {
     pub(crate) fn turn_count(&self, scope: &ConversationScope) -> usize {
         self.turns
             .iter()
-            .filter(|turn| turn.is_usable_in(scope))
+            .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope))
             .take(CONTEXT_TURNS)
             .count()
     }
@@ -115,6 +137,7 @@ impl ConversationMemory {
         self.turns
             .iter()
             .rev()
+            .filter(|turn| turn.topic == self.active_topic)
             .take(20)
             .map(|turn| QaEvidenceRecord {
                 id: turn.id.clone(),
@@ -133,6 +156,21 @@ impl ConversationMemory {
             .collect()
     }
 
+    pub(crate) fn archives(&self) -> Vec<ConversationArchive> {
+        let mut seen = HashSet::new();
+        self.turns
+            .iter()
+            .rev()
+            .filter(|turn| turn.topic != self.active_topic && seen.insert(turn.topic))
+            .take(ARCHIVE_LIMIT)
+            .map(|turn| ConversationArchive {
+                id: turn.topic,
+                title: turn.question.chars().take(48).collect(),
+                updated_at_ms: turn.timestamp_ms,
+            })
+            .collect()
+    }
+
     pub(crate) fn record(
         &mut self,
         scope: ConversationScope,
@@ -143,6 +181,7 @@ impl ConversationMemory {
             return Ok(false);
         }
         let turn = SavedTurn {
+            topic: self.active_topic,
             scope,
             id: record.id.clone(),
             timestamp_ms: record.timestamp_ms,
@@ -154,26 +193,21 @@ impl ConversationMemory {
             live_context_available: true,
         };
         self.turns.push(turn.clone());
-        trim_turns(&mut self.turns);
+        trim_topic(&mut self.turns, self.active_topic);
         let recovered = !self.pending.is_empty();
         if self.path.is_some() || self.load_error.is_some() {
             self.pending.push(turn);
-            trim_turns(&mut self.pending);
+            trim_topic(&mut self.pending, self.active_topic);
         }
-        self.commit(None)?;
+        self.commit(TopicChange::Keep)?;
         Ok(recovered)
     }
 
-    pub(crate) fn clear(&mut self, scope: &ConversationScope) -> io::Result<Vec<String>> {
-        let removed = self
-            .turns
-            .iter()
-            .filter(|turn| &turn.scope == scope)
-            .map(|turn| turn.id.clone())
-            .collect();
-        self.commit(Some(scope))?;
+    pub(crate) fn switch_topic(&mut self, archive: Option<u64>) -> io::Result<()> {
+        self.commit(archive.map_or(TopicChange::New, TopicChange::Open))?;
         self.revision = self.revision.wrapping_add(1);
-        Ok(removed)
+        self.invalidate_live_context();
+        Ok(())
     }
 
     pub(crate) fn invalidate_live_context(&mut self) {
@@ -182,19 +216,43 @@ impl ConversationMemory {
         }
     }
 
-    fn commit(&mut self, cleared_scope: Option<&ConversationScope>) -> io::Result<()> {
+    fn destination_topic(&self, turns: &[SavedTurn], change: TopicChange) -> io::Result<u64> {
+        match change {
+            TopicChange::Keep => Ok(self.active_topic),
+            TopicChange::Open(id) if self.archives().iter().any(|archive| archive.id == id) => {
+                Ok(id)
+            }
+            TopicChange::Open(_) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "conversation archive unavailable",
+            )),
+            TopicChange::New => Ok(turns
+                .iter()
+                .map(|turn| turn.topic)
+                .max()
+                .unwrap_or_default()
+                .max(self.active_topic)
+                .saturating_add(1)),
+        }
+    }
+
+    fn commit(&mut self, change: TopicChange) -> io::Result<()> {
         if let Some(error) = &self.load_error {
             return Err(io::Error::other(error.clone()));
         }
         let Some(path) = &self.path else {
-            if let Some(scope) = cleared_scope {
-                self.turns.retain(|turn| &turn.scope != scope);
-            }
+            self.active_topic = self.destination_topic(&self.turns, change)?;
             return Ok(());
         };
         let _lock = write_lock(path)?;
-        let mut turns = read_turns(path)?;
-        let live_ids: std::collections::HashSet<_> = self
+        let TopicStore {
+            active_topic,
+            mut turns,
+        } = read_topics(path)?;
+        if active_topic != self.active_topic {
+            return Err(io::Error::other("conversation changed in another window"));
+        }
+        let live_ids: HashSet<_> = self
             .turns
             .iter()
             .filter(|turn| turn.live_context_available)
@@ -203,21 +261,24 @@ impl ConversationMemory {
         for turn in &mut turns {
             turn.live_context_available = live_ids.contains(turn.id.as_str());
         }
-        let ids: std::collections::HashSet<_> = turns.iter().map(|turn| turn.id.clone()).collect();
+        let ids: HashSet<_> = turns.iter().map(|turn| turn.id.clone()).collect();
         turns.extend(
             self.pending
                 .iter()
                 .filter(|turn| !ids.contains(&turn.id))
                 .cloned(),
         );
-        if let Some(scope) = cleared_scope {
-            turns.retain(|turn| &turn.scope != scope);
-        }
         turns.sort_by_key(|turn| turn.timestamp_ms);
-        trim_turns(&mut turns);
-        let bytes = serde_json::to_vec(&turns).map_err(io::Error::other)?;
+        trim_topic(&mut turns, active_topic);
+        let active_topic = self.destination_topic(&turns, change)?;
+        let store = TopicStore {
+            active_topic,
+            turns,
+        };
+        let bytes = serde_json::to_vec(&store).map_err(io::Error::other)?;
         replace_file(path, &bytes)?;
-        self.turns = turns;
+        self.turns = store.turns;
+        self.active_topic = store.active_topic;
         self.pending.clear();
         Ok(())
     }
@@ -237,18 +298,50 @@ fn write_lock(path: &Path) -> io::Result<fs::File> {
     Ok(lock)
 }
 
-fn read_turns(path: &Path) -> io::Result<Vec<SavedTurn>> {
-    let mut turns = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => return Err(err),
-    };
-    trim_turns(&mut turns);
-    Ok(turns)
+fn read_topics(path: &Path) -> io::Result<TopicStore> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OnDisk {
+        Topics(TopicStore),
+        Legacy(Vec<SavedTurn>),
+    }
+    let contents = fs::read(path).or_else(|err| {
+        if err.kind() == io::ErrorKind::NotFound
+            && path.file_name().is_some_and(|name| name == TOPICS_FILE)
+        {
+            return fs::read(path.with_file_name("conversation.json"));
+        }
+        Err(err)
+    });
+    match contents {
+        Ok(bytes) => match serde_json::from_slice(&bytes).map_err(io::Error::other)? {
+            OnDisk::Topics(store) => Ok(store),
+            OnDisk::Legacy(turns) => Ok(TopicStore {
+                active_topic: 0,
+                turns,
+            }),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(TopicStore::default()),
+        Err(err) => Err(err),
+    }
 }
 
-fn trim_turns(turns: &mut Vec<SavedTurn>) {
-    turns.drain(..turns.len().saturating_sub(STORED_TURNS));
+fn trim_topic(turns: &mut Vec<SavedTurn>, topic: u64) {
+    let mut remaining = turns
+        .iter()
+        .filter(|turn| turn.topic == topic)
+        .count()
+        .saturating_sub(STORED_TURNS);
+    if remaining == 0 {
+        return;
+    }
+    turns.retain(|turn| {
+        if turn.topic != topic || remaining == 0 {
+            return true;
+        }
+        remaining -= 1;
+        false
+    });
 }
 
 impl SavedTurn {
@@ -267,10 +360,13 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "gamemate-conversation-{}-{timestamp}.json",
+        let dir = std::env::temp_dir().join(format!(
+            "gamemate-conversation-{}-{timestamp}",
             std::process::id()
         ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(TOPICS_FILE);
+        let legacy_path = dir.join("conversation.json");
         let tone = PersonaTone::TsundereTease;
         let idle = ConversationScope::new(&tone, &GameAttachStatus::NoGame);
         let other_persona =
@@ -283,7 +379,7 @@ mod tests {
                 save_tier: "T0".to_string(),
             },
         );
-        let mut memory = ConversationMemory::load(path.clone()).unwrap();
+        let mut memory = ConversationMemory::default();
         let record = |n: u64| QaEvidenceRecord {
             id: format!("qa-{n}"),
             timestamp_ms: n,
@@ -298,9 +394,16 @@ mod tests {
             persona_tone: Some(tone.clone()),
             latency: None,
         };
-        let legacy_lock = write_lock(&path).unwrap();
+        memory.record(idle.clone(), &record(0), false).unwrap();
+        let mut legacy_turns = serde_json::to_value(&memory.turns).unwrap();
+        legacy_turns[0].as_object_mut().unwrap().remove("topic");
+        let legacy_bytes = serde_json::to_vec(&legacy_turns).unwrap();
+        fs::write(&legacy_path, &legacy_bytes).unwrap();
+        let mut memory = ConversationMemory::load(path.clone()).unwrap();
+        assert_eq!(memory.restored_records()[0].id, "qa-0");
+        let write_guard = write_lock(&path).unwrap();
         assert!(memory.record(idle.clone(), &record(1), false).is_err());
-        drop(legacy_lock);
+        drop(write_guard);
         let mut another_window = ConversationMemory::load(path.clone()).unwrap();
         assert!(memory.record(idle.clone(), &record(2), false).unwrap());
         another_window
@@ -324,15 +427,52 @@ mod tests {
         assert_eq!(history[3].assistant, "回答 5");
         assert_eq!(reopened.restored_records()[0].id, "qa-8");
         assert_eq!(reopened.history(&attached)[0].user, "问题 6");
-        assert_eq!(reopened.clear(&idle).unwrap().len(), 6);
+        reopened.switch_topic(None).unwrap();
+        assert!(reopened.restored_records().is_empty());
+        assert_eq!(reopened.archives()[0].id, 0);
+        assert!(
+            another_window
+                .record(idle.clone(), &record(9), false)
+                .is_err()
+        );
         drop(reopened);
 
-        let reopened = ConversationMemory::load(path.clone()).unwrap();
+        let mut reopened = ConversationMemory::load(path.clone()).unwrap();
         assert!(reopened.history(&idle).is_empty());
-        assert_eq!(reopened.history(&other_persona)[0].user, "问题 7");
-        assert_eq!(reopened.history(&attached)[0].user, "问题 6");
+        assert!(reopened.history(&other_persona).is_empty());
+        assert!(reopened.history(&attached).is_empty());
+        let archive = reopened.archives()[0].id;
+        for n in 10..=13 {
+            reopened.record(idle.clone(), &record(n), false).unwrap();
+            reopened.switch_topic(None).unwrap();
+        }
+        reopened.switch_topic(None).unwrap();
+        let archives = reopened.archives();
+        assert_eq!(
+            archives
+                .iter()
+                .map(|entry| entry.updated_at_ms)
+                .collect::<Vec<_>>(),
+            [13, 12, 11]
+        );
+        assert!(reopened.switch_topic(Some(archive)).is_err());
+        assert!(reopened.restored_records().is_empty());
+        reopened.switch_topic(Some(archives[0].id)).unwrap();
+        assert_eq!(reopened.restored_records()[0].id, "qa-13");
+        assert_eq!(reopened.history(&idle)[0].assistant, "回答 13");
+        reopened.record(idle, &record(14), false).unwrap();
+        let reopened = ConversationMemory::load(path.clone()).unwrap();
+        assert_eq!(
+            reopened
+                .history(&ConversationScope::new(&tone, &GameAttachStatus::NoGame))
+                .len(),
+            2
+        );
+        assert_eq!(fs::read(&legacy_path).unwrap(), legacy_bytes);
         drop(reopened);
         fs::remove_file(&path).unwrap();
         fs::remove_file(path.with_extension("lock")).unwrap();
+        fs::remove_file(legacy_path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
