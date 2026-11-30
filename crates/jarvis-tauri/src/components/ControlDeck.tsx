@@ -1,4 +1,4 @@
-import { Badge, Banner, Button, Card, Dialog, DialogHeader, Divider, EmptyState, Heading, HStack, ProgressBar, SegmentedControl, SegmentedControlItem, StatusDot, Switch, Text, TextInput, Token, VStack } from '@astryxdesign/core';
+import { Badge, Banner, Button, Card, Dialog, DialogHeader, Divider, EmptyState, Heading, HStack, ProgressBar, SegmentedControl, SegmentedControlItem, Slider, StatusDot, Switch, Text, TextInput, Token, VStack } from '@astryxdesign/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { useEffect, useRef, useState } from 'react';
 import appIcon from '../assets/app-icon.svg';
@@ -916,6 +916,55 @@ export function ControlDeck({
                           }
                         />
                         <Switch
+                          label="闲置时主动搭话（讲段子 / 打趣）"
+                          description="法环离线遥测在线时，脱战闲置一段时间后主动聊一句"
+                          value={status.persona_config.idle_banter_enabled ?? true}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onPersonaChange({
+                              ...status.persona_config,
+                              idle_banter_enabled: checked,
+                            })
+                          }
+                        />
+
+                        <Slider
+                          label="闲置多久开始搭话"
+                          value={status.persona_config.idle_banter_after_secs ?? 300}
+                          min={60}
+                          max={900}
+                          step={60}
+                          isDisabled={!(status.persona_config.idle_banter_enabled ?? true)}
+                          valueDisplay="text"
+                          formatValue={(v) => `${Math.round(v / 60)} 分钟 (${v}s)`}
+                          width="100%"
+                          onChange={(v: number | [number, number]) => {
+                            if (typeof v === 'number') {
+                              onPersonaChange({
+                                ...status.persona_config,
+                                idle_banter_after_secs: Math.round(v),
+                              });
+                            }
+                          }}
+                        />
+
+                        <Switch
+                          label="拾取新装备时主动提一句"
+                          description="需要支持拾取事件的离线遥测 Mod"
+                          value={status.persona_config.pickup_intro_enabled ?? true}
+                          labelPosition="start"
+                          labelSpacing="spread"
+                          width="100%"
+                          onChange={(checked) =>
+                            onPersonaChange({
+                              ...status.persona_config,
+                              pickup_intro_enabled: checked,
+                            })
+                          }
+                        />
+                        <Switch
                           label="防剧透模式（不剧透结局）"
                           value={status.persona_config.spoiler_policy === 'progressive_anti_trap'}
                           labelPosition="start"
@@ -1069,7 +1118,9 @@ export function ControlDeck({
                                   </HStack>
 
                                   <Text weight="semibold" size="sm">
-                                    你：{item.question}
+                                    {item.evidence_sources.includes('法环 · 主动搭话')
+                                      ? item.question
+                                      : `你：${item.question}`}
                                   </Text>
                                   <Text size="sm">
                                     {item.failure ? 'GameMate' : speaker.name}：{item.answer}

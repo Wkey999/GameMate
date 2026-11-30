@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eldenring::cs::{
-    BonfireWarpParam, CSEventFlagMan, CSFeManImp, ChrIns, ChrSet, NpcParam, SoloParam,
-    SoloParamRepository, WorldChrMan, WorldMapPointParam,
+    BonfireWarpParam, CSEventFlagMan, CSFeManImp, ChrIns, ChrSet, NpcParam, PlayerGameData,
+    SoloParam, SoloParamRepository, WorldChrMan, WorldMapPointParam,
 };
 use fromsoftware_shared::FromStatic;
 use windows_sys::Win32::Foundation::{BOOL, HINSTANCE, TRUE};
@@ -103,6 +103,71 @@ struct TelemetrySample {
     nearby_graces: Vec<NearbyGraceSample>,
     nearby_landmarks: Vec<NearbyLandmarkSample>,
     world_milestones: Option<WorldMilestonesSample>,
+    new_equipment: Vec<EquipmentPickupSample>,
+}
+
+/// 新拾取的装备实例：id 为 EquipParam* 参数 ID，cat 为类别码（0 武器 / 1 护甲 / 2 护符 / 4 道具 / 8 战灰）。
+#[derive(Clone, Copy)]
+struct EquipmentPickupSample {
+    id: u32,
+    cat: u8,
+    t: u64,
+}
+
+/// 拾取事件在负载里保留的时长：应用每 2 秒轮询一次，留 6 秒足够兜住丢帧。
+const EQUIP_ANNOUNCE_WINDOW_MS: u64 = 6000;
+const EQUIP_ANNOUNCE_MAX: usize = 8;
+
+type InventoryCounts = HashMap<(u8, u32), u32>;
+
+#[derive(Default)]
+struct InventoryTracker {
+    previous: Option<(usize, InventoryCounts)>,
+    recent: Vec<EquipmentPickupSample>,
+}
+
+impl InventoryTracker {
+    fn observe(&mut self, owner: usize, current: InventoryCounts, now: u64) -> Vec<EquipmentPickupSample> {
+        self.recent.retain(|event| now.saturating_sub(event.t) <= EQUIP_ANNOUNCE_WINDOW_MS);
+        if let Some((previous_owner, previous)) = self.previous.replace((owner, current)) {
+            if previous_owner != owner {
+                self.recent.clear();
+                return Vec::new();
+            }
+            let (_, current) = self.previous.as_ref().expect("inventory snapshot just set");
+            let mut additions: Vec<_> = current.iter()
+                .filter(|(item, count)| **count > previous.get(item).copied().unwrap_or(0))
+                .map(|(&(cat, id), _)| EquipmentPickupSample { id, cat, t: now })
+                .collect();
+            additions.sort_unstable_by_key(|event| (event.cat, event.id));
+            self.recent.extend(additions.into_iter().take(EQUIP_ANNOUNCE_MAX));
+            let old_count = self.recent.len().saturating_sub(EQUIP_ANNOUNCE_MAX);
+            self.recent.drain(..old_count);
+        }
+        self.recent.clone()
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+
+    #[test]
+    fn pickup_events_survive_polling_and_discard_a_prior_character() {
+        let mut tracker = InventoryTracker::default();
+        let original = InventoryCounts::from([((0, 1_000_000), 1)]);
+        assert!(tracker.observe(1, original.clone(), 10_000).is_empty());
+        assert!(tracker.observe(1, original.clone(), 10_500).is_empty());
+        let added = InventoryCounts::from([((0, 1_000_000), 1), ((4, 123), 1)]);
+        let first = tracker.observe(1, added.clone(), 11_000);
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].cat, first[0].id), (4, 123));
+        let repeated = tracker.observe(1, added.clone(), 13_000);
+        assert_eq!(repeated.len(), 1);
+        assert_eq!(repeated[0].t, 11_000);
+        assert!(tracker.observe(1, added, 17_001).is_empty());
+        assert!(tracker.observe(2, original, 17_500).is_empty());
+    }
 }
 
 fn now_epoch_ms() -> u64 {
@@ -302,12 +367,19 @@ fn format_sample_json(s: &TelemetrySample) -> String {
         None => "null".to_string(),
     };
 
+    let new_equipment_json: Vec<String> = s
+        .new_equipment
+        .iter()
+        .map(|p| format!("{{\"id\":{},\"cat\":{},\"t\":{}}}", p.id, p.cat, p.t))
+        .collect();
+
     format!(
-        "{{\"schema_version\":1,\"game_id\":\"elden_ring\",\"source\":\"gamemate_er_telemetry_dll\",\
+        "{{\"schema_version\":2,\"game_id\":\"elden_ring\",\"source\":\"gamemate_er_telemetry_dll\",\
          \"timestamp_ms\":{},\"map_id\":{},\"block_pos\":{},\"world_pos\":{},\"yaw\":{},\
          \"hp\":{},\"max_hp\":{},\"fp\":{},\"max_fp\":{},\"runes\":{},\"rune_memory\":{},\
          \"in_combat\":{},\"active_boss_name\":{},\"active_boss_hp_ratio\":{},\
-         \"nearby_threats\":[{}],\"nearby_graces\":[{}],\"nearby_landmarks\":[{}],\"world_milestones\":{}}}\n",
+         \"nearby_threats\":[{}],\"nearby_graces\":[{}],\"nearby_landmarks\":[{}],\
+         \"world_milestones\":{},\"new_equipment\":[{}]}}\n",
         s.timestamp_ms,
         map_id_json,
         block_pos_json,
@@ -326,6 +398,7 @@ fn format_sample_json(s: &TelemetrySample) -> String {
         graces_json.join(","),
         landmarks_json.join(","),
         milestones_json,
+        new_equipment_json.join(","),
     )
 }
 
@@ -659,7 +732,36 @@ unsafe fn enrich_params_and_markers(
     }));
 }
 
-unsafe fn sample_elden_ring_state() -> Result<(Option<TelemetrySample>, Option<String>), &'static str> {
+fn read_inventory_counts(pgd: &PlayerGameData) -> Option<InventoryCounts> {
+    let inventory = &pgd.equipment.equip_inventory_data.items_data;
+    if !pgd.is_main_player || !(1..=713).contains(&pgd.level)
+        || inventory.normal_items_len > inventory.normal_items_capacity
+        || inventory.key_items_len > inventory.key_items_capacity
+        || inventory.normal_items_capacity == 0
+        || inventory.normal_items_capacity > MAX_SANE_SET_CAPACITY
+        || inventory.key_items_capacity > MAX_SANE_SET_CAPACITY
+    {
+        return None;
+    }
+
+    let mut counts = InventoryCounts::new();
+    let normal = &inventory.normal_entries()[..inventory.normal_items_len as usize];
+    for (slots, key_items) in [(normal, false), (inventory.key_entries(), true)] {
+        for entry in slots.iter().filter_map(|slot| slot.as_option()) {
+            let category = entry.item_id.category() as u8;
+            let param = entry.item_id.param_id();
+            if param == 0 || entry.quantity == 0 || (category == 4 && !key_items) {
+                continue;
+            }
+            let base_id = if category == 0 && param >= 1_000_000 { param - param % 100 } else { param };
+            let count = counts.entry((category, base_id)).or_default();
+            *count = count.saturating_add(entry.quantity);
+        }
+    }
+    Some(counts)
+}
+
+unsafe fn sample_elden_ring_state(inventory: &mut InventoryTracker) -> Result<(Option<TelemetrySample>, Option<String>), &'static str> {
     let Ok(wcm_ptr) = WorldChrMan::instance_ptr() else {
         return Ok((None, None));
     };
@@ -824,6 +926,20 @@ unsafe fn sample_elden_ring_state() -> Result<(Option<TelemetrySample>, Option<S
         );
     }
 
+    let inventory_owner = player.player_game_data.as_ptr();
+    let counts = if map_id.is_some() && (inventory_owner as usize) >= 0x10000 {
+        read_inventory_counts(unsafe { &*inventory_owner })
+    } else {
+        None
+    };
+    let new_equipment = match counts {
+        Some(counts) => inventory.observe(inventory_owner as usize, counts, now_epoch_ms()),
+        None => {
+            *inventory = InventoryTracker::default();
+            Vec::new()
+        }
+    };
+
     Ok((
         Some(TelemetrySample {
             timestamp_ms: now_epoch_ms(),
@@ -844,6 +960,7 @@ unsafe fn sample_elden_ring_state() -> Result<(Option<TelemetrySample>, Option<S
             nearby_graces,
             nearby_landmarks,
             world_milestones,
+            new_equipment,
         }),
         diag_msg,
     ))
@@ -879,6 +996,7 @@ unsafe extern "system" fn telemetry_worker(_param: *mut c_void) -> u32 {
     let mut logged_world_ready = false;
     let mut logged_first_sample = false;
     let mut logged_panic = false;
+    let mut inventory = InventoryTracker::default();
 
     while !STOP_REQUESTED.load(Ordering::Relaxed) {
         if !logged_world_ready {
@@ -890,7 +1008,7 @@ unsafe extern "system" fn telemetry_worker(_param: *mut c_void) -> u32 {
             }
         }
 
-        match std::panic::catch_unwind(|| unsafe { sample_elden_ring_state() }) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { sample_elden_ring_state(&mut inventory) })) {
             Ok(Ok((maybe_sample, maybe_diag))) => {
                 if let Some(diag) = maybe_diag {
                     append_log(&dir, &diag);
@@ -910,10 +1028,13 @@ unsafe extern "system" fn telemetry_worker(_param: *mut c_void) -> u32 {
                     }
                     let json = format_sample_json(&s);
                     write_atomic_json(&dir, &json);
+                } else {
+                    inventory = InventoryTracker::default();
                 }
             }
-            Ok(Err(_)) => {}
+            Ok(Err(_)) => inventory = InventoryTracker::default(),
             Err(payload) => {
+                inventory = InventoryTracker::default();
                 if !logged_panic {
                     append_log(
                         &dir,

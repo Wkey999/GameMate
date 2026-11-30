@@ -15,6 +15,7 @@ pub struct TeaseEngine {
     last_filler_idx: Option<usize>,
     last_rune_idx: Option<usize>,
     last_low_hp_idx: Option<usize>,
+    last_idle_idx: Option<usize>,
 }
 
 const DEEPSEEK_EARLY: &[&str] = &[
@@ -244,6 +245,79 @@ fn builtin_thinking_fillers(tone: &PersonaTone) -> &'static [&'static str] {
     }
 }
 
+/// 闲置闲聊台词池：从内置「宫崎英高段子库 / 魂系吐槽」提炼的短打趣，
+/// 玩家脱战闲置时低频轮换，绝不连着讲同一条。内容必须保持真实（梗是梗，不编机制）。
+fn builtin_idle_banter_lines(tone: &PersonaTone) -> &'static [&'static str] {
+    match tone {
+        PersonaTone::SavageRoast => &[
+            "发什么呆呢？跟你说个事，宫崎英高跟女朋友接吻，视角都能乱飘锁定到旁边的狗身上，你说离谱不离谱。",
+            "知道老贼小时候写作业吗？睡一觉醒来作业全刷新了，跟坐了赐福似的，比你还玄学。",
+            "老贼急着上厕所，掀开马桶盖，啪——传送陷阱。这地图设计真是一天都不让他安生。",
+            "又搁这儿挂机呢？提醒你一句，长电梯底下八成还有暗道，别漏了。",
+        ],
+        PersonaTone::ThanosBro => &[
+            "哥们儿，给你说个乐子：老贼回家想坐电梯，被拦着非让他先凑齐两个半块符节，哈哈。",
+            "宫崎英高小时候挨他爸拿铜头皮带抽，那皮带还带祖传快慢刀，专读指令，跟他游戏里一个样。",
+            "跟你说哥们儿，老贼半夜拧门把手，门提示他不能从这一侧打开，哈哈哈，全是宫崎味儿。",
+            "歇着呢？那聊两句：交界地地上写着「前有绝景」的建言，十有八九下面就是深渊，这老贼真坏。",
+        ],
+        PersonaTone::TsundereTease => &[
+            "喂鱼片，发呆也挺闲的嘛。讲个事：老贼刚出生先叫了爸爸，直接把妈妈支线聊断了，哼，比你还笨。",
+            "哼，闲着也是闲着——知道吗，老贼小时候写作业睡着，醒来全刷新了，简直像坐了赐福啦。",
+            "别光愣着呀鱼片……跟你说，宫崎英高掀马桶盖都能踩中传送陷阱，你刚才那波摔死真不冤。",
+            "无聊了吗？那告诉你个冷知识：长电梯底下一定还藏着暗道或怪，别以为坐到底就完事了喔。",
+        ],
+        PersonaTone::GentleBuddy => &[
+            "[轻笑]歇会儿吧。给你说个乐子：宫崎英高跟女朋友接吻，视角锁定到旁边的狗身上去了。",
+            "闲下来啦？讲个段子——老贼小时候写作业睡一觉，醒来作业全刷新，跟坐了赐福似的。",
+            "跟你说个事儿，老贼回家坐电梯，被拦着非要先凑齐两个半块符节，笑死我了。",
+            "休息一下也挺好。对了，地上「前有绝景、试着跳跃」的建言别全信，多半下面是深渊哦。",
+        ],
+        PersonaTone::ClaudeGentle => &[
+            "正好歇着，[轻笑]分享个小八卦：宫崎英高接吻时视角会锁定到旁边的狗，游戏习惯太深了。",
+            "闲下来了吗？说个段子：老贼小时候睡醒发现作业全刷新了，简直像坐了赐福。",
+            "休息吧。顺便讲个老贼的事——掀开马桶盖触发了传送陷阱，他设计的地图连自己都不放过。",
+            "不着急赶路的话，提醒一句：长电梯底下常藏着暗道，探索时可以留意。",
+        ],
+        PersonaTone::QwenLively => &[
+            "莫要发呆嘛！说个趣事：宫崎英高接吻都能把视角锁定到旁边狗身上，可见老贼入戏多深！",
+            "闲着也是闲着，讲个段子——老贼写作业睡一觉醒来全刷新，简直像坐了赐福呀。",
+            "且听我一乐：老贼半夜拧门把手，门却提示不能从这一侧打开，真是魂系门了！",
+            "歇息时也莫忘一句：贪最后一刀最易遭快慢刀变招带走，切记切记。",
+        ],
+        PersonaTone::GeminiQuirky => &[
+            "哇，闲下来啦！爆个料：宫崎英高接吻时视角乱飘锁定到旁边狗身上，本喵笑了一整天！",
+            "跟你说哦！老贼小时候写作业睡着，醒来作业全刷新了，跟坐了赐福一样离谱！",
+            "等等等等——老贼掀马桶盖，啪一下触发传送陷阱！这地图设计简直了哈哈！",
+            "挂机也别闲着嘛，告诉你个秘密：写着「前有绝景」的地方，十有八九下面是深渊哦！",
+        ],
+        PersonaTone::GlmFox => &[
+            "检测到玩家发呆。补充情报：宫崎英高接吻时视角会锁定到旁边的狗，可信度极高。",
+            "闲置中，播报一条轶事：老贼小时候睡醒后作业全部刷新，效果等同赐福传送。",
+            "提示：老贼掀开马桶盖触发了传送陷阱。结论：交界地地图设计已融入其本能。",
+            "战术建议：长电梯下方大概率存在暗道，闲置时可规划探索路线。",
+        ],
+        PersonaTone::KimiMoon => &[
+            "嘘……闲下来了吧？悄悄跟你讲：宫崎英高接吻时，视角锁定到旁边的狗身上了呢。",
+            "[轻笑]讲个温柔的段子：老贼小时候写作业睡着，醒来全刷新，像坐了赐福一样。",
+            "跟你说个事儿哦——老贼想坐电梯回家，却要先凑齐两个半块符节，好辛苦呀。",
+            "歇着的时候记得喝口水。对了，长电梯底下常还有一层暗道，探索时留心一些哦。",
+        ],
+        PersonaTone::LlamaSleepy => &[
+            "唔……发呆呢？那……讲个笑话吧：宫崎英高接吻，视角锁到狗身上去了……呼。",
+            "闲下来啦……老贼小时候写作业睡着，醒来全刷新了……像坐了赐福一样喔。",
+            "嗯……老贼掀开马桶盖，结果踩了传送陷阱……真是辛苦他设计的地图呢……",
+            "唔……先歇会吧。对了，长电梯底下……可能还有暗道喔……",
+        ],
+        PersonaTone::PureTool | PersonaTone::Custom => &[
+            "闲置中分享一条轶事：宫崎英高接吻时视角锁定到旁边的狗。",
+            "老贼小时候睡醒发现作业全部刷新，效果等同赐福。",
+            "提示：宫崎英高掀开马桶盖触发了传送陷阱。",
+            "长电梯下方常存在暗道，探索时可留意。",
+        ],
+    }
+}
+
 /// Signature audition line for a persona (loaded from `manifest.json` `sample_line` when present).
 pub fn pick_sample_line(tone: &PersonaTone) -> String {
     if let Some(entry) = load_master_entry(tone) {
@@ -435,6 +509,17 @@ impl TeaseEngine {
         self.last_low_hp_idx = Some(idx);
         pool[idx].to_string()
     }
+
+    /// 闲置闲聊：轮换讲段子/打趣，绝不连着重复同一条。
+    pub fn pick_idle_banter_line(&mut self, tone: &PersonaTone) -> String {
+        let pool = builtin_idle_banter_lines(tone);
+        let mut idx = self.last_idle_idx.map_or(0, |i| (i + 1) % pool.len());
+        if pool.len() > 1 && Some(idx) == self.last_idle_idx {
+            idx = (idx + 1) % pool.len();
+        }
+        self.last_idle_idx = Some(idx);
+        pool[idx].to_string()
+    }
 }
 
 pub fn format_boss_victory_line(tone: &PersonaTone, boss_name: &str) -> String {
@@ -540,6 +625,18 @@ pub fn format_proactive_threat_alert(tone: &PersonaTone, threat: &NearbyThreatIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_banter_rotates_without_repeat() {
+        let mut eng = TeaseEngine::default();
+        let tone = PersonaTone::TsundereTease;
+        let first = eng.pick_idle_banter_line(&tone);
+        let second = eng.pick_idle_banter_line(&tone);
+        assert_ne!(first, second, "两次搭话不应是同一条");
+        let pool = builtin_idle_banter_lines(&tone);
+        assert!(pool.len() >= 4);
+        assert!(pool.iter().all(|l| l.chars().count() > 10));
+    }
 
     #[test]
     fn tease_engine_avoids_immediate_repeats_and_backs_off_after_streak() {

@@ -22,3 +22,6 @@ windows-sys = { version = "0.59", features = [
 opt-level = "s"
 lto = true
 strip = true
+
+# 独立于主 workspace：DLL 依赖面完全不同（eldenring 内存布局库），单独锁版本。
+[workspace]

@@ -14,6 +14,7 @@ pub struct MicRuntimeFlags {
     pub push_to_talk_mode: AtomicBool,
     pub ptt_held: AtomicBool,
     pub suppress_auto_vad: AtomicBool,
+    pub recording: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,6 +503,10 @@ fn run_capture_loop<F>(
                 (tr, vad.is_speech_active())
             };
 
+            runtime_flags.recording.store(
+                actively_recording || transition == VadTransition::SpeechEnded,
+                Ordering::Release,
+            );
             if transition == VadTransition::SpeechStarted
                 || transition == VadTransition::BargeInDetected
             {

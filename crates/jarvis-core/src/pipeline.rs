@@ -82,6 +82,13 @@ pub struct JarvisRuntime {
     prev_discovered_graces: Arc<Mutex<HashMap<i32, bool>>>,
     last_grace_alert_at: Arc<Mutex<Option<Instant>>>,
     last_low_hp_alert_at: Arc<Mutex<Option<Instant>>>,
+    /// 最近一次「活跃」时刻（用户提问 / 任何语音播报都会刷新），闲置闲聊的计时基准。
+    last_activity_at: Arc<Mutex<Instant>>,
+    last_pickup_event_ms: Arc<Mutex<u64>>,
+    proactive_speech_generation: Arc<AtomicU64>,
+    last_pickup_announce_at: Arc<Mutex<Option<Instant>>>,
+    /// 刚拾取的装备上下文（类别, param_id, 时刻）：玩家追问「讲讲」时注入问题。
+    pending_pickup: Arc<Mutex<Option<(crate::telemetry::EquipmentPickup, Instant)>>>,
 }
 
 struct FlagResetGuard(Arc<AtomicBool>);
@@ -629,6 +636,11 @@ impl JarvisRuntime {
             prev_discovered_graces: Arc::new(Mutex::new(HashMap::new())),
             last_grace_alert_at: Arc::new(Mutex::new(None)),
             last_low_hp_alert_at: Arc::new(Mutex::new(None)),
+            last_activity_at: Arc::new(Mutex::new(Instant::now())),
+            last_pickup_event_ms: Arc::new(Mutex::new(0)),
+            proactive_speech_generation: Arc::new(AtomicU64::new(0)),
+            last_pickup_announce_at: Arc::new(Mutex::new(None)),
+            pending_pickup: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -772,6 +784,9 @@ impl JarvisRuntime {
                         *runtime.prev_telemetry_runes.lock().await = None;
                         *runtime.prev_active_boss.lock().await = None;
                         runtime.prev_discovered_graces.lock().await.clear();
+                        *runtime.last_activity_at.lock().await = Instant::now();
+                        *runtime.pending_pickup.lock().await = None;
+                        *runtime.last_pickup_event_ms.lock().await = now_epoch_ms();
                     }
                     if pending_launch.as_ref().is_some_and(|(pid, _, at)| {
                         Some(*pid) != proc_snap.attached_pid || at.elapsed() > Duration::from_secs(8)
@@ -1069,7 +1084,7 @@ impl JarvisRuntime {
                     };
                     if should_check_death && died {
                         *runtime.death_streak_frames.lock().await = 0;
-                        runtime.trigger_death_tease(tone, cooldown_secs, false).await;
+                        runtime.trigger_death_tease(tone.clone(), cooldown_secs, false).await;
                     }
                 } else if should_check_death {
                     *runtime.prev_telemetry_hp.lock().await = None;
@@ -1087,7 +1102,7 @@ impl JarvisRuntime {
                         *streak = streak.saturating_add(1);
                         if *streak == 2 {
                             drop(streak);
-                            runtime.trigger_death_tease(tone, cooldown_secs, false).await;
+                            runtime.trigger_death_tease(tone.clone(), cooldown_secs, false).await;
                         }
                     } else {
                         *streak = 0;
@@ -1095,6 +1110,13 @@ impl JarvisRuntime {
                 } else {
                     *runtime.prev_telemetry_hp.lock().await = None;
                     *runtime.death_streak_frames.lock().await = 0;
+                }
+
+                if running_attached
+                    && let Some(tel) = fresh_tel.as_ref()
+                    && !tel.in_combat && tel.hp.is_some_and(|hp| hp > 0)
+                {
+                    runtime.maybe_speak_elden_ring_proactive(tel).await;
                 }
 
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1196,6 +1218,88 @@ impl JarvisRuntime {
         self.speak_with_ducking(&line, true).await;
     }
 
+    async fn maybe_speak_elden_ring_proactive(&self, tel: &crate::telemetry::LiveTelemetrySnapshot) {
+        let mut status = self.state.write().await;
+        if !proactive_voice_ready(&status, &self.mic_flags, self.qa_in_flight.load(Ordering::Acquire)) {
+            return;
+        }
+        let mut activity = self.last_activity_at.lock().await;
+        if activity.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        let persona = &status.persona_config;
+        let pickup = if persona.pickup_intro_enabled {
+            let mut last_event = self.last_pickup_event_ms.lock().await;
+            let latest = tel.new_equipment.iter().max_by_key(|pickup| pickup.observed_at_ms)
+                .filter(|pickup| pickup.observed_at_ms > *last_event);
+            if let Some(pickup) = latest {
+                *last_event = pickup.observed_at_ms;
+                if allow_debounced(&self.last_pickup_announce_at, 12).await {
+                    Some(pickup)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let tone = persona.tone.clone();
+        let (prefix, label, line) = if let Some(pickup) = pickup {
+            let item = pickup_item(pickup);
+            let label = format!("（拾取新{}）", pickup.category);
+            let line = match item {
+                Some(item) => format!("刚拿到「{}」。想听它有什么用，就说「讲讲刚捡到的」。", item.name),
+                None => format!("刚拿到新的{}。想知道具体用途，可以把背包里的详情发给我。", pickup.category),
+            };
+            *self.pending_pickup.lock().await = Some((pickup.clone(), Instant::now()));
+            ("pickup", label, line)
+        } else if persona.idle_banter_enabled
+            && activity.elapsed() >= Duration::from_secs(persona.idle_banter_after_secs.clamp(60, 900).into())
+        {
+            let line = self.tease_engine.lock().await.pick_idle_banter_line(&tone);
+            ("idle", "（闲置搭话）".to_owned(), line)
+        } else {
+            return;
+        };
+        // Recheck input after the small amount of preparation. A real question may have arrived.
+        if !proactive_voice_ready(&status, &self.mic_flags, self.qa_in_flight.load(Ordering::Acquire)) {
+            return;
+        }
+        *activity = Instant::now();
+        let initial_generation = self.speech_generation.load(Ordering::SeqCst);
+        let api = companion_tts_config(status.advanced_settings.api.clone(), &status.persona_config);
+        status.voice_phase = VoicePhase::PreparingSpeech;
+        self.proactive_speech_generation.store(initial_generation.wrapping_add(1), Ordering::Release);
+        let timing = Arc::new(ReplyTiming::new(Instant::now(), None));
+        self.insert_qa_record(&mut status, QaEvidenceRecord {
+            id: format!("{prefix}-{}", now_epoch_ms()),
+            timestamp_ms: now_epoch_ms(),
+            question: label,
+            answer: line.clone(),
+            screenshot_thumb_path: None,
+            evidence_sources: vec!["法环 · 主动搭话".to_string()],
+            first_token_ms: 0,
+            refused: false,
+            failure: None,
+            news_references: Vec::new(),
+            persona_tone: Some(tone.clone()),
+            latency: None,
+        });
+        let request = make_tts_request_from_config(api, tone, "", true);
+        let tx = self.spawn_streaming_tts_consumer(initial_generation, request, timing);
+        let _ = tx.send(line);
+    }
+
+    async fn yield_proactive_speech_to_player(&self) {
+        let queued = self.proactive_speech_generation.swap(0, Ordering::AcqRel);
+        let current = self.speech_generation.load(Ordering::SeqCst);
+        if queued != 0 && (queued == current || queued == current.wrapping_add(1)) {
+            self.interrupt_active_speech().await;
+        }
+    }
+
     async fn sync_save_snapshot(&self, game_id: &str) {
         let save_cfg = {
             let guard = self.state.read().await;
@@ -1248,6 +1352,9 @@ impl JarvisRuntime {
                     return Err(command_failure("mic_unavailable", err));
                 }
                 *session_slot = Some(session);
+                self.mic_flags.recording.store(false, Ordering::Release);
+                *self.last_activity_at.lock().await = Instant::now();
+                *self.last_pickup_event_ms.lock().await = now_epoch_ms();
                 let mut guard = self.state.write().await;
                 guard.running = true;
                 guard.voice_phase = VoicePhase::Listening;
@@ -1263,6 +1370,7 @@ impl JarvisRuntime {
                     session.stop();
                 }
                 self.state.write().await.running = false;
+                *self.pending_pickup.lock().await = None;
                 self.interrupt_active_speech().await;
                 self.stop_mic_monitor().await;
                 let mut guard = self.state.write().await;
@@ -1421,6 +1529,7 @@ impl JarvisRuntime {
                 guard.conversation_archives = memory.archives();
                 guard.conversation_turns = memory.turn_count(&scope);
                 guard.memory_suggestion = None;
+                *self.pending_pickup.lock().await = None;
                 let _ = self.events_tx.send(CoreEvent::ConversationChanged {
                     conversation_revision: guard.conversation_revision,
                     conversation_turns: guard.conversation_turns,
@@ -1807,6 +1916,7 @@ impl JarvisRuntime {
 
     fn cancel_active_reply(&self) {
         self.speech_generation.fetch_add(1, Ordering::SeqCst);
+        self.proactive_speech_generation.store(0, Ordering::Release);
         self.mic_flags
             .suppress_auto_vad
             .store(false, Ordering::Relaxed);
@@ -1920,6 +2030,10 @@ impl JarvisRuntime {
         voice_input: Option<(String, u32, u64)>,
         input_ended_at: Instant,
     ) {
+        *self.last_activity_at.lock().await = Instant::now();
+        if voice_input.is_none() {
+            self.yield_proactive_speech_to_player().await;
+        }
         let interrupts = self.qa_interrupts.subscribe();
         let initial_speech_gen = self.speech_generation.load(Ordering::SeqCst);
         if voice_input.as_ref().is_some_and(|(_, _, generation)| *generation != initial_speech_gen) {
@@ -2202,6 +2316,19 @@ impl JarvisRuntime {
             }
         }
 
+        let pickup_reply = if attached_game_id == Some("elden_ring") && attached_image.is_none()
+            && !explicit_lookup && question_touches_pickup(&cleaned_question)
+        {
+            let pending = self.pending_pickup.lock().await;
+            pending.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(180))
+                .map(|(pickup, _)| match pickup_item(pickup) {
+                    Some(item) if !item.effect.trim().is_empty() => format!("「{}」是{}。{}", item.name, pickup.category, item.effect),
+                    Some(item) => format!("刚提到的是「{}」。手头还没有它的用途资料。", item.name),
+                    None => "我能确认你刚拿到了新东西。打开背包把名称告诉我，或者发装备详情截图，我再帮你看。".to_string(),
+                })
+        } else {
+            None
+        };
         let mut sources: Vec<String> = Vec::new();
         if attached_image.is_some() {
             sources.push("聊天图片".to_string());
@@ -2244,6 +2371,7 @@ impl JarvisRuntime {
         };
         let npc_lookup = matches!(npc_question, Some(NpcQuestion::Search(_) | NpcQuestion::IdentifyImage));
         let local_guide = if attached_game_id == Some("elden_ring") && attached_image.is_none()
+            && pickup_reply.is_none()
             && npc_question.is_none()
             && !patch_check && news_topic.is_none()
         {
@@ -2254,7 +2382,7 @@ impl JarvisRuntime {
         } else {
             None
         };
-        let rag_hits = if look_up_guide && local_guide.is_none() && npc_question.is_none() {
+        let rag_hits = if look_up_guide && pickup_reply.is_none() && local_guide.is_none() && npc_question.is_none() {
             let idx = self.rag_index.read().await;
             match idx.search(Some("elden_ring"), &rag_query, 3) {
                 RagSearchResult::Matched(hits) => {
@@ -2270,7 +2398,10 @@ impl JarvisRuntime {
         };
 
         let is_local_guide = local_guide.is_some();
-        let fact_answer = local_guide
+        let fact_answer = pickup_reply.map(|answer| {
+            sources.push("法环 · 装备拾取提示".to_string());
+            answer
+        }).or(local_guide)
             .or_else(|| hoarfrost_pickup_answer(&cleaned_question, &rag_hits));
         if let Some(answer) = fact_answer {
             if is_local_guide {
@@ -2726,7 +2857,7 @@ impl JarvisRuntime {
         let requires_live_context = record.refused
             || record.evidence_sources.iter().any(|source| source == "法环 · 本周目王城")
             || record.evidence_sources.iter().any(|source| source == "法环 · 实况判断")
-            || record.evidence_sources.iter().any(|source| source == "法环 · NPC 待查证")
+            || record.evidence_sources.iter().any(|source| source == "法环 · NPC 待查证" || source == "法环 · 装备拾取提示")
             || (record.news_references.is_empty() && record.evidence_sources.iter().any(|source| source == "聊天图片"))
             || (record.screenshot_thumb_path.is_some() && has_visual_cue(&record.question))
             || is_spatial_or_local_turn(&record.question, &record.answer);
@@ -2860,6 +2991,8 @@ impl JarvisRuntime {
         if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
             return;
         }
+        let _ = self.proactive_speech_generation.compare_exchange(speech_gen, 0, Ordering::AcqRel, Ordering::Acquire);
+        *self.last_activity_at.lock().await = Instant::now();
         self.mic_flags
             .suppress_auto_vad
             .store(false, Ordering::Relaxed);
@@ -3208,6 +3341,8 @@ impl JarvisRuntime {
     }
 
     async fn speak_with_ducking(&self, text: &str, persistent_cache: bool) {
+        // 任何语音播报都算一次「活跃」：闲置闲聊靠它自然拉开两次搭话的间隔。
+        *self.last_activity_at.lock().await = Instant::now();
         let speech_gen = self.begin_speaking_with_ducking().await;
         let base_req = self.build_tts_request(text, persistent_cache).await;
         let chunks = if persistent_cache {
@@ -3355,8 +3490,19 @@ impl JarvisRuntime {
                     });
                 }
 
-                if transition == VadTransition::BargeInDetected {
-                    runtime.interrupt_active_speech().await;
+                match transition {
+                    VadTransition::BargeInDetected => {
+                        *runtime.last_activity_at.lock().await = Instant::now();
+                        runtime.interrupt_active_speech().await;
+                    }
+                    VadTransition::SpeechStarted => {
+                        *runtime.last_activity_at.lock().await = Instant::now();
+                        runtime.yield_proactive_speech_to_player().await;
+                    }
+                    VadTransition::SpeechEnded => {
+                        *runtime.last_activity_at.lock().await = Instant::now();
+                    }
+                    _ => {}
                 }
 
                 if transition == VadTransition::SpeechEnded {
@@ -3494,6 +3640,37 @@ fn command_failure(code: &'static str, err: String) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pickup_followup_requires_an_explicit_recent_reference() {
+        assert!(question_touches_pickup("讲讲刚捡到的"));
+        assert!(question_touches_pickup("刚拿到的护符有什么用？"));
+        assert!(!question_touches_pickup("它好不好用"));
+        assert!(!question_touches_pickup("这把武器怎么配战灰"));
+    }
+
+    #[test]
+    fn proactive_voice_yields_to_user_input_and_requires_elden_ring() {
+        let runtime = JarvisRuntime::new();
+        let mut status = runtime.state.try_read().unwrap().clone();
+        status.running = true;
+        status.voice_phase = VoicePhase::Listening;
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, false));
+        status.game_status = GameAttachStatus::Attached {
+            game_id: "elden_ring".into(), display_name: "艾尔登法环".into(), save_tier: String::new(),
+        };
+        assert!(proactive_voice_ready(&status, &runtime.mic_flags, false));
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, true));
+        runtime.mic_flags.recording.store(true, Ordering::Release);
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, false));
+        runtime.mic_flags.recording.store(false, Ordering::Release);
+        status.voice_phase = VoicePhase::Transcribing;
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, false));
+        status.voice_phase = VoicePhase::Listening;
+        status.coop_voice_active = true;
+        status.audio_config.auto_protect_coop_voice = true;
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, false));
+    }
 
     #[test]
     fn custom_companion_voice_is_used_only_when_the_custom_slot_is_active() {
@@ -4483,6 +4660,7 @@ mod tests {
             nearby_graces: Vec::new(),
             nearby_landmarks: Vec::new(),
             world_milestones: None,
+            new_equipment: Vec::new(),
             summary_line: String::new(),
         };
 
@@ -4601,6 +4779,30 @@ async fn allow_debounced(slot: &Mutex<Option<Instant>>, cooldown_secs: u64) -> b
         *guard = Some(now);
     }
     ok
+}
+
+fn proactive_voice_ready(status: &SnapshotStatus, mic: &MicRuntimeFlags, qa_in_flight: bool) -> bool {
+    status.running
+        && matches!(&status.game_status, GameAttachStatus::Attached { game_id, .. } if game_id == "elden_ring")
+        && status.voice_phase == VoicePhase::Listening
+        && !qa_in_flight
+        && !mic.recording.load(Ordering::Acquire)
+        && !mic.ptt_held.load(Ordering::Relaxed)
+        && !(status.coop_voice_active && status.audio_config.auto_protect_coop_voice)
+}
+
+fn pickup_item(pickup: &crate::telemetry::EquipmentPickup) -> Option<crate::brain::item_db::ItemEntry> {
+    let item_db = crate::brain::item_db::item_by_param_id;
+    let base_id = crate::telemetry::equipment_announce_key(pickup.category, pickup.item_id);
+    item_db(pickup.item_id, pickup.category).or_else(|| {
+        (base_id != pickup.item_id).then(|| item_db(base_id, pickup.category)).flatten()
+    })
+}
+
+/// Only follow an explicit reference to the pickup, not generic words like "it" or "weapon".
+fn question_touches_pickup(question: &str) -> bool {
+    ["刚捡", "刚拿到", "刚拾取", "刚获得", "刚得到"].iter().any(|cue| question.contains(cue))
+        && ["讲讲", "介绍", "作用", "什么用", "好用", "怎么样", "是什么"].iter().any(|cue| question.contains(cue))
 }
 
 fn detect_boss_defeated(

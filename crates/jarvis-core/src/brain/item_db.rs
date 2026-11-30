@@ -12,6 +12,10 @@ pub struct ItemEntry {
     pub name: String,
     pub kind: String,
     pub effect: String,
+    /// 游戏内 param ID（同 EquipParam* 表）。基础图鉴不带 ID；
+    /// 外部热更新包可用 `id` 字段把拾取事件接到具体条目上。
+    #[serde(default)]
+    pub id: Option<u32>,
 }
 
 static ITEMS: OnceLock<RwLock<Vec<ItemEntry>>> = OnceLock::new();
@@ -104,6 +108,24 @@ pub fn reload_from_disk() -> usize {
         *g = fresh;
     }
     count
+}
+
+/// 按 param ID 查图鉴条目（武器升级的 +等级 ID 会先折算回基础 ID）。
+/// 命中优先取「kind 类别一致」的条目，避免同名不同类混淆。
+pub fn item_by_param_id(param_id: u32, category: &str) -> Option<ItemEntry> {
+    let items = store().read().ok()?;
+    items.iter().find(|e| e.id == Some(param_id) && kind_matches(&e.kind, category)).cloned()
+}
+
+fn kind_matches(entry_kind: &str, category: &str) -> bool {
+    match category {
+        "武器" => entry_kind.contains("武器") || entry_kind.contains("盾"),
+        "护甲" => entry_kind.contains("甲") || entry_kind.contains("头盔"),
+        "护符" => entry_kind.contains("护符"),
+        "战灰" => entry_kind.contains("战灰") || entry_kind.contains("战技"),
+        "道具" => entry_kind.contains("道具"),
+        _ => false,
+    }
 }
 
 fn item_match_span(entry: &ItemEntry, text: &str) -> Option<String> {

@@ -204,6 +204,18 @@ fn default_proactive_radar_range_m() -> u32 {
     115
 }
 
+fn default_idle_banter_enabled() -> bool {
+    true
+}
+
+fn default_idle_banter_after_secs() -> u32 {
+    300
+}
+
+fn default_pickup_intro_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomCompanion {
     pub name: String,
@@ -236,6 +248,15 @@ pub struct PersonaConfig {
     pub proactive_radar_enabled: bool,
     #[serde(default = "default_proactive_radar_range_m")]
     pub proactive_radar_range_m: u32,
+    /// 闲置主动搭话（打趣/讲段子）：脱战闲置超过阈值后低频轮换，绝不连讲同一条。
+    #[serde(default = "default_idle_banter_enabled")]
+    pub idle_banter_enabled: bool,
+    /// 闲置多久后开始搭话（秒）。搭话本身会刷新活跃计时，所以这也是两次搭话的最小间隔。
+    #[serde(default = "default_idle_banter_after_secs")]
+    pub idle_banter_after_secs: u32,
+    /// 拾取新装备时主动搭一句（想知道来头可追问）。
+    #[serde(default = "default_pickup_intro_enabled")]
+    pub pickup_intro_enabled: bool,
 }
 
 impl PersonaConfig {
@@ -260,6 +281,9 @@ impl Default for PersonaConfig {
             death_tease_cooldown_secs: 300,
             proactive_radar_enabled: true,
             proactive_radar_range_m: 115,
+            idle_banter_enabled: true,
+            idle_banter_after_secs: 300,
+            pickup_intro_enabled: true,
         }
     }
 }

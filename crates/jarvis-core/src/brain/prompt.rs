@@ -889,6 +889,7 @@ mod tests {
             nearby_landmarks: Vec::new(),
             world_milestones: None,
             summary_line: "实时定位：亚坛高原 / 王城外围（m60_42_50_00）".to_string(),
+            new_equipment: Vec::new(),
         });
         let prompt = build_system_prompt(&status, &[], &[], false, "我现在在哪？");
 
@@ -959,6 +960,7 @@ mod tests {
                 cleared: false,
             }],
             summary_line: "实时定位：王城外围深处 · 王城北侧城墙外（m60_43_53_00）".to_string(),
+            new_equipment: Vec::new(),
             world_milestones: None,
         });
         let prompt = build_system_prompt(&status, &[], &[], false, "这附近有没有赐福？");
@@ -1010,6 +1012,7 @@ mod tests {
             nearby_landmarks: Vec::new(),
             world_milestones: None,
             summary_line: "实时定位：王城外围深处".to_string(),
+            new_equipment: Vec::new(),
         });
 
         let prompt = build_system_prompt(&status, &[], &[], false, "龙装大树守卫弱什么，怎么打？");
@@ -1051,6 +1054,7 @@ mod tests {
                 ..Default::default()
             }),
             summary_line: "实时定位：格密尔火山 / 火山官邸（m16_00_00_00）".to_string(),
+            new_equipment: Vec::new(),
         });
 
         let prompt = build_system_prompt(&status, &[], &[], false, "米莉森支线会断吗？");
@@ -1112,6 +1116,7 @@ mod tests {
                 ..Default::default()
             }),
             summary_line: "实时定位：王城罗德尔（m11_00_00_00）".to_string(),
+            new_equipment: Vec::new(),
         });
 
         let prompt = build_system_prompt(&status, &[], &[], false, "这门后是什么boss?");

@@ -150,6 +150,20 @@ pub struct RawTelemetryPayload {
     pub nearby_landmarks: Vec<RawNearbyLandmark>,
     #[serde(default)]
     pub world_milestones: Option<WorldMilestonesSnapshot>,
+    /// Mod 侧检测到的新拾取装备（武器/护甲/护符/战灰），按采集窗口内去重后上报。
+    #[serde(default)]
+    pub new_equipment: Vec<RawEquipmentPickup>,
+}
+
+/// Mod 上报的拾取装备：`id` 为游戏内 param ID（同 EquipParam* 表），`cat` 为
+/// EquipParam 类别（0=武器 1=护甲 2=护符 4=道具 8=战灰）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RawEquipmentPickup {
+    pub id: u32,
+    #[serde(default)]
+    pub cat: u8,
+    #[serde(default)]
+    pub t: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -215,7 +229,48 @@ pub struct LiveTelemetrySnapshot {
     pub nearby_landmarks: Vec<NearbyLandmarkInfo>,
     #[serde(default)]
     pub world_milestones: Option<WorldMilestonesSnapshot>,
+    /// 本帧 Mod 上报的新拾取装备（应用侧按 session 去重后再播报）。
+    /// 仅在应用内部消费，不进前端快照，故跳过序列化。
+    #[serde(skip, default)]
+    pub new_equipment: Vec<EquipmentPickup>,
     pub summary_line: String,
+}
+
+/// 应用侧拾取装备：类别已归一为可读标签。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EquipmentPickup {
+    pub item_id: u32,
+    /// 武器 / 护甲 / 护符 / 战灰 / 道具
+    pub category: &'static str,
+    pub observed_at_ms: u64,
+}
+
+impl EquipmentPickup {
+    fn from_raw(raw: RawEquipmentPickup) -> Option<Self> {
+        let category = match raw.cat {
+            0 => "武器",
+            1 => "护甲",
+            2 => "护符",
+            8 => "战灰",
+            4 => "道具",
+            _ => return None,
+        };
+        Some(Self {
+            item_id: raw.id,
+            category,
+            observed_at_ms: raw.t,
+        })
+    }
+}
+
+/// 拾取播报用的归一键：武器 ID 带 +等级 后缀（如 1000025 = 匕首+25），
+/// 升级不应当成新装备反复播报，这里折算回基础 ID。
+pub(crate) fn equipment_announce_key(category: &str, item_id: u32) -> u32 {
+    if category == "武器" && item_id >= 1_000_000 {
+        item_id - item_id % 100
+    } else {
+        item_id
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -615,6 +670,14 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
         nearby_graces,
         nearby_landmarks,
         world_milestones: payload.world_milestones,
+        new_equipment: payload
+            .new_equipment
+            .iter()
+            .filter(|p| p.id != 0 && p.t != 0 && p.t <= payload.timestamp_ms
+                && now_ms.saturating_sub(p.t) <= TELEMETRY_MAX_AGE_MS)
+            .filter_map(|p| EquipmentPickup::from_raw(*p))
+            .take(8)
+            .collect(),
         summary_line,
     })
 }
@@ -628,6 +691,45 @@ pub fn read_fresh_telemetry(game_id: &str, now_ms: u64) -> Option<LiveTelemetryS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_new_equipment_into_labeled_pickups() {
+        let now = 1_795_800_000_000u64;
+        let raw = r#"{
+            "schema_version": 2,
+            "game_id": "elden_ring",
+            "timestamp_ms": 1795799998500,
+            "new_equipment": [
+                {"id": 2180000, "cat": 0, "t": 1795799998000},
+                {"id": 3020000, "cat": 2, "t": 1795799998001},
+                {"id": 4000000, "cat": 8, "t": 1795799998002},
+                {"id": 123, "cat": 4, "t": 1795799993000},
+                {"id": 124, "cat": 4, "t": 1795799999000},
+                {"id": 125, "cat": 7, "t": 1795799998003}
+            ]
+        }"#;
+        let snap = parse_telemetry_json(raw, now).expect("payload should parse");
+        let eq = &snap.new_equipment;
+        assert_eq!(eq.len(), 3);
+        assert_eq!(eq[0].category, "武器");
+        assert_eq!(eq[0].item_id, 2180000);
+        assert_eq!(eq[1].category, "护符");
+        assert_eq!(eq[2].category, "战灰");
+        // 旧版负载（无该字段）也要能解析。
+        let legacy = format!(
+            r#"{{"schema_version":1,"game_id":"elden_ring","timestamp_ms":{}}}"#,
+            now - 500
+        );
+        let snap = parse_telemetry_json(&legacy, now).expect("legacy payload should parse");
+        assert!(snap.new_equipment.is_empty());
+    }
+
+    #[test]
+    fn weapon_upgrade_levels_collapse_into_base_id() {
+        assert_eq!(equipment_announce_key("武器", 1_000_025), 1_000_000);
+        assert_eq!(equipment_announce_key("护符", 3_020_000), 3_020_000);
+        assert_eq!(equipment_announce_key("战灰", 4_000_000), 4_000_000);
+    }
 
     #[test]
     fn parses_fresh_telemetry_and_resolves_m39_and_m60_regions() {

@@ -15,7 +15,8 @@
 
 ### 第 2 步：放入 DLL 并配置 `config_eldenring.toml`
 1. 把本目录下的产物复制到 `ModEngine 2` 文件夹：
-   - 源路径：`D:\game\gamemate-er-mod\target\release\gamemate_er_telemetry.dll`
+   - 从本仓库根目录编译：`cargo build --manifest-path mod/Cargo.toml --release --locked`
+   - 源路径：`mod/target/release/gamemate_er_telemetry.dll`
    - 目标路径：`D:\ModEngine2\gamemate_er_telemetry.dll`
 2. 用记事本打开 `D:\ModEngine2\config_eldenring.toml`，在 `[modengine]` 下加入一行（参考同目录下的 `config_eldenring.example.toml`）：
    ```toml
@@ -30,3 +31,9 @@
 3. 若未亮起，请查看日志和实时帧目录：
    - 日志文件：`%LOCALAPPDATA%\GameJarvis\telemetry\mod.log`
    - 遥测数据：`%LOCALAPPDATA%\GameJarvis\telemetry\elden_ring.json`
+
+## 法环主动搭话
+
+- 在伴随主台开启语音伴随后，可分别调整「闲置时主动搭话」和「拾取新装备时主动提一句」。两项都需要新鲜的离线遥测，脱战且麦克风空闲时才会触发。
+- 拾取提示需要遥测协议 v2，读取本机角色的背包变化。同批装备只提醒一件。图鉴未收录物品 ID 时，只报物品类别，可以用名称或详情截图继续问。
+- 旧协议仍可用于地图等既有功能。拾取提示只处理装备和背包关键道具栏的物品，普通消耗品不参与。

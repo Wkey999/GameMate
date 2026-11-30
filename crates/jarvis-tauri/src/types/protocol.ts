@@ -52,6 +52,9 @@ export interface PersonaConfig {
   death_tease_cooldown_secs: number;
   proactive_radar_enabled?: boolean;
   proactive_radar_range_m?: number;
+  idle_banter_enabled?: boolean;
+  idle_banter_after_secs?: number;
+  pickup_intro_enabled?: boolean;
 }
 
 export interface ApiProviderConfig {
