@@ -42,6 +42,10 @@ def parse_heading(line: str):
     m = re.match(r"^(.+?)（(.+?)）\s*$", body)
     if not m:
         return None
+    if m.group(1).startswith("漂泊者·"):
+        element = m.group(1).split("·", 1)[1]
+        return {"name": m.group(1).strip(), "version": "", "element": element,
+                "weapon": "迅刀", "role": "", "variant": m.group(2).strip()}
     name, meta = m.group(1).strip(), m.group(2).strip()
     parts = [p.strip() for p in re.split(r"[｜|]", meta)]
     version = ""
@@ -198,8 +202,6 @@ def main():
             head = parse_heading(first)
             if not head or any(s in head["name"] for s in SKIP_NAMES):
                 continue
-            if head["name"].startswith("漂泊者·"):
-                continue
             secs = split_sections(rest)
             growth_raw = find_section(secs, "养成")
             loc = find_section(secs, "定位")
@@ -233,7 +235,8 @@ def main():
             })
     print(f"parsed {len(chars)} entries", file=sys.stderr)
     print("无养成:", [c["name"] for c in chars if not c["growth"]], file=sys.stderr)
-    print("无阈值:", [c["name"] for c in chars if not c["thresholds"]], file=sys.stderr)
+    print("无阈值:", [c["name"] for c in chars
+                     if not c["thresholds"] and c["name"] not in MANUAL_THRESHOLDS], file=sys.stderr)
     print("无配队:", [c["name"] for c in chars if not c["teams"]], file=sys.stderr)
     print("无来源:", [c["name"] for c in chars if not c["sources"]], file=sys.stderr)
 
@@ -269,6 +272,22 @@ EXTRA_SOURCES = {
 }
 
 ROLE_OK = ("主C", "副C", "辅助", "治疗", "增益", "输出", "奶")
+
+# 解析规则会误杀的条目，经人工核对原文后在这里补回
+MANUAL_THRESHOLDS = {
+    "漂泊者·气动": [{
+        "stat": "energy_regen",
+        "min": 140,
+        "note": "手册原文：奶辅路线 3C 效率+攻击，效率140–150%。区间取下限作达标线。",
+        "origin": "handbook-manual",
+    }],
+    "布兰特": [{
+        "stat": "energy_regen",
+        "min": 250,
+        "note": "手册原文：共鸣效率 250%–280%（套装 250% 触发 30% 全属性伤害）。区间取下限作达标线。",
+        "origin": "handbook-manual",
+    }],
+}
 
 
 def tidy(text):
@@ -317,7 +336,7 @@ def assemble(chars):
             "variant": variant,
             "mechanism": mechanism,
             "growth": {k: tidy(v) for k, v in c["growth"].items()},
-            "thresholds": c["thresholds"],
+            "thresholds": c["thresholds"] or MANUAL_THRESHOLDS.get(c["name"], []),
             "teams": [t for t in teams if t["text"]],
             "theory_teams": [t for t in theory if t["text"]],
             "investment": tidy(c["investment"]),
