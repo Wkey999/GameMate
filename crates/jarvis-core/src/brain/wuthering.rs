@@ -365,10 +365,7 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
         for (heard, term) in [
             ("粑粑柑", "耙耙柑"),
             ("扒扒柑", "耙耙柑"),
-            ("西格丽卡", "西格莉卡"),
-            ("西格里卡", "西格莉卡"),
-            ("西格莉嘉", "西格莉卡"),
-            ("西格利卡", "西格莉卡"),
+            // 西格莉卡的转写错法放在角色卡 aliases 里，这里只留非角色名的黑话
             ("耙耙卡", "西格莉卡"),
             ("龙凤碟", "龙凤蝶"),
             ("进武门", "今武门"),
@@ -996,6 +993,7 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
             }
             let subject = card.map(|card| card.name.as_str()).or(named);
             let mut head = match (card, named) {
+                (Some(card), _) if card.role.trim().is_empty() => card.name.clone(),
                 (Some(card), _) => format!("{}（{}）", card.name, card.role),
                 (None, Some(name)) => name.to_owned(),
                 (None, None) => "这个角色".to_owned(),
@@ -1027,52 +1025,91 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
                 return result;
             }
             result.answer = format!("{head}：{}。", lines.join("，"));
-            // 有角色卡就按卡的阈值判定，没有就直说没有依据，不拿通用经验值顶上去。
-            match card.and_then(|card| card.threshold(Stat::EnergyRegen).map(|item| (card, item))) {
-                Some((card, threshold)) => {
-                    let min = threshold.min;
-                    let note = threshold.note.as_str();
-                    let condition = threshold
-                        .condition
-                        .as_deref()
-                        .map(|value| format!("（{value}）"))
-                        .unwrap_or_default();
-                    match panel.energy_regen.filter(|v| *v > 0.0) {
-                        Some(regen) => {
-                            let verdict = if regen + 0.05 >= min {
-                                if regen > min + 10.0 {
-                                    format!("已经超过{min}%的门槛")
+            // 有角色卡就按卡的阈值逐项判定，没有就直说没有依据，不拿通用经验值顶上去。
+            let checks: Vec<(&Threshold, Option<f64>)> = card
+                .map(|card| {
+                    card.thresholds
+                        .iter()
+                        .map(|item| {
+                            let actual = match item.stat {
+                                Stat::CritRate => panel.crit_rate,
+                                Stat::CritDamage => panel.crit_damage,
+                                Stat::EnergyRegen => panel.energy_regen,
+                                _ => None,
+                            };
+                            (item, actual.filter(|value| *value > 0.0))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if checks.is_empty() {
+                let hint = match (card, subject) {
+                    // 有卡但这名角色手册里没写硬阈值，如实说不判定
+                    (Some(card), _) => format!(
+                        "{}的卡里没有可判定的面板硬阈值，先不下达标结论；要看套装和换件可以说「联网查一下」。",
+                        card.name
+                    ),
+                    (None, Some(name)) => format!(
+                        "我手上还没有{name}的可核对阈值卡，先不给达标结论；要判断可以说「联网查一下」。"
+                    ),
+                    (None, None) => "画面里没有可确认的角色名，先把角色名一起拍进来。".to_owned(),
+                };
+                result.answer.push_str(&hint);
+            } else {
+                let mut verdicts = Vec::new();
+                let mut unread = Vec::new();
+                let mut basis = None;
+                for (threshold, actual) in &checks {
+                    let label = threshold.stat.rules().0;
+                    match actual {
+                        Some(value) => {
+                            let diff = value - threshold.min;
+                            let verdict = if diff >= -0.05 {
+                                if diff > 10.0 {
+                                    format!("{label}{}%已过{}%门槛", round1(*value), round1(threshold.min))
                                 } else {
-                                    format!("刚好够{min}%的门槛")
+                                    format!("{label}{}%刚好压到{}%门槛", round1(*value), round1(threshold.min))
                                 }
                             } else {
-                                format!("还差{}%到{min}%的门槛", round1(min - regen))
+                                format!(
+                                    "{label}{}%还差{}%到{}%门槛",
+                                    round1(*value),
+                                    round1(-diff),
+                                    round1(threshold.min)
+                                )
                             };
-                            result.answer.push_str(&format!(
-                                "{}的硬性门槛是共鸣效率{min}%{condition}，你这条{verdict}。{note}",
-                                card.name
-                            ));
-                            result.lookup = Some(format!(
-                                "鸣潮{}配装核对：共鸣效率{}%。用户问题：{question}。只核对公开依据里这条角色的共鸣效率阈值与配套声骸，不推断用户没提供的面板项。",
-                                card.name,
-                                round1(regen)
-                            ));
+                            verdicts.push(verdict);
+                            if basis.is_none() && !threshold.note.trim().is_empty() {
+                                basis = Some(threshold.note.clone());
+                            }
                         }
-                        None => {
-                            result.answer.push_str(&format!(
-                                "{}的门槛是共鸣效率{min}%{condition}，这页没读到共鸣效率，补一张带这一项的截图我才能判定。",
-                                card.name
-                            ));
+                        None => unread.push(label),
+                    }
+                }
+                if !verdicts.is_empty() {
+                    result.answer.push_str(&format!(
+                        "{}的面板门槛：{}。",
+                        card.map(|card| card.name.as_str()).unwrap_or("该角色"),
+                        verdicts.join("；")
+                    ));
+                    if let Some(note) = basis {
+                        result.answer.push_str(&note);
+                        if !note.ends_with(['。', '！', '？']) {
+                            result.answer.push('。');
                         }
                     }
                 }
-                None => {
-                    let hint = if let Some(name) = subject {
-                        format!("我手上还没有{name}的可核对阈值卡，先不给达标结论；要判断可以说「联网查一下」。")
-                    } else {
-                        "画面里没有可确认的角色名，先把角色名一起拍进来。".to_owned()
-                    };
-                    result.answer.push_str(&hint);
+                if !unread.is_empty() {
+                    result.answer.push_str(&format!(
+                        "{}这页没读到，补一张带这几项的属性页我再判定。",
+                        unread.join("、")
+                    ));
+                }
+                if let Some(card) = card {
+                    result.lookup = Some(format!(
+                        "鸣潮{}配装核对。用户问题：{question}。只核对公开依据里这条角色的面板阈值与配套声骸，不推断用户没提供的面板项。",
+                        card.name
+                    ));
                 }
             }
         }
@@ -1187,7 +1224,6 @@ pub(crate) struct CharacterCard {
 pub(crate) struct Threshold {
     stat: Stat,
     min: f64,
-    condition: Option<String>,
     note: String,
 }
 
@@ -1196,7 +1232,6 @@ impl Default for Threshold {
         Self {
             stat: Stat::Unknown,
             min: 0.0,
-            condition: None,
             note: String::new(),
         }
     }
@@ -1230,10 +1265,6 @@ impl Default for CharacterCard {
 }
 
 impl CharacterCard {
-    fn threshold(&self, stat: Stat) -> Option<&Threshold> {
-        self.thresholds.iter().find(|item| item.stat == stat)
-    }
-
     fn source_url(&self) -> Option<String> {
         self.sources
             .iter()
@@ -1264,14 +1295,23 @@ pub(crate) fn card_aliases() -> Vec<(&'static str, &'static str)> {
 }
 
 fn character_card(text: &str) -> Option<&'static CharacterCard> {
-    cards().iter().find(|card| {
-        !card.name.is_empty()
-            && (text.contains(card.name.as_str())
-                || card
-                    .aliases
-                    .iter()
-                    .any(|alias| text.contains(alias.as_str())))
-    })
+    let text = text.trim();
+    // 先认全名，再认别名，最后才退到包含匹配；单字名（心、椿）必须命中全等，
+    // 否则「核心」「椿木」这类正文会误判成角色。
+    if let Some(card) = cards().iter().find(|card| card.name == text) {
+        return Some(card);
+    }
+    if let Some(card) = cards()
+        .iter()
+        .find(|card| card.aliases.iter().any(|alias| alias == text))
+    {
+        return Some(card);
+    }
+    cards()
+        .iter()
+        .filter(|card| card.name.chars().count() >= 2)
+        .filter(|card| text.contains(card.name.as_str()))
+        .max_by_key(|card| card.name.chars().count())
 }
 
 /// 一次看号里累积的结构化状态：看的是谁、读过哪些页、还缺哪些页。
@@ -1600,7 +1640,7 @@ mod tests {
         .unwrap();
         let result = review_image(Review::Panel, data, "它共鸣效率及格线是多少？");
         assert!(
-            result.answer.contains("260%") && result.answer.contains("刚好够"),
+            result.answer.contains("260%门槛") && result.answer.contains("刚好压到"),
             "{}",
             result.answer
         );
@@ -1615,12 +1655,46 @@ mod tests {
         let answer = review_image(Review::Panel, short, "共效够吗").answer;
         assert!(answer.contains("还差10%"), "{answer}");
 
-        let unknown =
-            parse_readout(r#"{"panel":{"character":"仇远","crit_rate":70.0}}"#).unwrap();
-        let answer = review_image(Review::Panel, unknown, "暴击够吗").answer;
+        // 手册里明确写了「无硬阈值」的角色，不能自己编一个门槛出来。
+        let no_threshold =
+            parse_readout(r#"{"panel":{"character":"相里要","crit_rate":70.0}}"#).unwrap();
+        let answer = review_image(Review::Panel, no_threshold, "暴击够吗").answer;
+        assert!(answer.contains("没有可判定的面板硬阈值"), "{answer}");
         assert!(!answer.contains("门槛是"), "{answer}");
-        assert!(!answer.contains("够"), "{answer}");
+
+        // 完全没有卡的角色，直说没有依据。
+        let unknown =
+            parse_readout(r#"{"panel":{"character":"不存在的角色","crit_rate":70.0}}"#).unwrap();
+        let answer = review_image(Review::Panel, unknown, "暴击够吗").answer;
         assert!(answer.contains("阈值卡"), "{answer}");
+    }
+
+    #[test]
+    fn character_cards_load_from_the_asset_file() {
+        // 卡片是外部数据，拼坏了必须在这里炸，而不是线上答不出来。
+        let deck = cards();
+        assert!(deck.len() >= 50, "角色卡只有 {} 条", deck.len());
+        assert!(deck.iter().all(|card| !card.name.is_empty()));
+        let xi = deck.iter().find(|card| card.name == "西格莉卡").expect("西格莉卡");
+        assert_eq!(xi.thresholds.len(), 3);
+        let lily = deck.iter().find(|card| card.name == "莉莉").expect("莉莉");
+        assert!(lily.thresholds.iter().any(|item| item.stat == Stat::EnergyRegen && (item.min - 260.0).abs() < 0.01));
+        // 手册明确写「无硬阈值」的角色不能有编出来的阈值
+        let xiangliyao = deck.iter().find(|card| card.name == "相里要").expect("相里要");
+        assert!(xiangliyao.thresholds.is_empty());
+    }
+
+    #[test]
+    fn panel_review_checks_every_threshold_the_card_has() {
+        let data = parse_readout(
+            r#"{"panel":{"character":"西格莉卡","crit_rate":70.2,"crit_damage":280.3,"energy_regen":150.0}}"#,
+        )
+        .unwrap();
+        let answer = review_image(Review::Panel, data, "够不够").answer;
+        // 暴击差 4.8%，暴伤和共效达标
+        assert!(answer.contains("暴击70.2%还差4.8%到75%门槛"), "{answer}");
+        assert!(answer.contains("暴击伤害280.3%已过270%门槛"), "{answer}");
+        assert!(answer.contains("共鸣效率150%刚好压到150%门槛"), "{answer}");
     }
 
     #[test]
