@@ -90,6 +90,8 @@ pub struct JarvisRuntime {
     last_pickup_announce_at: Arc<Mutex<Option<Instant>>>,
     /// 刚拾取的装备上下文（类别, param_id, 时刻）：玩家追问「讲讲」时注入问题。
     pending_pickup: Arc<Mutex<Option<(crate::telemetry::EquipmentPickup, Instant)>>>,
+    /// 鸣潮看号现状：看过谁、读过哪些页、还缺哪些页。
+    build_state: Arc<Mutex<wuthering::BuildState>>,
 }
 
 struct FlagResetGuard(Arc<AtomicBool>);
@@ -730,6 +732,7 @@ impl JarvisRuntime {
             proactive_speech_generation: Arc::new(AtomicU64::new(0)),
             last_pickup_announce_at: Arc::new(Mutex::new(None)),
             pending_pickup: Arc::new(Mutex::new(None)),
+            build_state: Arc::new(Mutex::new(wuthering::BuildState::default())),
         }
     }
 
@@ -2418,6 +2421,20 @@ impl JarvisRuntime {
                 .then(|| wuthering::chain_followup_subject(&cleaned_question, &turn.user))
                 .flatten().map(|name| format!("鸣潮「{name}」，{cleaned_question}"))
         });
+        // 上一轮已经看过这个角色的号时，只问「那六链呢」这类追问要沿用他，不要重新猜人。
+        let state_character = self.build_state.lock().await.character().map(str::to_owned);
+        let chain_followup = chain_followup.or_else(|| {
+            (wuthering_context_id.is_some()
+                && wuthering::is_chain_question(&cleaned_question)
+                && wuthering::named_resonators(&wuthering::expand_glossary(&cleaned_question, true))
+                    .is_empty())
+            .then(|| {
+                state_character
+                    .as_ref()
+                    .map(|name| format!("鸣潮「{name}」，{cleaned_question}"))
+            })
+            .flatten()
+        });
         let wuthering_input = chain_followup.as_deref().unwrap_or(&cleaned_question);
         let wuthering_context = wuthering_question_context(
             wuthering_input, wuthering_context_id, &active_game_name, attached_image.is_some(),
@@ -2709,7 +2726,31 @@ impl JarvisRuntime {
                         wuthering::read_build(&image, &config, &key)
                     });
                     match tokio::time::timeout(Duration::from_secs(18), task).await {
-                        Ok(Ok(Ok(readout))) => Ok(wuthering::review_image(review, readout, &wuthering_question)),
+                        Ok(Ok(Ok(readout))) => {
+                            let now = now_epoch_ms();
+                            let mut state = self.build_state.lock().await;
+                            state.merge(&readout, now);
+                            let hint = match review {
+                                // 总览页读完正好顺手说清还缺哪些页，方便玩家接着翻。
+                                Review::Overview => state
+                                    .summary(now)
+                                    .map(|summary| format!("{summary}。")),
+                                Review::Panel => {
+                                    let missing = state.missing();
+                                    (!missing.is_empty()).then(|| {
+                                        format!("还缺{}。", missing.join("、"))
+                                    })
+                                }
+                                _ => None,
+                            };
+                            drop(state);
+                            let mut result =
+                                wuthering::review_image(review, readout, &wuthering_question);
+                            if let Some(hint) = hint {
+                                result.answer.push_str(&hint);
+                            }
+                            Ok(result)
+                        }
                         Ok(Ok(Err(message))) => Err(message),
                         _ => Err("这次识图没有及时完成，可以再问一次或上传截图。"),
                     }
@@ -2718,6 +2759,8 @@ impl JarvisRuntime {
                 None => match review {
                     Review::Echo => Err("这次没抓到鸣潮画面。把游戏切到前台并停在声骸详情页，再问一次，或直接上传这页截图。"),
                     Review::Team => Err("这次没抓到鸣潮画面。把游戏切到前台并停在编队页，再问一次，或直接上传编队截图。"),
+                    Review::Panel => Err("这次没抓到鸣潮画面。把游戏切到前台并停在角色属性页，再问一次，或直接上传属性截图。"),
+                    Review::Overview => Err("这次没抓到鸣潮画面。把游戏切到前台并停在声骸总览页，再问一次，或直接上传这页截图。"),
                 },
             })
         } else {
@@ -2860,6 +2903,9 @@ impl JarvisRuntime {
                     }
                     if result.character_score {
                         news_references.push(community_score_reference("wuwaechotool 角色积点规则", wuthering::CHARACTER_SOURCE));
+                    }
+                    if let Some(source) = result.card_source {
+                        news_references.push(community_score_reference("鸣潮角色阈值卡", source));
                     }
                     if let Some(Ok(verified)) = general_lookup {
                         news_references.extend(verified.sources);
