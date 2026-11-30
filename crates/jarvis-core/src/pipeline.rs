@@ -537,6 +537,19 @@ fn asks_for_game_guide(question: &str) -> bool {
         && !["帮我写", "写一篇", "编个", "游戏设计", "代码"].iter().any(|cue| question.contains(cue))
 }
 
+fn asks_about_game_context(question: &str) -> bool {
+    let lower = question.to_ascii_lowercase();
+    is_location_question(question) || is_exploration_question(question)
+        || crate::brain::prompt::is_state_change_claim(question)
+        || detect_explicit_game_id_from_query(question).is_some()
+        || [
+            "游戏", "攻略", "boss", "npc", "地图", "副本", "关卡", "任务", "这关", "这招", "这只怪",
+            "这条龙", "这把", "掉落", "在哪刷", "怎么刷", "怎么躲", "支线", "血条", "武器", "装备",
+            "护符", "符节", "法术", "加点", "存档", "几周目", "传送", "画面", "屏幕", "截图",
+            "截屏", "看图", "看屏", "图里", "这是啥", "这是什么", "这是谁",
+        ].iter().any(|cue| lower.contains(cue))
+}
+
 fn should_inject_save_context(question: &str, game_status: &GameAttachStatus) -> bool {
     if matches!(game_status, GameAttachStatus::Attached { .. }) {
         return true;
@@ -2262,7 +2275,6 @@ impl JarvisRuntime {
             _ => None,
         };
         let is_generic_game = attached_game_id.is_some_and(|id| id != "elden_ring");
-        let generic_guide = is_generic_game && asks_for_game_guide(&cleaned_question);
 
         let no_game = matches!(snapshot_before.game_status, GameAttachStatus::NoGame);
         let live_tel = if matches!(&snapshot_before.game_status, GameAttachStatus::Attached { game_id, .. } if game_id == "elden_ring") {
@@ -2305,6 +2317,11 @@ impl JarvisRuntime {
         let image_context_lookup = attached_image.is_some() && image_context_needs_lookup(&cleaned_question);
         let wuthering_capture = wuthering_visual && include_screenshot
             && attached_game_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(&active_game_name));
+        let game_context_requested = asks_about_game_context(&cleaned_question) || wuthering_visual || wuthering_lookup
+            || (attached_game_id.is_some() && cleaned_question.contains(active_game_name.trim_matches(['《', '》'])))
+            || (is_followup_rag_query(&cleaned_question)
+                && history.last().is_some_and(|turn| asks_about_game_context(&turn.user)));
+        let generic_guide = is_generic_game && game_context_requested && asks_for_game_guide(&cleaned_question);
         let patch_check = recent_patch_change_request(&cleaned_question, attached_image.is_some());
         let news_topic = resolve_esports_fact(&cleaned_question, history.iter().map(|turn| turn.user.as_str()))
             .or_else(|| game_news_topic(&cleaned_question, previous_news_question))
@@ -2382,13 +2399,13 @@ impl JarvisRuntime {
         if attached_image.is_some() {
             sources.push("聊天图片".to_string());
         }
-        if live_tel.is_some() {
+        if live_tel.is_some() && game_context_requested {
             sources.push("T0+ 实时遥测(Mod)".to_string());
         }
         if let Some(asr_tag) = voice_input {
             sources.push(asr_tag);
         }
-        let inject_save = attached_image.is_none() && news_topic.is_none()
+        let inject_save = game_context_requested && attached_image.is_none() && news_topic.is_none()
             && should_inject_save_context(&cleaned_question, &snapshot_before.game_status)
             && snapshot_before.save_summary.as_ref().is_some_and(|summary| attached_game_id.is_none_or(|id| summary.game_id == id));
         if inject_save {
@@ -2400,7 +2417,7 @@ impl JarvisRuntime {
             sources.push(format!("连续上下文({}轮)", history.len()));
         }
 
-        let look_up_guide = !wuthering_lookup && !is_generic_game && !patch_check && attached_image.is_none() && news_topic.is_none() && (!no_game || is_idle_guide_request(&cleaned_question)
+        let look_up_guide = game_context_requested && !wuthering_lookup && !is_generic_game && !patch_check && attached_image.is_none() && news_topic.is_none() && (!no_game || is_idle_guide_request(&cleaned_question)
             || (is_followup_rag_query(&cleaned_question)
                 && history.last().is_some_and(|turn| is_idle_guide_request(&turn.user))));
 
@@ -2492,13 +2509,13 @@ impl JarvisRuntime {
             && previous_news_question.is_some_and(needs_web_evidence);
         let external_fact = wuthering_lookup || image_context_lookup || generic_guide || patch_check || explicit_lookup || needs_web_evidence(&cleaned_question)
             || asks_for_unverified_game_fact(&cleaned_question) || lookup_followup;
-        let attach_screenshot = attached_image.is_none() && news_topic.is_none() && npc_question.is_none()
+        let attach_screenshot = game_context_requested && attached_image.is_none() && news_topic.is_none() && npc_question.is_none()
             && (wuthering_capture || (!is_generic_game && !patch_check
                 && (!external_fact || has_visual_cue(&cleaned_question))
                 && should_attach_screenshot(&cleaned_question, &snapshot_before.game_status, include_screenshot)));
         let unsupported_lookup = attached_image.is_none() && no_game && news_topic.is_none()
             && !attach_screenshot && external_fact;
-        let should_search_web = look_up_guide && rag_hits.is_empty() && npc_question.is_none()
+        let should_search_web = !declined_lookup && look_up_guide && rag_hits.is_empty() && npc_question.is_none()
             && !location_question
             && snapshot_before
                 .advanced_settings
@@ -2640,8 +2657,10 @@ impl JarvisRuntime {
                 let event_terms = if image_subject.is_some() { None } else { event_terms };
                 let game_context = if wuthering_lookup {
                     Some("鸣潮".to_string())
-                } else {
+                } else if game_context_requested {
                     attached_game_id.map(|_| active_game_name.clone())
+                } else {
+                    None
                 };
                 let search_question = match &npc_question {
                     Some(NpcQuestion::Search(query)) => query.clone(),
@@ -2664,7 +2683,8 @@ impl JarvisRuntime {
             match lookup {
                 Ok(None) => None,
                 Ok(Some(answer)) => Some(Ok(answer)),
-                Err(error) => Some(Err(error)),
+                Err(error) if must_lookup => Some(Err(error)),
+                Err(_) => None,
             }
         } else {
             None
@@ -2835,7 +2855,7 @@ impl JarvisRuntime {
         // 锁定本次提问发起时的角色人设，避免抓帧/检索等待期间切人导致「新皮囊写进旧记忆桶」。
         snapshot_for_llm.persona_config = snapshot_before.persona_config.clone();
         snapshot_for_llm.game_status = snapshot_before.game_status.clone();
-        snapshot_for_llm.live_telemetry = live_tel;
+        snapshot_for_llm.live_telemetry = live_tel.filter(|_| game_context_requested);
         if attached_image.is_some() {
             snapshot_for_llm.advanced_settings.api = snapshot_before.advanced_settings.api.clone();
         }
@@ -4177,6 +4197,16 @@ mod tests {
         assert!(!image_context_needs_lookup("只读图，这套有什么用？"));
         assert_eq!(wuthering_waves_question("法环这件装备在哪里拿？", Some("wuthering_waves"), "《鸣潮》", false), (false, false));
         assert_eq!(wuthering_waves_question("今天怎么样？", Some("wuthering_waves"), "《鸣潮》", false), (false, false));
+    }
+
+    #[test]
+    fn conversational_turns_do_not_request_game_evidence() {
+        for question in ["最近有点累，怎么办？", "蛋炒饭怎么做？", "你怎么看这种说法？", "这个梗我没懂，陪我聊聊"] {
+            assert!(!asks_about_game_context(question), "{question}");
+        }
+        for question in ["我现在在哪？", "这个BOSS怎么打？", "那条支线怎么开启？", "帮我看一下画面", "我打死了，接下来呢？"] {
+            assert!(asks_about_game_context(question), "{question}");
+        }
     }
 
     #[tokio::test]
