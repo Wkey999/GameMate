@@ -1,0 +1,402 @@
+//! Consent and local visual debounce; no timers or network work hidden in this state.
+use crate::vision::{GrayThumb, detail_changed};
+
+pub(crate) const INVITATION: &str =
+    "要不要开启连续看号模式？开了之后你切下一件声骸我就自动帮你报分。";
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    Off,
+    Prompted {
+        asked_at: u64,
+    },
+    Active,
+}
+#[derive(Default)]
+pub(crate) struct WatchState {
+    pub mode: Mode,
+    pub declined: bool,
+    pub epoch: u64,
+    pub count: usize,
+    pub last_capture_thumb: Option<GrayThumb>,
+    pub target: Option<(u32, bool)>,
+    pub last_success: Option<u64>,
+    candidate: Option<(GrayThumb, u64)>,
+    last_observed: Option<GrayThumb>,
+    last_change: u64,
+    last_dialog: u64,
+    unfocused_since: Option<u64>,
+    pub last_auto: Option<u64>,
+    last_fingerprint: Option<String>,
+}
+impl WatchState {
+    pub fn off(&mut self) {
+        self.mode = Mode::Off;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.candidate = None;
+        self.target = None;
+    }
+    pub fn manual_success(&mut self, thumb: Option<GrayThumb>, now: u64) -> bool {
+        self.last_capture_thumb = thumb;
+        self.last_success = Some(now);
+        if self.mode == Mode::Off && !self.declined {
+            self.mode = Mode::Prompted { asked_at: now };
+            true
+        } else {
+            false
+        }
+    }
+    pub fn recent(&self, now: u64) -> bool {
+        self.last_success
+            .is_some_and(|at| now.saturating_sub(at) <= 180_000)
+    }
+    pub fn dialog(&mut self, now: u64) {
+        self.last_dialog = now;
+        self.epoch = self.epoch.wrapping_add(1); // fences every earlier automatic request
+    }
+    pub fn command(&mut self, question: &str, in_game: bool, now: u64) -> Option<String> {
+        self.expire(now);
+        let q = question
+            .trim()
+            .trim_matches(|c: char| c.is_whitespace() || "，。！？,.!?".contains(c));
+        if !in_game {
+            self.off();
+            return None;
+        }
+        if self.mode == Mode::Active
+            && [
+                "退出看号",
+                "关闭看号",
+                "结束看号",
+                "停止看号",
+                "看完了",
+                "不看了",
+            ]
+            .contains(&q)
+        {
+            let count = self.count;
+            self.off();
+            self.declined = true;
+            return Some(format!("连续看号已关闭，本轮记了{count}件。"));
+        }
+        let prompted = matches!(self.mode, Mode::Prompted { .. });
+        if prompted && ["不用", "算了", "不开", "先不用", "不要"].contains(&q) {
+            self.off();
+            self.declined = true;
+            return Some("好，继续按你提问来看。".into());
+        }
+        let explicit = [
+            "开始看号",
+            "开启看号",
+            "进入看号",
+            "进入看号模式",
+            "连看声骸",
+            "连续看号",
+        ]
+        .contains(&q);
+        let yes = [
+            "好", "好的", "要", "开", "开吧", "开启", "进", "进入", "接入", "可以", "行", "嗯",
+        ]
+        .contains(&q);
+        if explicit || (prompted && yes) {
+            self.mode = Mode::Active;
+            self.epoch = self.epoch.wrapping_add(1);
+            self.count = 0;
+            self.last_change = now;
+            self.last_dialog = now;
+            self.unfocused_since = None;
+            self.last_capture_thumb = None;
+            self.last_observed = None;
+            self.candidate = None;
+            self.last_auto = None;
+            self.last_fingerprint = None;
+            return Some("连续看号已开启，切到下一件后我会报分。".into());
+        }
+        None
+    }
+    pub fn expire(&mut self, now: u64) {
+        if matches!(self.mode, Mode::Prompted { asked_at } if now.saturating_sub(asked_at) > 90_000)
+        {
+            self.off();
+            self.declined = true;
+        }
+    }
+    pub fn tick(&mut self, in_game: bool, focused: bool, now: u64) {
+        self.expire(now);
+        if !in_game {
+            self.off();
+            return;
+        }
+        if self.mode != Mode::Active {
+            return;
+        }
+        if focused {
+            self.unfocused_since = None;
+        } else {
+            self.candidate = None;
+            let since = *self.unfocused_since.get_or_insert(now);
+            if now.saturating_sub(since) > 30_000 {
+                self.off();
+                return;
+            }
+        }
+        if now.saturating_sub(self.last_change.max(self.last_dialog)) > 180_000 {
+            self.off();
+        }
+    }
+    pub fn baseline(&mut self, thumb: Option<GrayThumb>, now: u64) {
+        self.last_observed = thumb.clone();
+        self.last_capture_thumb = thumb;
+        self.candidate = None;
+        self.last_change = now;
+    }
+    pub fn observe(&mut self, thumb: Option<GrayThumb>, now: u64) {
+        let Some(thumb) = thumb else {
+            self.candidate = None;
+            self.last_observed = None;
+            return;
+        };
+        if self
+            .last_observed
+            .as_ref()
+            .is_none_or(|old| detail_changed(old, &thumb) != Some(false))
+        {
+            self.last_change = now;
+        }
+        self.last_observed = Some(thumb.clone());
+        let Some(baseline) = &self.last_capture_thumb else {
+            self.baseline(Some(thumb), now);
+            return;
+        };
+        if detail_changed(baseline, &thumb) != Some(true) {
+            self.candidate = None;
+            return;
+        }
+        if self
+            .candidate
+            .as_ref()
+            .is_none_or(|(old, _)| detail_changed(old, &thumb) != Some(false))
+        {
+            self.candidate = Some((thumb, now));
+        }
+    }
+    pub fn ready(&self, now: u64) -> Option<GrayThumb> {
+        (self.mode == Mode::Active
+            && self.unfocused_since.is_none()
+            && self
+                .last_auto
+                .is_none_or(|at| now.saturating_sub(at) >= 2_500))
+        .then(|| {
+            self.candidate
+                .as_ref()
+                .filter(|(_, at)| now.saturating_sub(*at) >= 750)
+                .map(|(thumb, _)| thumb.clone())
+        })
+        .flatten()
+    }
+    pub fn accept(&mut self, thumb: GrayThumb, fingerprint: Option<String>, now: u64) -> bool {
+        self.baseline(Some(thumb), now);
+        let Some(fingerprint) = fingerprint else {
+            return false;
+        };
+        if self.last_fingerprint.as_ref() == Some(&fingerprint) {
+            return false;
+        }
+        self.last_fingerprint = Some(fingerprint);
+        self.count += 1;
+        true
+    }
+}
+
+pub(crate) fn strong_switch(q: &str) -> bool {
+    let q = q
+        .trim()
+        .trim_matches(|c: char| c.is_whitespace() || "，。！？,.!?".contains(c));
+    let cues = [
+        "换了一个",
+        "换件了",
+        "换了",
+        "下一个",
+        "另一个",
+        "再看",
+        "这个呢",
+        "新的",
+    ];
+    cues.contains(&q) || (q.contains("声骸") && cues.iter().any(|cue| q.contains(cue)))
+}
+pub(crate) fn weak_review(q: &str) -> bool {
+    let q = q.trim().trim_end_matches(['？', '。', '?', '！', '!']);
+    [
+        "看看",
+        "看一下",
+        "看下",
+        "你看",
+        "如何",
+        "行不行",
+        "还行",
+        "还行吗",
+        "顶级",
+        "顶级吗",
+    ]
+    .contains(&q)
+        || (["这个", "这件", "它"].iter().any(|cue| q.contains(cue))
+            && ["为什么", "更强", "分析", "如何", "行不行", "还行"]
+                .iter()
+                .any(|cue| q.contains(cue)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn frame(value: u8) -> GrayThumb {
+        GrayThumb(vec![value; 160 * 90])
+    }
+    fn active() -> WatchState {
+        let mut s = WatchState::default();
+        assert!(s.command("开启看号", true, 0).is_some());
+        s.baseline(Some(frame(20)), 0);
+        s
+    }
+    #[test]
+    fn explicit_consent_and_whole_short_answers_only() {
+        for yes in [
+            "好", "好的", "要", "开", "开吧", "开启", "进", "进入", "接入", "可以", "行", "嗯",
+        ] {
+            let mut s = WatchState::default();
+            assert!(s.manual_success(Some(frame(20)), 100));
+            assert!(s.command(yes, true, 200).is_some(), "{yes}");
+            assert_eq!(s.mode, Mode::Active);
+        }
+        let mut s = WatchState::default();
+        s.manual_success(None, 0);
+        for text in [
+            "好像不行",
+            "可以告诉我为什么吗",
+            "行不行",
+            "不要开启看号",
+            "今天开会",
+            "好的但是先别开",
+        ] {
+            assert!(s.command(text, true, 50).is_none(), "{text}");
+            assert!(matches!(s.mode, Mode::Prompted { .. }));
+        }
+        assert!(WatchState::default().command("好", true, 0).is_none());
+    }
+    #[test]
+    fn refusal_and_expired_consent_do_not_reprompt() {
+        for no in ["不用", "算了", "不开", "先不用", "不要"] {
+            let mut s = WatchState::default();
+            s.manual_success(None, 0);
+            assert!(s.command(no, true, 90_000).is_some());
+            assert_eq!(s.mode, Mode::Off);
+            assert!(s.declined);
+            assert!(!s.manual_success(None, 100_000));
+            assert!(s.command("开始看号", true, 100_001).is_some());
+        }
+        let mut s = WatchState::default();
+        s.manual_success(None, 0);
+        assert!(s.command("好", true, 90_001).is_none());
+        assert_eq!(s.mode, Mode::Off);
+        assert!(!s.manual_success(None, 100_000));
+        assert!(s.command("开启看号", false, 100_001).is_none());
+    }
+    #[test]
+    fn exit_counts_and_invalidates_old_requests() {
+        for exit in [
+            "退出看号",
+            "关闭看号",
+            "结束看号",
+            "停止看号",
+            "看完了",
+            "不看了",
+        ] {
+            let mut s = active();
+            assert!(s.accept(frame(60), Some("first".into()), 1));
+            let epoch = s.epoch;
+            assert_eq!(
+                s.command(exit, true, 2).unwrap(),
+                "连续看号已关闭，本轮记了1件。"
+            );
+            assert_eq!(s.mode, Mode::Off);
+            assert_ne!(s.epoch, epoch);
+        }
+    }
+    #[test]
+    fn game_exit_pvp_focus_and_idle_expire_silently() {
+        let mut s = active();
+        s.tick(false, false, 1);
+        assert_eq!(s.mode, Mode::Off);
+        let mut s = active();
+        s.tick(true, false, 1);
+        s.tick(true, false, 30_001);
+        assert_eq!(s.mode, Mode::Active);
+        s.tick(true, false, 30_002);
+        assert_eq!(s.mode, Mode::Off);
+        let mut s = active();
+        s.tick(true, false, 1);
+        s.tick(true, true, 29_000);
+        s.tick(true, false, 30_000);
+        assert_eq!(s.mode, Mode::Active);
+        let mut s = active();
+        s.dialog(100_000);
+        s.tick(true, true, 180_001);
+        assert_eq!(s.mode, Mode::Active);
+        s.tick(true, true, 280_001);
+        assert_eq!(s.mode, Mode::Off);
+    }
+    #[test]
+    fn stability_requires_750ms_and_does_not_consume_busy_candidates() {
+        let mut s = active();
+        s.observe(Some(frame(60)), 100);
+        assert!(s.ready(849).is_none());
+        assert!(s.ready(850).is_some());
+        // Busy caller simply does not reserve: the stable candidate survives.
+        assert!(s.ready(1_000).is_some());
+        assert!(s.ready(2_000).is_some());
+        s.last_auto = Some(2_000);
+        assert!(s.ready(4_499).is_none());
+        assert!(s.ready(4_500).is_some());
+        s.observe(Some(frame(100)), 4_501);
+        assert!(s.ready(5_250).is_none());
+        assert!(s.ready(5_251).is_some());
+        s.observe(None, 5_252);
+        assert!(s.ready(9_000).is_none());
+        s.observe(Some(frame(100)), 9_001);
+        assert!(s.ready(9_750).is_none());
+    }
+    #[test]
+    fn accepting_baseline_deduplicates_and_missing_frames_are_not_unchanged() {
+        let mut s = active();
+        assert!(s.accept(frame(40), Some("a".into()), 1));
+        assert!(!s.accept(frame(50), Some("a".into()), 2));
+        assert_eq!(s.count, 1);
+        assert!(!s.accept(frame(60), None, 3));
+        assert_eq!(s.count, 1);
+        assert!(s.accept(frame(70), Some("b".into()), 4));
+        assert_eq!(s.count, 2);
+        s.dialog(5);
+        let epoch = s.epoch;
+        s.off();
+        assert_ne!(epoch, s.epoch);
+        let mut s = WatchState::default();
+        s.manual_success(None, 100);
+        assert!(s.last_capture_thumb.is_none());
+        assert!(s.recent(180_100));
+        assert!(!s.recent(180_101));
+    }
+    #[test]
+    fn common_words_require_exact_or_echo_reference() {
+        assert!(strong_switch("换了一个"));
+        assert!(strong_switch("再看这件声骸"));
+        for q in [
+            "换了手机",
+            "我换了一个工作",
+            "下一个周末去上海",
+            "新的电影如何",
+        ] {
+            assert!(!strong_switch(q), "{q}");
+        }
+        assert!(weak_review("这个如何"));
+        assert!(!weak_review("今天天气如何"));
+    }
+}

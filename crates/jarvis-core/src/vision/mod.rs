@@ -23,6 +23,7 @@ pub struct CaptureResult {
     pub hdr_detected: bool,
     pub capture_backend: String,
     pub in_boss_combat: bool,
+    pub(crate) thumb: Option<GrayThumb>,
 }
 
 #[cfg(any(windows, test))]
@@ -54,6 +55,64 @@ pub(crate) fn foreground_wuthering_cloud_pid() -> Option<u32> {
 #[cfg(not(windows))]
 pub(crate) fn foreground_wuthering_cloud_pid() -> Option<u32> {
     None
+}
+
+/// In-memory only. The right-side detail card excludes animated character previews.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GrayThumb(pub(crate) Vec<u8>);
+
+pub(crate) fn gray_thumb(rgba: &[u8], width: u32, height: u32) -> Option<GrayThumb> {
+    if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4
+        || is_frame_all_black(rgba) { return None; }
+    let mut gray = Vec::with_capacity(160 * 90);
+    for y in 0..90u32 {
+        for x in 0..160u32 {
+            let i = ((y * height / 90) * width + x * width / 160) as usize * 4;
+            gray.push(((rgba[i] as u32 * 77 + rgba[i + 1] as u32 * 150 + rgba[i + 2] as u32 * 29) >> 8) as u8);
+        }
+    }
+    Some(GrayThumb(gray))
+}
+
+/// None is untrusted, never evidence that the page is unchanged.
+pub(crate) fn detail_changed(a: &GrayThumb, b: &GrayThumb) -> Option<bool> {
+    if a.0.len() != 160 * 90 || b.0.len() != 160 * 90 { return None; }
+    let mut sum = 0u64;
+    let mut changed = 0usize;
+    let mut count = 0usize;
+    for y in 7..83 { // y=.08-.92
+        for x in 88..157 { // x=.55-.98
+            let d = a.0[y * 160 + x].abs_diff(b.0[y * 160 + x]);
+            sum += d as u64;
+            changed += usize::from(d >= 18);
+            count += 1;
+        }
+    }
+    Some(sum as f64 / count as f64 >= 2.0 || changed as f64 / count as f64 >= 0.015)
+}
+
+#[cfg(windows)]
+pub(crate) fn capture_foreground_thumb(pid: u32, cloud_tab: bool) -> Result<GrayThumb, String> {
+    let ((w, h, rgba, _), _) = capture_foreground_pixels(pid, cloud_tab)?;
+    gray_thumb(&rgba, w, h).ok_or_else(|| "untrusted game frame".into())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_foreground_thumb(_pid: u32, _cloud_tab: bool) -> Result<GrayThumb, String> {
+    Err("Screen capture is only implemented on Windows".into())
+}
+
+#[cfg(windows)]
+pub(crate) fn capture_foreground_game_image(pid: u32, cloud_tab: bool) -> Result<(Vec<u8>, GrayThumb), String> {
+    let ((w, h, rgba, _), _) = capture_foreground_pixels(pid, cloud_tab)?;
+    let thumb = gray_thumb(&rgba, w, h).ok_or("untrusted game frame")?;
+    let (w, h, rgba) = downsample_rgba_max_width(&rgba, w, h, 1920);
+    Ok((encode_rgba_as_rgb_png(&rgba, w, h)?, thumb))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_foreground_game_image(_pid: u32, _cloud_tab: bool) -> Result<(Vec<u8>, GrayThumb), String> {
+    Err("Screen capture is only implemented on Windows".into())
 }
 
 pub fn default_capture_dir() -> Result<PathBuf, String> {
@@ -582,12 +641,20 @@ pub fn capture_primary_screen_png(output_dir: &Path) -> Result<CaptureResult, St
 pub(crate) fn capture_foreground_game_detail(output_dir: &Path, pid: u32, cloud_tab: bool)
     -> Result<CaptureResult, String>
 {
+    let started = Instant::now();
+    let (pixels, hdr) = capture_foreground_pixels(pid, cloud_tab)?;
+    save_capture(output_dir, pixels, hdr, true, started)
+}
+
+#[cfg(windows)]
+fn capture_foreground_pixels(pid: u32, cloud_tab: bool)
+    -> Result<((u32, u32, Vec<u8>, &'static str), bool), String>
+{
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClientRect, GetForegroundWindow,
         GetWindowLongW, GetWindowThreadProcessId, WS_CAPTION};
 
-    let started = Instant::now();
     if cloud_tab && foreground_wuthering_cloud_pid() != Some(pid) {
         return Err("the cloud game tab is no longer in the foreground".into());
     }
@@ -648,7 +715,7 @@ pub(crate) fn capture_foreground_game_detail(output_dir: &Path, pid: u32, cloud_
     {
         return Err("game focus changed or the captured frame is blank".into());
     }
-    save_capture(output_dir, pixels, hdr, true, started)
+    Ok((pixels, hdr))
 }
 
 #[cfg(not(windows))]
@@ -695,6 +762,7 @@ fn save_capture(
         hdr_detected,
         capture_backend: backend_label.to_string(),
         in_boss_combat,
+        thumb: gray_thumb(&raw_rgba, raw_w, raw_h),
     })
 }
 
@@ -706,6 +774,28 @@ pub fn capture_primary_screen_png(_output_dir: &Path) -> Result<CaptureResult, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_is_small_and_rejects_black_or_malformed_frames() {
+        assert!(gray_thumb(&[], 0, 0).is_none());
+        assert!(gray_thumb(&[0; 16], 2, 2).is_none());
+        assert!(gray_thumb(&[20; 15], 2, 2).is_none());
+        let thumb = gray_thumb(&vec![100; 640 * 360 * 4], 640, 360).unwrap();
+        assert_eq!(thumb.0.len(), 160 * 90);
+        assert!(thumb.0.iter().all(|v| *v == 100));
+    }
+
+    #[test]
+    fn right_detail_roi_ignores_left_animation_but_detects_card_change() {
+        let base = GrayThumb(vec![20; 160 * 90]);
+        let mut left = base.clone();
+        for y in 0..90 { for x in 0..85 { left.0[y * 160 + x] = 200; } }
+        assert_eq!(detail_changed(&base, &left), Some(false));
+        for y in 30..35 { for x in 100..125 { left.0[y * 160 + x] = 200; } }
+        assert_eq!(detail_changed(&base, &left), Some(true));
+        assert_eq!(detail_changed(&base, &GrayThumb(vec![])), None);
+        assert_eq!(detail_changed(&base, &GrayThumb(vec![21; 160 * 90])), Some(false));
+    }
 
     #[test]
     fn matches_the_official_cloud_game_tab_without_matching_guide_pages() {

@@ -1,5 +1,8 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+
+#[path = "wuthering_watch.rs"]
+pub(crate) mod watch;
 
 use serde::Deserialize;
 
@@ -439,8 +442,15 @@ pub(crate) enum Review {
     Overview,
 }
 
+pub(crate) fn mentions_other_game(question: &str) -> bool {
+    let lower = question.to_ascii_lowercase();
+    ["原神", "崩坏", "星穹铁道", "绝区零", "艾尔登", "法环", "影之刃", "apex", "cs2", "无畏契约", "王者荣耀"]
+        .iter().any(|name| lower.contains(name)) && !question.contains("鸣潮")
+}
+
 pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
     let mut question = question.replace(['・', '•', '．'], "·");
+    if mentions_other_game(&question) { return question; }
     for name in ["明朝", "鸣嘲", "鸣巢", "名潮"] {
         // Preserve genuine questions about the Ming dynasty.
         for suffix in [
@@ -469,6 +479,14 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
         "毕业",
         "多少分",
     ];
+    let score_context = in_game || question.contains("鸣潮") || ["声骸", "神害", "声材", "调谐", "词条"].iter().any(|cue| question.contains(cue));
+    if score_context && ["声骸", "神害", "声材", "上海", "词条", "这个", "这件"].iter().any(|cue| question.contains(cue)) {
+        question = question.replace("平分", "评分");
+    }
+    let explicit_echo_context = ["声骸", "调谐", "评分", "词条", "费用"].iter().any(|cue| question.contains(cue));
+    if explicit_echo_context && (in_game || question.contains("鸣潮") || ["调谐", "词条", "声骸"].iter().any(|cue| question.contains(cue))) && !["去上海", "在上海", "上海市", "上海的", "上海人", "上海旅游", "上海天气", "上海酒店", "上海餐厅", "上海博物馆", "上海交通", "上海大学", "上海地铁"].iter().any(|cue| question.contains(cue)) {
+        question = question.replace("上海", "声骸");
+    }
     let chain_context = in_game
         || question.contains("鸣潮")
         || ((is_chain_question(&question) || question.contains("六恋"))
@@ -490,7 +508,7 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
     {
         for typo in [
             "声海", "深海", "声害", "声还", "声骇", "生孩", "生骸", "生海", "声亥", "身害",
-            "生害", "生还", "深孩", "圣遗物", "剩遗物",
+            "生害", "生还", "深孩", "圣遗物", "剩遗物", "神害", "声材",
         ] {
             question = question.replace(typo, "声骸");
         }
@@ -548,6 +566,7 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
 }
 
 pub(crate) fn review_intent(question: &str, has_game_context: bool) -> Option<Review> {
+    if mentions_other_game(question) { return None; }
     let echo = question.contains("声骸");
     let team = [
         "阵容",
@@ -612,6 +631,8 @@ pub(crate) fn review_intent(question: &str, has_game_context: bool) -> Option<Re
         "一套",
         "全身",
         "全部声骸",
+        "这几个声骸",
+        "几个声骸",
         "声骸面板",
         "声骸页",
         "一起发",
@@ -631,6 +652,10 @@ pub(crate) fn review_intent(question: &str, has_game_context: bool) -> Option<Re
             && !question.contains("件套"));
     if overview && !question.contains("详情") {
         return Some(Review::Overview);
+    }
+    let cost = ["c4", "4c", "c3", "3c", "c1", "1c"].iter().any(|cue| question.to_ascii_lowercase().contains(cue));
+    if (echo || has_game_context) && (watch::strong_switch(question) || cost || (echo && watch::weak_review(question.trim_start_matches("声骸")))) {
+        return Some(Review::Echo);
     }
     let quality = [
         "评分",
@@ -659,6 +684,7 @@ pub(crate) fn review_intent(question: &str, has_game_context: bool) -> Option<Re
         "中等",
         "几档",
         "评一下",
+        "顶级", "行不行", "还行", "如何", "看看", "看一下", "看下", "你看",
     ]
     .iter()
     .any(|term| question.contains(term));
@@ -700,6 +726,44 @@ pub(crate) struct BuildReadout {
     echoes: Vec<EchoSlot>,
     /// 右侧「合鸣效果」区的每一行，例如 听唤语义之愿 (5/5)。
     set_bonus: Vec<SetBonus>,
+}
+
+impl BuildReadout {
+    pub(crate) fn recognized(&self, review: Review) -> bool {
+        match review {
+            Review::Echo => self.echo_fingerprint().is_some(),
+            Review::Panel => self.panel.as_ref().is_some_and(|p| public_name(p.character.as_deref()).is_some()
+                || [p.hp, p.atk, p.defense, p.crit_rate, p.crit_damage, p.energy_regen].iter().any(Option::is_some)),
+            Review::Overview => !self.echoes.is_empty(),
+            Review::Team => !self.team.is_empty(),
+        }
+    }
+    pub(crate) fn echo_fingerprint(&self) -> Option<String> {
+        let echo = self.echo.as_ref()?;
+        let name = public_name(echo.name.as_deref())?;
+        let clean = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        let mut lines: Vec<String> = echo.substats.iter().map(|line| format!("{}:{:.4}", line.stat.rules().0, line.value)).collect();
+        lines.sort();
+        let main = clean(echo.main_stat.as_deref().unwrap_or(""));
+        let value = clean(echo.main_stat_value.as_deref().unwrap_or(""));
+        let joined = if main.ends_with(&value) { main } else { format!("{main}{value}") };
+        let mut normalized = String::new();
+        let mut number = String::new();
+        for ch in joined.chars().chain(std::iter::once('\0')) {
+            if ch.is_ascii_digit() || ch == '.' { number.push(ch); }
+            else {
+                if !number.is_empty() {
+                    normalized.push_str(&number.parse::<f64>().map_or_else(|_| number.clone(), |v| v.to_string()));
+                    number.clear();
+                }
+                if ch != '\0' { normalized.push(ch); }
+            }
+        }
+        Some(format!("{}|{:?}|{}|{}", clean(name), echo.cost, normalized, lines.join(";")))
+    }
+    pub(crate) fn compact_score(&self) -> Option<String> {
+        review_image_with_state(Review::Echo, self.clone(), "评分", None).compact_score
+    }
 }
 
 #[derive(Default, Clone, Deserialize)]
@@ -936,6 +1000,7 @@ pub(crate) struct ReviewResult {
     pub(crate) lookup: Option<String>,
     pub(crate) scored: bool,
     pub(crate) character_score: bool,
+    compact_score: Option<String>,
     /// 用到角色卡时的来源，交给上层挂到引用里。
     pub(crate) card_source: Option<String>,
 }
@@ -994,6 +1059,7 @@ pub(crate) fn review_image_with_state(
         lookup: None,
         scored: false,
         character_score: false,
+        compact_score: None,
         card_source: None,
     };
     match review {
@@ -1216,6 +1282,7 @@ pub(crate) fn review_image_with_state(
                 };
             let (score, grade, verdict) = role_grade(&valid, preset);
             result.scored = true;
+            result.compact_score = Some(format!("{score:.1}分，{grade}级。"));
             result.answer.push_str(&format!("按社区 Echo Scorer 的{profile_name}预设，副词条{score:.1}分，{grade}级，{verdict}。"));
             let mut ordered = valid.clone();
             ordered.sort_by(|a, b| contribution(b, preset).total_cmp(&contribution(a, preset)));
@@ -2113,9 +2180,17 @@ pub(crate) struct BuildState {
     set_bonus: Vec<SetBonus>,
     detail: Option<(EchoReadout, u64)>,
     team: Vec<String>,
+    recent_echoes: VecDeque<RecentEcho>,
 }
 
+#[derive(Clone)]
+struct RecentEcho { fingerprint: String, echo: EchoReadout, score: Option<String>, at_ms: u64 }
+
 impl BuildState {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.panel.is_none() && self.slots.is_empty() && self.detail.is_none() && self.team.is_empty()
+    }
+
     pub(crate) fn character(&self) -> Option<&str> {
         self.character.as_deref()
     }
@@ -2157,6 +2232,11 @@ impl BuildState {
                 && let Some(wearer) = public_name(echo.equipped_by.as_deref())
             {
                 self.character = Some(wearer.to_owned());
+            }
+            if let Some(fingerprint) = readout.echo_fingerprint() {
+                self.recent_echoes.retain(|old| old.fingerprint != fingerprint);
+                self.recent_echoes.push_back(RecentEcho { fingerprint, echo: echo.clone(), score: readout.compact_score(), at_ms });
+                while self.recent_echoes.len() > 10 { self.recent_echoes.pop_front(); }
             }
             self.detail = Some((echo.clone(), at_ms));
         }
@@ -2257,9 +2337,16 @@ impl BuildState {
         if !self.team.is_empty() {
             parts.push(format!("编队{}", self.team.join("、")));
         }
-        if parts.is_empty() {
-            return None;
+        for recent in &self.recent_echoes {
+            let echo = &recent.echo;
+            let lines = echo.substats.iter().map(|line| format!("{}{}", line.stat.rules().0, line.value)).collect::<Vec<_>>().join("、");
+            parts.push(format!("短期记忆：{}，费用{}，主词条{}{}，副词条[{}]，{}，佩戴者{}，合鸣{}，记录于{}ms（{}秒前）",
+                echo.name.as_deref().unwrap_or("未读名称"), echo.cost.map_or("未读".into(), |v| v.to_string()),
+                echo.main_stat.as_deref().unwrap_or("未读"), echo.main_stat_value.as_deref().unwrap_or(""), lines,
+                recent.score.as_deref().unwrap_or("未满五条，未评级"), echo.equipped_by.as_deref().unwrap_or("未装配或未读"),
+                echo.set_name.as_deref().unwrap_or("未读"), recent.at_ms, now_ms.saturating_sub(recent.at_ms) / 1000));
         }
+        if parts.is_empty() { return None; }
         let mut summary = parts.join("；");
         let missing = self.missing();
         if !missing.is_empty() {
@@ -2328,6 +2415,72 @@ fn character_profile(text: &str) -> Option<(&'static str, [f64; 4], f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn complete_echo(name: &str) -> BuildReadout {
+        parse_readout(&format!(r#"{{"echo":{{"name":"{name}","equipped_by":"西格莉卡","set_name":"听唤语义之愿","cost":4,"main_stat":"暴击","main_stat_value":"22.0%","substats":[{{"stat":"crit_rate","value":10.5}},{{"stat":"crit_damage","value":12.6}},{{"stat":"attack_flat","value":50}},{{"stat":"skill_damage","value":8.6}},{{"stat":"hp_flat","value":470}}]}}}}"#)).unwrap()
+    }
+    #[test]
+    fn asr_repairs_missing_echo_words_without_harming_shanghai() {
+        assert_eq!(normalize_speech("这个神害平分", true), "这个声骸评分");
+        assert_eq!(normalize_speech("这个声材多少分", true), "这个声骸多少分");
+        assert_eq!(normalize_speech("这个上海词条怎么样", true), "这个声骸词条怎么样");
+        assert_eq!(normalize_speech("鸣潮这个上海评分", false), "鸣潮这个声骸评分");
+        assert_eq!(normalize_speech("鸣潮这个上海平分", false), "鸣潮这个声骸评分");
+        assert_eq!(normalize_speech("平分奖金", true), "平分奖金");
+        assert_eq!(normalize_speech("上海费用如何", false), "上海费用如何");
+        for q in ["上海天气如何", "上海博物馆评分", "去上海看看", "在上海调谐设备", "上海餐厅评分", "平分奖金", "上海的声骸玩家"] {
+            assert_eq!(normalize_speech(q, false), q, "{q}");
+        }
+        assert_eq!(normalize_speech("上海天气如何", true), "上海天气如何");
+        assert_eq!(normalize_speech("原神这个圣遗物评分", true), "原神这个圣遗物评分");
+        assert_eq!(review_intent("原神这个声骸行不行", true), None);
+    }
+    #[test]
+    fn colloquial_reviews_keep_panel_overview_and_chat_separate() {
+        for q in ["这件顶级吗", "这个行不行", "这个还行", "这个如何", "看看声骸", "看一下这个", "看下这个", "你看这个", "C4", "4C", "C3", "3C", "C1", "1C", "换了一个", "换件了", "换了", "下一个", "另一个", "再看", "这个呢", "新的"] {
+            assert_eq!(review_intent(q, true), Some(Review::Echo), "{q}");
+            if !q.contains("声骸") { assert_eq!(review_intent(q, false), None, "{q}"); }
+        }
+        for q in ["这几个声骸行不行", "几个声骸看看"] { assert_eq!(review_intent(q, true), Some(Review::Overview)); }
+        assert_eq!(review_intent("面板如何", true), Some(Review::Panel));
+        for q in ["今天天气如何", "这家餐厅还行", "换了手机", "看看", "行不行"] { assert_eq!(review_intent(q, true), None, "{q}"); }
+    }
+    #[test]
+    fn fingerprint_is_order_independent_and_compact_speech_has_only_score_and_grade() {
+        let a = complete_echo("无铭探索者"); let mut b = a.clone();
+        b.echo.as_mut().unwrap().substats.reverse();
+        b.echo.as_mut().unwrap().main_stat = Some("暴击22%".into());
+        b.echo.as_mut().unwrap().main_stat_value = None;
+        assert_eq!(a.echo_fingerprint(), b.echo_fingerprint());
+        let line = a.compact_score().unwrap();
+        assert_eq!(line, "64.3分，B级。");
+        b.echo.as_mut().unwrap().substats.pop(); assert!(b.compact_score().is_none());
+        assert_ne!(a.echo_fingerprint(), b.echo_fingerprint());
+        assert!(BuildReadout::default().compact_score().is_none());
+    }
+    #[test]
+    fn short_memory_keeps_ten_unique_full_echoes_and_injects_summary() {
+        let mut s = BuildState::default();
+        for i in 0..12 { s.merge(&complete_echo(&format!("声骸{i}")), i * 1000); }
+        assert_eq!(s.recent_echoes.len(), 10);
+        s.merge(&complete_echo("声骸2"), 20_000);
+        assert_eq!(s.recent_echoes.len(), 10); assert_eq!(s.recent_echoes.back().unwrap().at_ms, 20_000);
+        let summary = s.summary(21_000).unwrap();
+        for text in ["声骸2", "暴击22.0%", "暴击10.5", "暴击伤害12.6", "攻击50", "共鸣技能伤害8.6", "生命470", "64.3分，B级", "西格莉卡", "听唤语义之愿", "20000ms"] { assert!(summary.contains(text), "missing {text}: {summary}"); }
+        assert!(!summary.contains("声骸0，"));
+        assert!(context_rag_hits("哪件更强，为什么B级", &[], &s, 21_000).iter().any(|hit| hit.entry.id == "wuwa-build-state" && hit.entry.content.contains("声骸2")));
+    }
+    #[test]
+    fn backpack_echo_keeps_character_and_new_panel_isolates_old_slots() {
+        let mut s = BuildState::default();
+        let first = parse_readout(r#"{"panel":{"character":"今汐","crit_rate":60},"echoes":[{"slot":1,"cost":4}]}"#).unwrap();
+        s.merge(&first, 1);
+        let mut backpack = complete_echo("背包声骸"); backpack.echo.as_mut().unwrap().equipped_by = None;
+        s.merge(&backpack, 2); assert_eq!(s.character(), Some("今汐")); assert_eq!(s.recent_echoes.len(), 1);
+        s.merge(&parse_readout(r#"{"panel":{"character":"忌炎","hp":10000}}"#).unwrap(), 3);
+        assert!(s.slots.is_empty()); assert!(s.panel.as_ref().unwrap().0.crit_rate.is_none());
+        assert_eq!(s.character(), Some("忌炎")); assert_eq!(s.recent_echoes.len(), 1);
+    }
 
     #[test]
     fn real_echo_reference_separates_main_stats_and_scores_substats() {

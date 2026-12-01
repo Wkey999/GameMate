@@ -47,7 +47,7 @@ use crate::telemetry::read_fresh_telemetry;
 use crate::vision::death::{
     capture_downsampled_320x180_rgba, detect_death_banner_rgba, LOW_RES_H, LOW_RES_W,
 };
-use crate::vision::{CaptureResult, capture_foreground_game_detail, capture_primary_screen_png, default_capture_dir, detect_display_hdr, foreground_wuthering_cloud_pid};
+use crate::vision::{GrayThumb, capture_foreground_thumb, detail_changed, CaptureResult, capture_foreground_game_detail, capture_primary_screen_png, default_capture_dir, detect_display_hdr, foreground_wuthering_cloud_pid};
 use crate::watcher::GameProcessWatcher;
 
 /// Central event-driven runtime orchestrating audio, vision, save adapters, RAG, and LLM/TTS.
@@ -92,6 +92,9 @@ pub struct JarvisRuntime {
     pending_pickup: Arc<Mutex<Option<(crate::telemetry::EquipmentPickup, Instant)>>>,
     /// 鸣潮看号现状：看过谁、读过哪些页、还缺哪些页。
     build_state: Arc<Mutex<wuthering::BuildState>>,
+    wuwa_watch: Arc<Mutex<wuthering::watch::WatchState>>,
+    wuwa_auto_in_flight: Arc<AtomicBool>,
+    wuwa_input_generation: Arc<AtomicU64>,
 }
 
 struct FlagResetGuard(Arc<AtomicBool>);
@@ -242,6 +245,7 @@ struct QuestionCapture {
     elapsed_ms: u64,
     backend: String,
     in_boss_combat: bool,
+    thumb: Option<GrayThumb>,
 }
 
 fn decode_chat_image(encoded: &str) -> Result<Arc<[u8]>, &'static str> {
@@ -276,6 +280,7 @@ fn load_question_capture(cap: CaptureResult) -> Result<QuestionCapture, String> 
         elapsed_ms: cap.elapsed_ms,
         backend: cap.capture_backend,
         in_boss_combat: cap.in_boss_combat,
+        thumb: cap.thumb,
     })
 }
 
@@ -368,6 +373,7 @@ fn community_score_reference(title: &str, url: &str) -> NewsReference {
 }
 
 fn wuthering_question_context(question: &str, game_id: Option<&str>, game_name: &str, has_image: bool) -> bool {
+    if wuthering::mentions_other_game(question) { return false; }
     let named = is_wuthering_waves(question);
     let active = game_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(game_name));
     let mechanic = ["声骸", "合鸣", "共鸣链", "唤取", "几链"].iter().any(|word| question.contains(word))
@@ -733,6 +739,9 @@ impl JarvisRuntime {
             last_pickup_announce_at: Arc::new(Mutex::new(None)),
             pending_pickup: Arc::new(Mutex::new(None)),
             build_state: Arc::new(Mutex::new(wuthering::BuildState::default())),
+            wuwa_watch: Arc::new(Mutex::new(wuthering::watch::WatchState::default())),
+            wuwa_auto_in_flight: Arc::new(AtomicBool::new(false)),
+            wuwa_input_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -806,6 +815,13 @@ impl JarvisRuntime {
 
         let runtime = self.clone();
         tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop { tick.tick().await; runtime.tick_wuwa_watch().await; }
+        });
+
+        let runtime = self.clone();
+        tokio::spawn(async move {
             let watcher = Arc::new(std::sync::Mutex::new(GameProcessWatcher::default()));
             let mut pending_launch: Option<(u32, String, Instant)> = None;
             loop {
@@ -871,6 +887,9 @@ impl JarvisRuntime {
                     }
                     drop(guard);
                     if game_changed {
+                        runtime.wuwa_watch.lock().await.off();
+                        runtime.yield_proactive_speech_to_player().await;
+                        *runtime.build_state.lock().await = wuthering::BuildState::default();
                         *runtime.last_save_mtime.lock().await = None;
                         *runtime.prev_telemetry_hp.lock().await = None;
                         *runtime.prev_telemetry_runes.lock().await = None;
@@ -1384,6 +1403,130 @@ impl JarvisRuntime {
         let _ = tx.send(line);
     }
 
+    async fn wuwa_target(&self, status: &SnapshotStatus) -> Option<(u32, bool)> {
+        match &status.game_status {
+            GameAttachStatus::Attached { game_id, display_name, .. }
+                if is_wuthering_waves(game_id) || is_wuthering_waves(display_name) => {
+                    self.attached_pid.read().await.map(|pid| (pid, false))
+                }
+            GameAttachStatus::NoGame => foreground_wuthering_cloud_pid().map(|pid| (pid, true)),
+            _ => None,
+        }
+    }
+
+    async fn tick_wuwa_watch(&self) {
+        let status = self.state.read().await.clone();
+        let target = self.wuwa_target(&status).await;
+        let epoch = {
+            let mut watch = self.wuwa_watch.lock().await;
+            let was_active = watch.mode == wuthering::watch::Mode::Active;
+            watch.expire(now_epoch_ms());
+            // An unfocused fullscreen cloud tab is still the same target until its 30s timeout.
+            let cloud_unfocused = status.game_status == GameAttachStatus::NoGame
+                && watch.target.is_some_and(|(_, cloud)| cloud) && target.is_none();
+            let same_game = status.running && (target.is_some() || cloud_unfocused);
+            if watch.target.is_some() && target.is_some() && watch.target != target { watch.off(); }
+            if target.is_none() || !same_game { watch.tick(same_game, false, now_epoch_ms()); }
+            if watch.mode != wuthering::watch::Mode::Active {
+                drop(watch);
+                if was_active { self.yield_proactive_speech_to_player().await; }
+                return;
+            }
+            watch.epoch
+        };
+        let Some(target) = target else { return; };
+        let thumb = tokio::task::spawn_blocking(move || capture_foreground_thumb(target.0, target.1).ok()).await.ok().flatten();
+        let current_status = self.state.read().await.clone();
+        if current_status.game_status != status.game_status || !current_status.running { return; }
+        let ready = {
+            let mut watch = self.wuwa_watch.lock().await;
+            if watch.epoch != epoch || watch.mode != wuthering::watch::Mode::Active { return; }
+            watch.target = Some(target);
+            watch.tick(true, thumb.is_some(), now_epoch_ms());
+            if watch.mode != wuthering::watch::Mode::Active {
+                drop(watch); self.yield_proactive_speech_to_player().await; return;
+            }
+            watch.observe(thumb, now_epoch_ms());
+            watch.ready(now_epoch_ms())
+        };
+        let Some(candidate) = ready else { return; };
+        if !proactive_voice_ready(&current_status, &self.mic_flags, self.qa_in_flight.load(Ordering::Acquire))
+            || self.wuwa_auto_in_flight.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() { return; }
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let _auto_guard = FlagResetGuard(Arc::clone(&runtime.wuwa_auto_in_flight));
+            runtime.read_wuwa_candidate(target, epoch, candidate, current_status).await;
+        });
+    }
+
+    async fn read_wuwa_candidate(&self, target: (u32, bool), epoch: u64, candidate: GrayThumb, snapshot: SnapshotStatus) {
+        let input_generation = self.wuwa_input_generation.load(Ordering::Acquire);
+        let generation = self.speech_generation.load(Ordering::SeqCst);
+        let mut interrupts = self.qa_interrupts.subscribe();
+        let capture = tokio::task::spawn_blocking(move || crate::vision::capture_foreground_game_image(target.0, target.1)).await;
+        let Ok(Ok((image, capture_thumb))) = capture else { return; };
+        if detail_changed(&candidate, &capture_thumb) != Some(false) { return; }
+        let config = snapshot.advanced_settings.api.clone();
+        let key = match load_api_key_for_base_url_dpapi(&config.base_url).ok().flatten().filter(|key| !key.trim().is_empty()) {
+            Some(key) => key,
+            None => return,
+        };
+        {
+            let status = self.state.read().await;
+            let mut watch = self.wuwa_watch.lock().await;
+            if watch.mode != wuthering::watch::Mode::Active || watch.epoch != epoch || watch.target != Some(target)
+                || !proactive_voice_ready(&status, &self.mic_flags, self.qa_in_flight.load(Ordering::Acquire))
+                || self.speech_generation.load(Ordering::SeqCst) != generation
+                || self.wuwa_input_generation.load(Ordering::Acquire) != input_generation { return; }
+            watch.last_auto = Some(now_epoch_ms());
+        }
+        let task = tokio::task::spawn_blocking(move || wuthering::read_build(&image, &config, &key));
+        let readout = tokio::select! {
+            biased;
+            _ = interrupts.changed() => { return; },
+            result = tokio::time::timeout(Duration::from_secs(18), task) => result,
+        };
+        let fresh = tokio::task::spawn_blocking(move || capture_foreground_thumb(target.0, target.1).ok()).await.ok().flatten();
+        if !fresh.as_ref().is_some_and(|thumb| detail_changed(thumb, &capture_thumb) == Some(false)) { return; }
+        let mut status = self.state.write().await;
+        let mut watch = self.wuwa_watch.lock().await;
+        if watch.mode != wuthering::watch::Mode::Active || watch.epoch != epoch || watch.target != Some(target)
+            || status.game_status != snapshot.game_status || status.conversation_revision != snapshot.conversation_revision
+            || self.speech_generation.load(Ordering::SeqCst) != generation
+            || self.wuwa_input_generation.load(Ordering::Acquire) != input_generation
+            || !proactive_voice_ready(&status, &self.mic_flags, self.qa_in_flight.load(Ordering::Acquire)) { return; }
+        let readout = match readout {
+            Ok(Ok(Ok(readout))) => readout,
+            _ => { // Do not periodically retry a failed cloud read on an unchanged page.
+                watch.baseline(Some(capture_thumb), now_epoch_ms());
+                return;
+            }
+        };
+        let now = now_epoch_ms();
+        let score = readout.compact_score();
+        let fingerprint = readout.echo_fingerprint();
+        let mut build = self.build_state.lock().await;
+        if self.wuwa_input_generation.load(Ordering::Acquire) != input_generation { return; }
+        build.merge(&readout, now);
+        drop(build);
+        let new_echo = watch.accept(capture_thumb, fingerprint, now);
+        if !new_echo { return; }
+        let Some(line) = score else { return; }; // incomplete Echo / non-Echo pages remain silent
+        let tone = status.persona_config.tone.clone();
+        let api = companion_tts_config(status.advanced_settings.api.clone(), &status.persona_config);
+        status.voice_phase = VoicePhase::PreparingSpeech;
+        self.proactive_speech_generation.store(generation.wrapping_add(1), Ordering::Release);
+        self.insert_qa_record(&mut status, QaEvidenceRecord {
+            id: format!("wuwa-auto-{now}"), timestamp_ms: now, question: "（连续看号）".into(), answer: line.clone(),
+            screenshot_thumb_path: None, evidence_sources: vec!["鸣潮 · 稳定变化识图与本地算分".into()],
+            first_token_ms: 0, refused: false, failure: None, news_references: Vec::new(), persona_tone: Some(tone.clone()), latency: None,
+        });
+        let timing = Arc::new(ReplyTiming::new(Instant::now(), None));
+        let request = make_tts_request_from_config(api, tone, "", true);
+        let tx = self.spawn_streaming_tts_consumer(generation, request, timing);
+        let _ = tx.send(line);
+    }
+
     async fn yield_proactive_speech_to_player(&self) {
         let queued = self.proactive_speech_generation.swap(0, Ordering::AcqRel);
         let current = self.speech_generation.load(Ordering::SeqCst);
@@ -1438,6 +1581,7 @@ impl JarvisRuntime {
                         &guard.audio_config.stop_hotkey,
                     );
                 }
+                *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
                 let session = Arc::new(AsrSession::prewarm());
                 if let Err(err) = self.start_mic_monitor(Arc::clone(&session)).await {
                     session.stop();
@@ -1462,6 +1606,7 @@ impl JarvisRuntime {
                     session.stop();
                 }
                 self.state.write().await.running = false;
+                self.wuwa_watch.lock().await.off();
                 *self.pending_pickup.lock().await = None;
                 self.interrupt_active_speech().await;
                 self.stop_mic_monitor().await;
@@ -1600,6 +1745,8 @@ impl JarvisRuntime {
                 self.state.read().await.clone()
             }
             command @ (CoreCommand::ClearConversation | CoreCommand::OpenConversationArchive(_)) => {
+                *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
+                *self.build_state.lock().await = wuthering::BuildState::default();
                 let archive = match command {
                     CoreCommand::OpenConversationArchive(id) => Some(id),
                     _ => None,
@@ -2179,6 +2326,8 @@ impl JarvisRuntime {
         voice_input: Option<(String, u32, u64)>,
         input_ended_at: Instant,
     ) {
+        // Fence auto reads before the first await, so a typed question cannot race their commit.
+        self.wuwa_input_generation.fetch_add(1, Ordering::AcqRel);
         *self.last_activity_at.lock().await = Instant::now();
         if voice_input.is_none() {
             self.yield_proactive_speech_to_player().await;
@@ -2204,6 +2353,50 @@ impl JarvisRuntime {
         } else {
             evaluate_utterance(spoken_or_typed, &snapshot_before.audio_config, snapshot_before.coop_voice_active)
         };
+        let in_wuwa = self.wuwa_target(&snapshot_before).await.is_some();
+        let control_reply = {
+            let mut watch = self.wuwa_watch.lock().await;
+            let addressed = matches!(decision, UtteranceDecision::Ask(_))
+                || (voice_input.is_some() && !snapshot_before.coop_voice_active
+                    && snapshot_before.audio_config.mode != ListeningMode::WakeNameOnly);
+            if addressed {
+                watch.dialog(now_epoch_ms());
+                watch.command(match &decision { UtteranceDecision::Ask(q) => q, _ => spoken_or_typed }, in_wuwa, now_epoch_ms())
+            } else { None }
+        };
+        if let Some(mut reply) = control_reply {
+            if self.wuwa_watch.lock().await.mode == wuthering::watch::Mode::Active {
+                if let Some(target) = self.wuwa_target(&snapshot_before).await {
+                    let epoch = self.wuwa_watch.lock().await.epoch;
+                    let thumb = tokio::task::spawn_blocking(move || capture_foreground_thumb(target.0, target.1).ok()).await.ok().flatten();
+                    let mut watch = self.wuwa_watch.lock().await;
+                    if watch.mode != wuthering::watch::Mode::Active || watch.epoch != epoch { return; }
+                    {
+                        if thumb.is_some() {
+                            watch.target = Some(target);
+                            watch.baseline(thumb, now_epoch_ms());
+                        } else {
+                            watch.off();
+                            reply = "这次没确认到鸣潮前台画面，请切回游戏后再说开启看号。".into();
+                        }
+                    }
+                }
+            }
+            if self.speech_generation.load(Ordering::SeqCst) != initial_speech_gen
+                || self.state.read().await.conversation_revision != conversation_revision
+                || self.state.read().await.game_status != snapshot_before.game_status { return; }
+            let timing = Arc::new(ReplyTiming::new(input_ended_at, None));
+            self.push_timed_qa_record(QaEvidenceRecord {
+                id: timing.id.clone(), timestamp_ms: now_epoch_ms(), question: raw_question,
+                answer: reply.clone(), screenshot_thumb_path: None, evidence_sources: vec!["鸣潮 · 本地连续看号控制".into()],
+                first_token_ms: 0, refused: false, failure: None, news_references: Vec::new(),
+                persona_tone: Some(snapshot_before.persona_config.tone.clone()), latency: None,
+            }, &timing).await;
+            let req = make_tts_request_from_config(companion_tts_config(snapshot_before.advanced_settings.api.clone(), &snapshot_before.persona_config), snapshot_before.persona_config.tone.clone(), "", false);
+            let tx = self.spawn_streaming_tts_consumer(initial_speech_gen, req, timing);
+            let _ = tx.send(reply);
+            return;
+        }
         let cleaned_question = match decision {
             UtteranceDecision::BargeInStop => {
                 self.interrupt_active_speech().await;
@@ -2452,18 +2645,39 @@ impl JarvisRuntime {
         } else {
             None
         };
-        let (wuthering_visual, wuthering_lookup) = wuthering_waves_question(
+        let (mut wuthering_visual, mut wuthering_lookup) = wuthering_waves_question(
             wuthering_input, wuthering_context_id, &active_game_name, attached_image.is_some(),
         );
         let in_wuthering = wuthering_context_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(&active_game_name));
-        let build_review = if wuthering_visual && !image_lookup_is_out_of_scope(&cleaned_question) {
+        let mut build_review = if wuthering_visual && !image_lookup_is_out_of_scope(&cleaned_question) {
             wuthering::review_intent(&wuthering_question, wuthering_context)
                 .filter(|review| *review == Review::Echo || in_wuthering || attached_image.is_some())
         } else {
             None
         };
+        // Ambiguous follow-ups must verify the local frame before reusing short-term evidence.
+        let mut verified_unchanged = false;
+        let has_build = !self.build_state.lock().await.is_empty() || self.wuwa_watch.lock().await.recent(now_epoch_ms());
+        if in_wuthering && wuthering_context && has_build && attached_image.is_none()
+            && !image_lookup_is_out_of_scope(&cleaned_question)
+            && (wuthering::watch::weak_review(&cleaned_question) || wuthering::watch::strong_switch(&cleaned_question))
+        {
+            if wuthering::watch::strong_switch(&cleaned_question) {
+                build_review = Some(Review::Echo); wuthering_visual = true;
+            } else if build_review.is_none() || build_review == Some(Review::Echo) {
+                let target = cloud_pid.or(*self.attached_pid.read().await).map(|pid| (pid, cloud_pid.is_some()));
+                let current = if let Some((pid, cloud)) = target {
+                    tokio::task::spawn_blocking(move || capture_foreground_thumb(pid, cloud).ok()).await.ok().flatten()
+                } else { None };
+                let watch = self.wuwa_watch.lock().await;
+                verified_unchanged = current.as_ref().zip(watch.last_capture_thumb.as_ref())
+                    .is_some_and(|(current, previous)| detail_changed(current, previous) == Some(false));
+                if verified_unchanged { build_review = None; wuthering_lookup = false; }
+                else { build_review = Some(Review::Echo); wuthering_visual = true; }
+            }
+        }
         let image_context_lookup = attached_image.is_some() && image_context_needs_lookup(&cleaned_question);
-        let wuthering_capture = wuthering_visual && include_screenshot && in_wuthering
+        let wuthering_capture = wuthering_visual && !verified_unchanged && include_screenshot && in_wuthering
             && (cloud_pid.is_none() || build_review.is_some());
         let game_context_requested = asks_about_game_context(&cleaned_question) || wuthering_visual || wuthering_lookup
             || (attached_game_id.is_some() && cleaned_question.contains(active_game_name.trim_matches(['《', '》'])))
@@ -2657,7 +2871,7 @@ impl JarvisRuntime {
             && previous_news_question.is_some_and(needs_web_evidence);
         let external_fact = wuthering_lookup || image_context_lookup || generic_guide || patch_check || explicit_lookup || needs_web_evidence(&cleaned_question)
             || asks_for_unverified_game_fact(&cleaned_question) || lookup_followup;
-        let attach_screenshot = game_context_requested && attached_image.is_none() && news_topic.is_none() && npc_question.is_none()
+        let attach_screenshot = !verified_unchanged && game_context_requested && attached_image.is_none() && news_topic.is_none() && npc_question.is_none()
             && (wuthering_capture || (cloud_pid.is_none() && !is_generic_game && !patch_check
                 && (!external_fact || has_visual_cue(&cleaned_question))
                 && should_attach_screenshot(&cleaned_question, &snapshot_before.game_status, include_screenshot)));
@@ -2734,7 +2948,12 @@ impl JarvisRuntime {
                     });
                     match tokio::time::timeout(Duration::from_secs(18), task).await {
                         Ok(Ok(Ok(readout))) => {
+                            if self.speech_generation.load(Ordering::SeqCst) != initial_speech_gen
+                                || self.state.read().await.conversation_revision != conversation_revision
+                                || self.state.read().await.game_status != snapshot_before.game_status { return; }
                             let now = now_epoch_ms();
+                            let recognized = readout.recognized(review);
+                            let compact = readout.compact_score();
                             let mut state = self.build_state.lock().await;
                             state.merge(&readout, now);
                             let hint = match review {
@@ -2757,8 +2976,17 @@ impl JarvisRuntime {
                                 Some(&state),
                             );
                             drop(state);
-                            if let Some(hint) = hint {
-                                result.answer.push_str(&hint);
+                            if let Some(hint) = hint { result.answer.push_str(&hint); }
+                            if let Some(compact) = compact.filter(|_| review == Review::Echo) {
+                                result.answer = compact;
+                                result.lookup = None;
+                            }
+                            if recognized && in_wuthering
+                                && matches!(review, Review::Panel | Review::Overview | Review::Echo) {
+                                let mut watch = self.wuwa_watch.lock().await;
+                                if watch.manual_success(fresh_capture.as_ref().and_then(|capture| capture.thumb.clone()), now) {
+                                    result.answer.push_str(wuthering::watch::INVITATION);
+                                }
                             }
                             Ok(result)
                         }
@@ -4028,7 +4256,35 @@ mod tests {
     }
 
     #[test]
-    fn proactive_voice_yields_to_user_input_and_requires_elden_ring() {
+    fn wuwa_colloquial_visual_routes_stay_in_game_context() {
+        for q in ["这个行不行", "这件顶级吗", "这个如何", "看看这个", "看一下这个", "看下这个", "你看这个", "C4", "4C", "C3", "3C", "C1", "1C", "这几个声骸", "换了一个", "换件了", "换了", "下一个", "另一个", "再看", "这个呢", "新的"] {
+            assert_eq!(wuthering_waves_question(q, Some("wuthering_waves"), "鸣潮", false), (true, true), "{q}");
+            if !q.contains("声骸") { assert_eq!(wuthering_waves_question(q, None, "", false), (false, false), "{q}"); }
+        }
+        for q in ["看看", "顶级", "如何", "行不行", "换了手机", "下一个周末去上海", "这家餐厅如何", "今天怎么样"] {
+            assert_eq!(wuthering_waves_question(q, Some("wuthering_waves"), "鸣潮", false), (false, false), "{q}");
+        }
+        assert_eq!(wuthering_waves_question("原神这个行不行", Some("wuthering_waves"), "鸣潮", false), (false, false));
+        assert_eq!(wuthering_waves_question("面板如何", Some("wuthering_waves"), "鸣潮", false), (true, true));
+    }
+
+    #[test]
+    fn wuwa_proactive_uses_existing_mic_busy_and_pvp_protection() {
+        let runtime = JarvisRuntime::new();
+        let mut status = runtime.state.try_read().unwrap().clone();
+        status.running = true; status.voice_phase = VoicePhase::Listening;
+        status.game_status = GameAttachStatus::Attached { game_id: "wuthering_waves".into(), display_name: "鸣潮".into(), save_tier: String::new() };
+        assert!(proactive_voice_ready(&status, &runtime.mic_flags, false));
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, true));
+        runtime.mic_flags.ptt_held.store(true, Ordering::Relaxed);
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, false));
+        runtime.mic_flags.ptt_held.store(false, Ordering::Relaxed);
+        status.game_status = GameAttachStatus::PausedForPvp { process_name: "test".into() };
+        assert!(!proactive_voice_ready(&status, &runtime.mic_flags, false));
+    }
+
+    #[test]
+    fn proactive_voice_yields_to_user_input_and_requires_a_supported_game() {
         let runtime = JarvisRuntime::new();
         let mut status = runtime.state.try_read().unwrap().clone();
         status.running = true;
@@ -5264,7 +5520,9 @@ async fn allow_debounced(slot: &Mutex<Option<Instant>>, cooldown_secs: u64) -> b
 
 fn proactive_voice_ready(status: &SnapshotStatus, mic: &MicRuntimeFlags, qa_in_flight: bool) -> bool {
     status.running
-        && matches!(&status.game_status, GameAttachStatus::Attached { game_id, .. } if game_id == "elden_ring")
+        && (matches!(&status.game_status, GameAttachStatus::Attached { game_id, display_name, .. }
+            if game_id == "elden_ring" || is_wuthering_waves(game_id) || is_wuthering_waves(display_name))
+            || (status.game_status == GameAttachStatus::NoGame && foreground_wuthering_cloud_pid().is_some()))
         && status.voice_phase == VoicePhase::Listening
         && !qa_in_flight
         && !mic.recording.load(Ordering::Acquire)
