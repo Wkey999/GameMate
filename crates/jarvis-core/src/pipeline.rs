@@ -13,11 +13,11 @@ use crate::audio::asr::AsrSession;
 use crate::audio::mic::{CapturedSpeech, MAX_UTTERANCE_SECONDS};
 use crate::audio::{
     clear_persistent_cache_for_persona, describe_tts_engine, has_persistent_cache_hit,
-    list_available_master_persona_ids, list_fish_voice_options_by_persona, match_song_request,
-    play_earcon_async, prepare_tts_audio, resolve_effective_voice_override, split_tts_sentences,
-    AsrRequest, AudioDucker, HotkeyConfigState, HotkeyMonitorHandle,
-    MicMonitorHandle, MicRuntimeFlags, ResolvedLocalSong, TtsHandle, TtsSpeakRequest,
-    VadTransition,
+    list_available_master_persona_ids, list_fish_voice_options_by_persona, match_passive_death_song,
+    match_song_request_for_game, play_earcon_async, prepare_tts_audio,
+    resolve_effective_voice_override, split_tts_sentences, AsrRequest, AudioDucker,
+    HotkeyConfigState, HotkeyMonitorHandle, MicMonitorHandle, MicRuntimeFlags, ResolvedLocalSong,
+    TtsHandle, TtsSpeakRequest, VadTransition,
 };
 use crate::brain::gate::{evaluate_casual_utterance, evaluate_utterance, mic_check_reply, normalize_voice_wake_name, UtteranceDecision};
 use crate::brain::http::parse_http_url;
@@ -1589,14 +1589,56 @@ impl JarvisRuntime {
         if !ignore_cooldown && !engine.can_trigger(cooldown_secs) {
             return;
         }
-        let next_death_count = {
+        let (next_death_count, active_game_id) = {
             let mut guard = self.state.write().await;
             guard.death_count += 1;
-            guard.death_count
+            let game_id = match &guard.game_status {
+                GameAttachStatus::Attached { game_id, .. } => Some(game_id.clone()),
+                _ => None,
+            };
+            (guard.death_count, game_id)
         };
         let line = engine.pick_line(&tone, next_death_count);
         engine.mark_triggered();
         drop(engine);
+
+        if !ignore_cooldown {
+            let tone_for_song = tone.clone();
+            let game_for_song = active_game_id;
+            if let Some(song) = tokio::task::spawn_blocking(move || {
+                match_passive_death_song(next_death_count, &tone_for_song, game_for_song.as_deref())
+            })
+            .await
+            .ok()
+            .flatten()
+            {
+                let intro = if song.intro_line.trim().is_empty() {
+                    "又回赐福了……来，跑图配乐安排上！（随时喊停或按 F9 打断）".to_string()
+                } else {
+                    song.intro_line.clone()
+                };
+                self.push_qa_record(QaEvidenceRecord {
+                    id: format!("song-death-{}", now_epoch_ms()),
+                    timestamp_ms: now_epoch_ms(),
+                    question: format!("（第 {next_death_count} 次阵亡触发跑图彩蛋曲）"),
+                    answer: intro,
+                    screenshot_thumb_path: None,
+                    evidence_sources: vec![
+                        "Level 1 本地阵亡检测".to_string(),
+                        format!("彩蛋曲:{}", song.title),
+                    ],
+                    first_token_ms: 0,
+                    refused: false,
+                    failure: None,
+                    news_references: Vec::new(),
+                    persona_tone: Some(tone),
+                    latency: None,
+                })
+                .await;
+                self.play_local_song_with_ducking(song).await;
+                return;
+            }
+        }
 
         let tag = if ignore_cooldown {
             "轻吐槽实验台试听"
@@ -2932,13 +2974,19 @@ impl JarvisRuntime {
 
         let tone_for_song = snapshot_before.persona_config.tone.clone();
         let q_for_song = cleaned_question.clone();
+        let game_for_song = match &snapshot_before.game_status {
+            GameAttachStatus::Attached { game_id, .. } => Some(game_id.clone()),
+            _ => None,
+        };
         let matched_song = if attached_image.is_some() {
             None
         } else {
-            tokio::task::spawn_blocking(move || match_song_request(&q_for_song, &tone_for_song))
-                .await
-                .ok()
-                .flatten()
+            tokio::task::spawn_blocking(move || {
+                match_song_request_for_game(&q_for_song, &tone_for_song, game_for_song.as_deref())
+            })
+            .await
+            .ok()
+            .flatten()
         };
         if let Some(song) = matched_song {
             let reply_text = if !song.intro_line.trim().is_empty() {

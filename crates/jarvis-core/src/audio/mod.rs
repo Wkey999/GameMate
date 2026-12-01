@@ -46,7 +46,7 @@ pub use masters::{
     resolve_master_wav,
 };
 pub use mic::{MicMonitorHandle, MicRuntimeFlags, VadTransition};
-pub use songs::{match_song_request, ResolvedLocalSong};
+pub use songs::{match_passive_death_song, match_song_request, match_song_request_for_game, ResolvedLocalSong};
 pub use tts::{
     clear_persistent_cache_for_persona, describe_tts_engine, has_persistent_cache_hit,
     prepare_tts_audio, resolve_effective_voice_override, split_tts_sentences, PreparedTtsAudio,
