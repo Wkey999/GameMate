@@ -420,19 +420,51 @@ fn is_shinjuku_story_trigger(query: &str) -> bool {
         return false;
     }
     let compact = normalize_compact_lower(query);
-    [
-        "0001秒没有听到那个故事",
-        "0001秒没听到那个故事",
-        "0001秒没听那个故事",
-        "零点零零一秒没有听到那个故事",
-        "零点零零一秒没听到那个故事",
-        "001秒没有听到那个故事",
-        "001秒没听到那个故事",
-        "零点零一秒没有听到那个故事",
-        "零点零一秒没听到那个故事",
+    if compact.is_empty() {
+        return false;
+    }
+    let has_0001_story = compact.contains("故事")
+        && [
+            "0001秒",
+            "0点001秒",
+            "零点001秒",
+            "零点零零一秒",
+            "001秒",
+            "0点01秒",
+            "零点01秒",
+            "零点零一秒",
+        ]
+        .iter()
+        .any(|k| compact.contains(k))
+        && ["没", "听", "讲"].iter().any(|k| compact.contains(k));
+
+    let has_shinjuku_story = ["新宿决战", "心宿决战", "星宿决战", "信宿决战"]
+        .iter()
+        .any(|k| compact.contains(k))
+        && !has_song_intent(query)
+        && (["故事", "讲", "说", "朗诵", "背"]
+            .iter()
+            .any(|k| compact.contains(k))
+            || (compact.contains("听")
+                && !compact.contains("首")
+                && !compact.contains("歌")
+                && !compact.contains("bgm")));
+
+    let has_that_story = [
+        "讲那个故事",
+        "听那个故事",
+        "讲讲那个故事",
+        "讲一下那个故事",
+        "讲一讲那个故事",
+        "听一下那个故事",
+        "说说那个故事",
+        "再讲一遍那个故事",
+        "再说一遍那个故事",
     ]
     .iter()
-    .any(|t| compact.contains(t))
+    .any(|k| compact.contains(k));
+
+    has_0001_story || has_shinjuku_story || has_that_story
 }
 
 fn resolve_bgm_in_dirs(dirs: &[PathBuf], song_id: &str, keyword: &str, tone: &PersonaTone) -> Option<PathBuf> {
@@ -818,6 +850,12 @@ mod tests {
             "零点零零一秒，没有听到那个故事。",
             "0.01秒没听到那个故事",
             "零点零一秒没听到那个故事",
+            "我已经0.001秒没有听到过那个故事了。",
+            "我要你讲那个故事。",
+            "我要你讲心宿决战的故事。",
+            "我要你讲新宿决战的故事",
+            "给我讲一下那个故事",
+            "我已经0点001秒没听过那个故事了",
         ] {
             let egg = match_story_easter_egg_in_dirs(&[], q, &tone).unwrap();
             assert_eq!(egg.id, "shinjuku_showdown", "{q}");
@@ -825,7 +863,16 @@ mod tests {
         let long_q = "诶对了我想起来啦，好的没问题，那我现在就给你讲一讲吧，就是那个零点零零一秒没有听到那个故事";
         assert!(long_q.chars().count() > 40);
         assert!(match_story_easter_egg_in_dirs(&[], long_q, &tone).is_none());
-        assert!(match_story_easter_egg_in_dirs(&[], "讲个宫崎英高笑话", &tone).is_none());
+        for q in [
+            "讲个宫崎英高笑话",
+            "今汐的背景故事",
+            "这个故事是什么游戏",
+            "放首心宿决战",
+            "听首新宿决战",
+            "来一首新宿决战",
+        ] {
+            assert!(match_story_easter_egg_in_dirs(&[], q, &tone).is_none(), "{q}");
+        }
 
         let script = match_story_easter_egg_in_dirs(&[], "0.001秒没听到那个故事", &tone)
             .unwrap()
