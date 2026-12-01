@@ -448,6 +448,17 @@ pub(crate) fn mentions_other_game(question: &str) -> bool {
         .iter().any(|name| lower.contains(name)) && !question.contains("鸣潮")
 }
 
+fn echo_cost_context(question: &str) -> bool {
+    let lower = question.to_ascii_lowercase();
+    ["c4", "4c", "c3", "3c", "c1", "1c"].iter().any(|cue| {
+        lower.match_indices(cue).any(|(at, _)| {
+            let bytes = lower.as_bytes();
+            (at == 0 || !bytes[at - 1].is_ascii_alphanumeric())
+                && bytes.get(at + cue.len()).is_none_or(|byte| !byte.is_ascii_alphanumeric())
+        })
+    })
+}
+
 pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
     let mut question = question.replace(['・', '•', '．'], "·");
     if mentions_other_game(&question) { return question; }
@@ -479,12 +490,16 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
         "毕业",
         "多少分",
     ];
-    let score_context = in_game || question.contains("鸣潮") || ["声骸", "神害", "声材", "调谐", "词条"].iter().any(|cue| question.contains(cue));
-    if score_context && ["声骸", "神害", "声材", "上海", "词条", "这个", "这件"].iter().any(|cue| question.contains(cue)) {
+    let cost_or_crit = echo_cost_context(&question) || question.contains("双暴");
+    let geographic = ["去上海", "在上海", "上海市", "上海的", "上海人", "上海旅游", "上海天气", "上海酒店", "上海餐厅", "上海博物馆", "上海交通", "上海大学", "上海地铁"]
+        .iter().any(|cue| question.contains(cue))
+        || (question.contains("上海") && ["公交", "地铁", "航班", "车站", "展会"].iter().any(|cue| question.contains(cue)));
+    let score_context = in_game || question.contains("鸣潮") || cost_or_crit || ["声骸", "神害", "声材", "调谐", "词条"].iter().any(|cue| question.contains(cue));
+    if score_context && !geographic && ["声骸", "神害", "声材", "上海", "词条", "这个", "这件"].iter().any(|cue| question.contains(cue)) {
         question = question.replace("平分", "评分");
     }
-    let explicit_echo_context = ["声骸", "调谐", "评分", "词条", "费用"].iter().any(|cue| question.contains(cue));
-    if explicit_echo_context && (in_game || question.contains("鸣潮") || ["调谐", "词条", "声骸"].iter().any(|cue| question.contains(cue))) && !["去上海", "在上海", "上海市", "上海的", "上海人", "上海旅游", "上海天气", "上海酒店", "上海餐厅", "上海博物馆", "上海交通", "上海大学", "上海地铁"].iter().any(|cue| question.contains(cue)) {
+    let explicit_echo_context = cost_or_crit || ["声骸", "调谐", "评分", "词条", "费用"].iter().any(|cue| question.contains(cue));
+    if explicit_echo_context && (in_game || question.contains("鸣潮") || cost_or_crit || ["调谐", "词条", "声骸"].iter().any(|cue| question.contains(cue))) && !geographic {
         question = question.replace("上海", "声骸");
     }
     let chain_context = in_game
@@ -504,7 +519,7 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
             question = question.replace(heard, term);
         }
     }
-    if in_game || question.contains("鸣潮") || mechanics.iter().any(|word| question.contains(word))
+    if in_game || question.contains("鸣潮") || cost_or_crit || mechanics.iter().any(|word| question.contains(word))
     {
         for typo in [
             "声海", "深海", "声害", "声还", "声骇", "生孩", "生骸", "生海", "声亥", "身害",
@@ -653,7 +668,7 @@ pub(crate) fn review_intent(question: &str, has_game_context: bool) -> Option<Re
     if overview && !question.contains("详情") {
         return Some(Review::Overview);
     }
-    let cost = ["c4", "4c", "c3", "3c", "c1", "1c"].iter().any(|cue| question.to_ascii_lowercase().contains(cue));
+    let cost = echo_cost_context(question);
     if (echo || has_game_context) && (watch::strong_switch(question) || cost || (echo && watch::weak_review(question.trim_start_matches("声骸")))) {
         return Some(Review::Echo);
     }
@@ -2435,6 +2450,27 @@ mod tests {
         assert_eq!(normalize_speech("原神这个圣遗物评分", true), "原神这个圣遗物评分");
         assert_eq!(review_intent("原神这个声骸行不行", true), None);
     }
+    #[test]
+    fn shanghai_cost_and_double_crit_context_repair_preserves_real_locations() {
+        for cue in ["c4", "4c", "c3", "3c", "c1", "1c", "C4", "4C", "双暴"] {
+            for in_game in [true, false] {
+                let q = format!("这个上海{cue}怎么样");
+                assert_eq!(normalize_speech(&q, in_game), format!("这个声骸{cue}怎么样"), "{q}");
+                assert_eq!(normalize_speech(&format!("这个上海{cue}平分"), in_game), format!("这个声骸{cue}评分"));
+                for q in [format!("去上海看{cue}"), format!("在上海讨论{cue}"), format!("上海的{cue}"), format!("上海{cue}公交到哪") ] {
+                    assert_eq!(normalize_speech(&q, in_game), q);
+                }
+            }
+        }
+        assert_eq!(normalize_speech("上海C4D展会", false), "上海C4D展会");
+        assert_eq!(normalize_speech("去上海C4展会平分门票", true), "去上海C4展会平分门票");
+        assert_eq!(normalize_speech("这个上海C4D怎么样", false), "这个上海C4D怎么样");
+        for q in ["没有啊，我换了一个。", "我换了一个", "看下一个", "看看下一个", "看另一个", "再看一个", "换件了", "换一件", "换了个"] {
+            assert_eq!(review_intent(q, true), Some(Review::Echo), "{q}");
+            assert_eq!(review_intent(q, false), None, "{q}");
+        }
+    }
+
     #[test]
     fn colloquial_reviews_keep_panel_overview_and_chat_separate() {
         for q in ["这件顶级吗", "这个行不行", "这个还行", "这个如何", "看看声骸", "看一下这个", "看下这个", "你看这个", "C4", "4C", "C3", "3C", "C1", "1C", "换了一个", "换件了", "换了", "下一个", "另一个", "再看", "这个呢", "新的"] {

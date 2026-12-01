@@ -384,6 +384,26 @@ fn wuthering_question_context(question: &str, game_id: Option<&str>, game_name: 
         && (active || (mechanic && (game_id.is_none() || has_image))))
 }
 
+/// Manual explanations and verification requests retain the scorer's original answer/lookup.
+fn compact_manual_echo_review(review: Review, question: &str, compact: Option<String>, result: &mut wuthering::ReviewResult) {
+    let detailed = ["为什么", "适合", "合适", "给谁", "分析", "词条", "差在哪", "哪里", "配装", "套装", "合鸣", "查", "搜", "联网",
+        "详细", "解释", "原因", "依据", "标准", "规则", "怎么算", "怎么打", "比较", "对比", "区别", "怎么样", "如何", "配队", "根据", "效果", "好不好", "强不强", "行不行", "用法", "建议"]
+        .iter().any(|cue| question.contains(cue));
+    let score_question = question.trim().trim_end_matches(|c: char| c.is_whitespace() || "，。！？,.!?吗呢呀啊吧".contains(c));
+    let score_question = score_question.strip_suffix("一下").unwrap_or(score_question);
+    let quick = wuthering::watch::strong_switch(question)
+        || ["评分", "评个分", "给个分", "多少分", "几分", "打分", "算分", "分数"]
+            .iter().any(|cue| score_question.ends_with(cue));
+    if review == Review::Echo && result.lookup.is_none() && !detailed && quick
+        && let Some(compact) = compact { result.answer = compact; }
+}
+
+fn fence_wuwa_input(generation: &AtomicU64, decision: &UtteranceDecision, control_reply: Option<&str>) -> bool {
+    let effective = matches!(decision, UtteranceDecision::Ask(_) | UtteranceDecision::BargeInStop) || control_reply.is_some();
+    if effective { generation.fetch_add(1, Ordering::AcqRel); }
+    effective
+}
+
 fn wuthering_waves_question(
     question: &str,
     game_id: Option<&str>,
@@ -2326,8 +2346,6 @@ impl JarvisRuntime {
         voice_input: Option<(String, u32, u64)>,
         input_ended_at: Instant,
     ) {
-        // Fence auto reads before the first await, so a typed question cannot race their commit.
-        self.wuwa_input_generation.fetch_add(1, Ordering::AcqRel);
         *self.last_activity_at.lock().await = Instant::now();
         if voice_input.is_none() {
             self.yield_proactive_speech_to_player().await;
@@ -2353,16 +2371,22 @@ impl JarvisRuntime {
         } else {
             evaluate_utterance(spoken_or_typed, &snapshot_before.audio_config, snapshot_before.coop_voice_active)
         };
+        // Accepted input fences auto results before waiting for the watch lock; rejected noise does not.
+        let mut effective_input = fence_wuwa_input(&self.wuwa_input_generation, &decision, None);
         let in_wuwa = self.wuwa_target(&snapshot_before).await.is_some();
         let control_reply = {
             let mut watch = self.wuwa_watch.lock().await;
             let addressed = matches!(decision, UtteranceDecision::Ask(_))
                 || (voice_input.is_some() && !snapshot_before.coop_voice_active
                     && snapshot_before.audio_config.mode != ListeningMode::WakeNameOnly);
-            if addressed {
-                watch.dialog(now_epoch_ms());
+            let reply = if addressed {
                 watch.command(match &decision { UtteranceDecision::Ask(q) => q, _ => spoken_or_typed }, in_wuwa, now_epoch_ms())
-            } else { None }
+            } else { None };
+            if !effective_input {
+                effective_input = fence_wuwa_input(&self.wuwa_input_generation, &decision, reply.as_deref());
+            }
+            if effective_input { watch.dialog(now_epoch_ms()); }
+            reply
         };
         if let Some(mut reply) = control_reply {
             if self.wuwa_watch.lock().await.mode == wuthering::watch::Mode::Active {
@@ -2940,6 +2964,7 @@ impl JarvisRuntime {
             Some(match image {
                 Some(image) => {
                     let config = snapshot_before.advanced_settings.api.clone();
+                    let review_watch_epoch = self.wuwa_watch.lock().await.epoch;
                     let task = tokio::task::spawn_blocking(move || {
                         let key = load_api_key_for_base_url_dpapi(&config.base_url)
                             .ok().flatten().filter(|key| !key.trim().is_empty())
@@ -2948,11 +2973,16 @@ impl JarvisRuntime {
                     });
                     match tokio::time::timeout(Duration::from_secs(18), task).await {
                         Ok(Ok(Ok(readout))) => {
+                            let current = self.state.read().await;
+                            let mut watch = self.wuwa_watch.lock().await;
                             if self.speech_generation.load(Ordering::SeqCst) != initial_speech_gen
-                                || self.state.read().await.conversation_revision != conversation_revision
-                                || self.state.read().await.game_status != snapshot_before.game_status { return; }
+                                || current.conversation_revision != conversation_revision
+                                || current.game_status != snapshot_before.game_status
+                                || current.running != snapshot_before.running
+                                || watch.epoch != review_watch_epoch { return; }
                             let now = now_epoch_ms();
                             let recognized = readout.recognized(review);
+                            let fingerprint = (review == Review::Echo).then(|| readout.echo_fingerprint()).flatten();
                             let compact = readout.compact_score();
                             let mut state = self.build_state.lock().await;
                             state.merge(&readout, now);
@@ -2977,14 +3007,10 @@ impl JarvisRuntime {
                             );
                             drop(state);
                             if let Some(hint) = hint { result.answer.push_str(&hint); }
-                            if let Some(compact) = compact.filter(|_| review == Review::Echo) {
-                                result.answer = compact;
-                                result.lookup = None;
-                            }
+                            compact_manual_echo_review(review, &wuthering_question, compact, &mut result);
                             if recognized && in_wuthering
                                 && matches!(review, Review::Panel | Review::Overview | Review::Echo) {
-                                let mut watch = self.wuwa_watch.lock().await;
-                                if watch.manual_success(fresh_capture.as_ref().and_then(|capture| capture.thumb.clone()), now) {
+                                if watch.manual_success(fresh_capture.as_ref().and_then(|capture| capture.thumb.clone()), fingerprint, now) {
                                     result.answer.push_str(wuthering::watch::INVITATION);
                                 }
                             }
@@ -4253,6 +4279,92 @@ mod tests {
         assert!(question_touches_pickup("刚拿到的护符有什么用？"));
         assert!(!question_touches_pickup("它好不好用"));
         assert!(!question_touches_pickup("这把武器怎么配战灰"));
+    }
+
+    fn manual_echo_result(question: &str) -> (Option<String>, wuthering::ReviewResult) {
+        let readout: wuthering::BuildReadout = serde_json::from_str(r#"{"echo":{"name":"无铭探索者","equipped_by":"西格莉卡","set_name":"听唤语义之愿","cost":4,"main_stat":"暴击","main_stat_value":"22.0%","substats":[{"stat":"crit_rate","value":10.5},{"stat":"crit_damage","value":12.6},{"stat":"attack_flat","value":50},{"stat":"skill_damage","value":8.6},{"stat":"hp_flat","value":470}]}}"#).unwrap();
+        (readout.compact_score(), wuthering::review_image(Review::Echo, readout, question))
+    }
+
+    #[test]
+    fn manual_echo_short_scores_and_switches_stay_compact() {
+        for question in ["这个声骸多少分", "评分", "给这个打分", "算分", "帮我评分一下", "这个呢", "没有啊，我换了一个。", "看看下一个"] {
+            let (compact, mut result) = manual_echo_result(question);
+            assert!(result.lookup.is_none(), "{question}");
+            compact_manual_echo_review(Review::Echo, question, compact, &mut result);
+            assert_eq!(result.answer, "64.3分，B级。", "{question}");
+            assert!(result.lookup.is_none());
+        }
+    }
+
+    #[test]
+    fn manual_echo_details_and_verification_keep_original_answer_and_lookup() {
+        for question in ["多少分，为什么B级", "多少分适合谁", "多少分合适吗", "多少分给谁", "分析评分", "词条评分", "评分差在哪", "评分哪里差", "评分配装", "评分套装", "评分合鸣", "再查一下分", "查分", "搜一下分数", "联网评分", "这件如何", "这个怎么样", "评分标准是什么", "这个评分高代表更强吗", "这个声骸多少分，能留吗"] {
+            let (compact, mut result) = manual_echo_result(question);
+            let original_answer = result.answer.clone();
+            let original_lookup = result.lookup.clone();
+            compact_manual_echo_review(Review::Echo, question, compact, &mut result);
+            assert_eq!(result.answer, original_answer, "{question}");
+            assert_eq!(result.lookup, original_lookup, "{question}");
+            assert!(result.answer.contains("主词条"), "{question}");
+            if question.contains("查") { assert!(result.lookup.is_some(), "{question}"); }
+        }
+        let (compact, mut result) = manual_echo_result("多少分");
+        result.lookup = Some("保留既有查证任务".into());
+        let original = result.answer.clone();
+        compact_manual_echo_review(Review::Echo, "多少分", compact, &mut result);
+        assert_eq!(result.answer, original);
+        assert_eq!(result.lookup.as_deref(), Some("保留既有查证任务"));
+        let (compact, mut result) = manual_echo_result("多少分");
+        let original = result.answer.clone();
+        compact_manual_echo_review(Review::Panel, "多少分", compact, &mut result);
+        assert_eq!(result.answer, original);
+        compact_manual_echo_review(Review::Echo, "多少分", None, &mut result);
+        assert_eq!(result.answer, original);
+    }
+
+    #[test]
+    fn only_effective_inputs_fence_automatic_reads() {
+        let generation = AtomicU64::new(10);
+        for ignored in [UtteranceDecision::IgnoreSelfTalk, UtteranceDecision::IgnoreNotAddressed] {
+            assert!(!fence_wuwa_input(&generation, &ignored, None));
+            assert_eq!(generation.load(Ordering::Acquire), 10);
+        }
+        assert!(fence_wuwa_input(&generation, &UtteranceDecision::IgnoreSelfTalk, Some("已开启")));
+        assert_eq!(generation.load(Ordering::Acquire), 11);
+        assert!(fence_wuwa_input(&generation, &UtteranceDecision::Ask("评分".into()), None));
+        assert_eq!(generation.load(Ordering::Acquire), 12);
+        assert!(fence_wuwa_input(&generation, &UtteranceDecision::BargeInStop, None));
+        assert_eq!(generation.load(Ordering::Acquire), 13);
+    }
+
+    #[tokio::test]
+    async fn ignored_voice_noise_preserves_watch_epoch_candidate_and_idle_timer() {
+        for mode in [ListeningMode::AutoJarvis, ListeningMode::WakeNameOnly] {
+            let runtime = JarvisRuntime::new();
+            {
+                let mut status = runtime.state.write().await;
+                status.running = true; status.voice_phase = VoicePhase::Listening;
+                status.audio_config.mode = mode;
+                status.game_status = GameAttachStatus::Attached { game_id: "wuthering_waves".into(), display_name: "鸣潮".into(), save_tier: String::new() };
+            }
+            *runtime.attached_pid.write().await = Some(123);
+            let epoch = {
+                let mut watch = runtime.wuwa_watch.lock().await;
+                watch.command("开启看号", true, 0);
+                watch.baseline(Some(GrayThumb(vec![20; 160 * 90])), 0);
+                watch.observe(Some(GrayThumb(vec![80; 160 * 90])), 1);
+                assert!(watch.ready(751).is_some());
+                watch.epoch
+            };
+            runtime.execute_qa_pipeline("卧槽".into(), true, None, Some(("测试 ASR".into(), 0, 0)), Instant::now()).await;
+            assert_eq!(runtime.wuwa_input_generation.load(Ordering::Acquire), 0);
+            let mut watch = runtime.wuwa_watch.lock().await;
+            assert_eq!(watch.epoch, epoch);
+            assert!(watch.ready(1000).is_some());
+            watch.tick(true, true, 180_002);
+            assert_eq!(watch.mode, wuthering::watch::Mode::Off);
+        }
     }
 
     #[test]

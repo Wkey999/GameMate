@@ -36,8 +36,21 @@ impl WatchState {
         self.candidate = None;
         self.target = None;
     }
-    pub fn manual_success(&mut self, thumb: Option<GrayThumb>, now: u64) -> bool {
-        self.last_capture_thumb = thumb;
+    pub fn manual_success(
+        &mut self,
+        thumb: Option<GrayThumb>,
+        fingerprint: Option<String>,
+        now: u64,
+    ) -> bool {
+        if self.mode == Mode::Active {
+            // Only a confirmed captured frame may replace the listening baseline.
+            // Panel/overview results clear the candidate without inventing an Echo fingerprint.
+            if let Some(thumb) = thumb {
+                self.accept(thumb, fingerprint, now);
+            }
+        } else {
+            self.last_capture_thumb = thumb;
+        }
         self.last_success = Some(now);
         if self.mode == Mode::Off && !self.declined {
             self.mode = Mode::Prompted { asked_at: now };
@@ -209,20 +222,60 @@ impl WatchState {
 }
 
 pub(crate) fn strong_switch(q: &str) -> bool {
-    let q = q
-        .trim()
-        .trim_matches(|c: char| c.is_whitespace() || "，。！？,.!?".contains(c));
+    if ["换了手机", "换了一个工作", "下一个周末"]
+        .iter()
+        .any(|cue| q.contains(cue))
+    {
+        return false;
+    }
     let cues = [
         "换了一个",
         "换件了",
+        "换一件",
+        "换了个",
         "换了",
         "下一个",
         "另一个",
         "再看",
         "这个呢",
         "新的",
+        "看下一个",
+        "看看下一个",
+        "看另一个",
+        "再看一个",
     ];
-    cues.contains(&q) || (q.contains("声骸") && cues.iter().any(|cue| q.contains(cue)))
+    if q.contains("声骸") && cues.iter().any(|cue| q.contains(cue)) {
+        return true;
+    }
+    q.split(['，', ',', '。', '！', '？', '!', '?', '；', ';'])
+        .any(|clause| {
+            let mut clause = clause.trim();
+            loop {
+                if cues.contains(&clause) {
+                    return true;
+                }
+                let Some(prefix) = [
+                    "没有啊",
+                    "不是啊",
+                    "没有",
+                    "不是",
+                    "刚刚",
+                    "刚才",
+                    "已经",
+                    "现在",
+                    "这次",
+                    "我",
+                    "又",
+                    "那",
+                ]
+                .iter()
+                .find(|prefix| clause.starts_with(**prefix)) else {
+                    break;
+                };
+                clause = clause.strip_prefix(prefix).unwrap_or(clause).trim();
+            }
+            false
+        })
 }
 pub(crate) fn weak_review(q: &str) -> bool {
     let q = q.trim().trim_end_matches(['？', '。', '?', '！', '!']);
@@ -263,12 +316,12 @@ mod tests {
             "好", "好的", "要", "开", "开吧", "开启", "进", "进入", "接入", "可以", "行", "嗯",
         ] {
             let mut s = WatchState::default();
-            assert!(s.manual_success(Some(frame(20)), 100));
+            assert!(s.manual_success(Some(frame(20)), None, 100));
             assert!(s.command(yes, true, 200).is_some(), "{yes}");
             assert_eq!(s.mode, Mode::Active);
         }
         let mut s = WatchState::default();
-        s.manual_success(None, 0);
+        s.manual_success(None, None, 0);
         for text in [
             "好像不行",
             "可以告诉我为什么吗",
@@ -286,18 +339,18 @@ mod tests {
     fn refusal_and_expired_consent_do_not_reprompt() {
         for no in ["不用", "算了", "不开", "先不用", "不要"] {
             let mut s = WatchState::default();
-            s.manual_success(None, 0);
+            s.manual_success(None, None, 0);
             assert!(s.command(no, true, 90_000).is_some());
             assert_eq!(s.mode, Mode::Off);
             assert!(s.declined);
-            assert!(!s.manual_success(None, 100_000));
+            assert!(!s.manual_success(None, None, 100_000));
             assert!(s.command("开始看号", true, 100_001).is_some());
         }
         let mut s = WatchState::default();
-        s.manual_success(None, 0);
+        s.manual_success(None, None, 0);
         assert!(s.command("好", true, 90_001).is_none());
         assert_eq!(s.mode, Mode::Off);
-        assert!(!s.manual_success(None, 100_000));
+        assert!(!s.manual_success(None, None, 100_000));
         assert!(s.command("开启看号", false, 100_001).is_none());
     }
     #[test]
@@ -379,11 +432,85 @@ mod tests {
         s.off();
         assert_ne!(epoch, s.epoch);
         let mut s = WatchState::default();
-        s.manual_success(None, 100);
+        s.manual_success(None, None, 100);
         assert!(s.last_capture_thumb.is_none());
         assert!(s.recent(180_100));
         assert!(!s.recent(180_101));
     }
+    #[test]
+    fn manual_echo_sync_clears_candidate_and_deduplicates_next_automatic_read() {
+        let mut s = active();
+        s.observe(Some(frame(60)), 1);
+        assert!(s.ready(751).is_some());
+        assert!(!s.manual_success(Some(frame(60)), Some("manual-echo".into()), 800));
+        assert!(s.ready(5_000).is_none());
+        assert_eq!(s.last_capture_thumb, Some(frame(60)));
+        assert_eq!(s.count, 1);
+        s.observe(Some(frame(60)), 5_000);
+        assert!(s.ready(6_000).is_none());
+        // Even if a transition causes another read, the manual fingerprint suppresses its speech.
+        assert!(!s.accept(frame(65), Some("manual-echo".into()), 6_001));
+        assert_eq!(s.count, 1);
+    }
+
+    #[test]
+    fn manual_non_echo_and_missing_frames_do_not_invent_fingerprints_or_lose_candidates() {
+        let mut s = active();
+        s.accept(frame(40), Some("previous-echo".into()), 1);
+        s.observe(Some(frame(80)), 2);
+        assert!(s.ready(752).is_some());
+        s.manual_success(None, Some("unconfirmed-upload".into()), 800);
+        assert_eq!(s.last_capture_thumb, Some(frame(40)));
+        assert!(s.ready(1_000).is_some());
+        assert_eq!(s.last_fingerprint.as_deref(), Some("previous-echo"));
+        // A confirmed panel/overview establishes a new frame baseline but no Echo identity/count.
+        s.manual_success(Some(frame(90)), None, 1_001);
+        assert!(s.ready(3_000).is_none());
+        assert_eq!(s.last_capture_thumb, Some(frame(90)));
+        assert_eq!(s.last_fingerprint.as_deref(), Some("previous-echo"));
+        assert_eq!(s.count, 1);
+        s.off();
+        s.declined = true;
+        let last_fingerprint = s.last_fingerprint.clone();
+        s.manual_success(Some(frame(100)), Some("not-active".into()), 4_000);
+        assert_eq!(s.mode, Mode::Off);
+        assert_eq!(s.last_fingerprint, last_fingerprint);
+        assert_eq!(s.count, 1);
+    }
+
+    #[test]
+    fn natural_switch_sentences_require_bounded_switch_clauses() {
+        for q in [
+            "没有啊，我换了一个。",
+            "我换了一个",
+            "看下一个",
+            "看看下一个",
+            "看另一个",
+            "再看一个",
+            "换件了",
+            "换一件",
+            "换了个",
+            "刚刚我又换了一个",
+            "我换了一个声骸",
+            "新的",
+            "这个呢",
+        ] {
+            assert!(strong_switch(q), "{q}");
+        }
+        for q in [
+            "换了手机",
+            "我换了一个工作",
+            "下一个周末",
+            "看下一个周末的安排",
+            "我换了个手机",
+            "再看一个电影",
+            "看另一个公司",
+            "我换了一件衣服",
+        ] {
+            assert!(!strong_switch(q), "{q}");
+        }
+    }
+
     #[test]
     fn common_words_require_exact_or_echo_reference() {
         assert!(strong_switch("换了一个"));
