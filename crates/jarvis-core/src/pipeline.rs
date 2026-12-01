@@ -454,6 +454,28 @@ fn wuthering_waves_question(
     (applies && visual, lookup)
 }
 
+/// 鸣潮追问常省略角色名（「它不是轴里面有两苍吗」）。看号状态里已有对象时，
+/// 联网查证要把角色带回检索词，避免泛问丢掉指代；问题里点过名则不重复拼接。
+fn wuwa_search_question_with_character(
+    base: &str,
+    question: &str,
+    wuthering_lookup: bool,
+    state_character: Option<&str>,
+) -> String {
+    if !wuthering_lookup
+        || !wuthering::named_resonators(&wuthering::expand_glossary(question, true)).is_empty()
+    {
+        return base.to_owned();
+    }
+    let Some(name) = state_character.map(str::trim).filter(|name| !name.is_empty()) else {
+        return base.to_owned();
+    };
+    if base.contains(name) {
+        return base.to_owned();
+    }
+    format!("鸣潮「{name}」，{base}")
+}
+
 fn image_lookup_is_out_of_scope(question: &str) -> bool {
     ["帮我写", "编个", "假设", "抄下来", "只读图", "只看图", "念一下", "读出来"]
         .iter().any(|cue| question.contains(cue))
@@ -3326,7 +3348,7 @@ impl JarvisRuntime {
             || matches!(news_topic, Some(NewsTopic::Esports(crate::brain::search::EsportsFact::Progress(_)))) && asks_for_entrant
             || matches!(news_topic, Some(NewsTopic::Esports(crate::brain::search::EsportsFact::Champion(_))))
                 && web_snippets.iter().any(|item| item.snippet.contains("无法确认冠军"));
-        let generic_allowed = !declined_lookup && (!attach_screenshot || wuthering_lookup)
+        let generic_allowed = !declined_lookup && (!attach_screenshot || wuthering_lookup || explicit_lookup)
             && !matches!(snapshot_before.game_status, GameAttachStatus::PausedForPvp { .. })
             && (explicit_lookup || snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
         let must_lookup = npc_lookup || external_fact || news_topic.is_some()
@@ -3409,8 +3431,14 @@ impl JarvisRuntime {
                     _ if wuthering_lookup && review_lookup.is_none() && wuthering::has_team_alias(&cleaned_question) => {
                         format!("鸣潮配队：{wuthering_question}")
                     }
-                    _ => review_lookup.unwrap_or(&wuthering_question).to_owned(),
+                    _ => wuwa_search_question_with_character(
+                        review_lookup.unwrap_or(&wuthering_question),
+                        &cleaned_question,
+                        wuthering_lookup,
+                        state_character.as_deref(),
+                    ),
                 };
+                // 鸣潮上下文同时走 game_context=鸣潮 与 WutheringWaves，查证词才不会丢游戏指代。
                 let purpose = if wuthering_lookup {
                     crate::brain::web_lookup::LookupPurpose::WutheringWaves
                 } else if npc_lookup {
@@ -4567,6 +4595,27 @@ mod tests {
         assert!(question_touches_pickup("刚拿到的护符有什么用？"));
         assert!(!question_touches_pickup("它好不好用"));
         assert!(!question_touches_pickup("这把武器怎么配战灰"));
+    }
+
+    #[test]
+    fn wuwa_lookup_query_carries_build_character_without_repeating_a_named_one() {
+        let question = "你联网验证一下呢，它不是轴里面有两苍或者一仓一语吗？";
+        let carried = wuwa_search_question_with_character(question, question, true, Some("秧秧·玄翎"));
+        assert!(carried.contains("秧秧·玄翎"), "{carried}");
+        assert!(carried.contains("两苍"), "{carried}");
+
+        let named = "秧秧·玄翎的武器怎么选";
+        assert_eq!(
+            wuwa_search_question_with_character(named, named, true, Some("秧秧·玄翎")),
+            named
+        );
+        // 非鸣潮上下文不该把看号角色带进无关检索。
+        assert_eq!(
+            wuwa_search_question_with_character(question, question, false, Some("秧秧·玄翎")),
+            question
+        );
+        // 看号状态为空时也不拼占位名。
+        assert_eq!(wuwa_search_question_with_character(question, question, true, None), question);
     }
 
     fn manual_echo_result(question: &str) -> (Option<String>, wuthering::ReviewResult) {

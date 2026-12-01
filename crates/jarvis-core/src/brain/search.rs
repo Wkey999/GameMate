@@ -275,13 +275,39 @@ pub fn explicit_news_lookup(question: &str) -> bool {
     let text = question
         .trim()
         .trim_end_matches(['。', '！', '!', '？', '?']);
+    // 明确拒绝查证时一律不查；「联网」是强信号，出现即视为要求查证。
+    let declined = [
+        "不要联网",
+        "不联网",
+        "别联网",
+        "不用联网",
+        "别上网",
+        "不用上网",
+        "不要上网",
+    ]
+    .iter()
+    .any(|cue| text.contains(cue));
+    if declined {
+        return false;
+    }
+    if text.contains("联网") {
+        return true;
+    }
     [
         "联网查",
         "上网查",
+        "上网搜",
         "网上搜",
         "网上查",
         "搜一下",
         "查一下",
+        "查证一下",
+        "核实一下",
+        "搜一搜",
+        "查一查",
+        "去查一下",
+        "联网验证",
+        "联网核实",
         "帮我查",
         "帮我搜",
         "去搜",
@@ -1647,6 +1673,38 @@ pub fn search_whitelisted_guides(game_name: &str, query: &str) -> Vec<WebEvidenc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_lookup_accepts_wuwa_verification_and_rejects_declines() {
+        let request = "你联网验证一下呢，它不是轴里面有两苍或者一仓一语吗？";
+        assert!(explicit_news_lookup(request), "{request}");
+        for cue in [
+            "上网搜一下",
+            "查证一下",
+            "核实一下",
+            "搜一搜",
+            "查一查",
+            "去查一下",
+            "联网验证",
+            "联网核实",
+        ] {
+            assert!(explicit_news_lookup(cue), "{cue}");
+        }
+        for declined in [
+            "不要联网",
+            "不联网",
+            "别联网",
+            "不用联网",
+            "别上网",
+            "不用上网",
+            "不要上网",
+        ] {
+            assert!(!explicit_news_lookup(declined), "{declined}");
+        }
+        // 泛词仍走原有的弱关键词强度逻辑，闲聊里出现「查」不该误触发。
+        assert!(!explicit_news_lookup("我刚才查了一下今天天气"));
+        assert!(!explicit_news_lookup("他查资料去了"));
+    }
 
     #[test]
     fn routes_recent_game_news_and_keeps_speech_typo_contextual() {

@@ -546,8 +546,18 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
             ("无音去", "无音区"), ("无银区", "无音区"), ("无因区", "无音区"),
             ("双抱", "双暴"), ("坯子", "胚子"), ("培子", "胚子"),
             ("狗量", "狗粮"), ("狗梁", "狗粮"),
+            ("报机", "暴击"), ("爆击", "暴击"),
+            ("样央", "秧秧"), ("训刀", "迅刀"),
+            ("强化重金", "强化重击"),
+            ("宇箭式", "羽剑式"), ("羽箭式", "羽剑式"),
+            ("舱键式", "苍剑式"), ("苍键式", "苍剑式"),
+            ("一仓一语", "一苍一羽"), ("一仓域", "一苍一羽"),
         ] {
             question = question.replace(heard, term);
+        }
+        // 「两仓」在排轴语境里是「两苍」，日常说「两仓货」不能改。
+        if ["轴", "重击", "秧秧"].iter().any(|cue| question.contains(cue)) {
+            question = question.replace("两仓", "两苍");
         }
         // 「共鸣效率」的常见转写错法，问阈值时最容易听成这些
         for typo in [
@@ -2064,7 +2074,114 @@ fn collect_cards_in_text(out: &mut Vec<&'static CharacterCard>, text: &str) {
     }
 }
 
-fn format_card_rag_hit(card: &CharacterCard) -> RagHit {
+/// 招式/排轴资料与角色卡分离：数据文件只读，填错或缺失都降级为空表，绝不 panic。
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RotationFile {
+    schema: u32,
+    updated_at: String,
+    note: String,
+    characters: BTreeMap<String, CharacterRotations>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CharacterRotations {
+    key_moves: Vec<KeyMove>,
+    rotations: Vec<Rotation>,
+    quick_tips: Vec<String>,
+    sources: Vec<RotationSource>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct KeyMove {
+    name: String,
+    official: String,
+    community: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Rotation {
+    name: String,
+    sequence: String,
+    pros_cons: String,
+    er_note: String,
+    origin: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RotationSource {
+    title: String,
+    url: String,
+    kind: String,
+}
+
+fn parse_rotations(json: &str) -> RotationFile {
+    serde_json::from_str::<RotationFile>(json).unwrap_or_default()
+}
+
+fn rotations() -> &'static RotationFile {
+    static ROTATIONS: std::sync::OnceLock<RotationFile> = std::sync::OnceLock::new();
+    ROTATIONS.get_or_init(|| parse_rotations(include_str!("../../assets/wuthering-rotations.json")))
+}
+
+fn rotation_question(question: &str) -> bool {
+    ["招式", "轴", "手法", "循环", "连招", "合轴", "苍", "羽"]
+        .iter()
+        .any(|cue| question.contains(cue))
+}
+
+fn format_rotation_rag_hit(name: &str, data: &CharacterRotations, question: &str) -> RagHit {
+    let mut sections = Vec::new();
+    let moves = data.key_moves.iter().map(|move_| {
+        let mut parts = vec![move_.name.trim()];
+        if !move_.official.trim().is_empty() { parts.push(move_.official.trim()); }
+        if !move_.community.trim().is_empty() { parts.push(move_.community.trim()); }
+        parts.join("：")
+    }).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("；");
+    if !moves.is_empty() {
+        sections.push(format!("招式差异：{moves}"));
+    }
+    for rotation in &data.rotations {
+        let mut parts = Vec::new();
+        if !rotation.name.trim().is_empty() { parts.push(rotation.name.trim().to_owned()); }
+        if !rotation.sequence.trim().is_empty() { parts.push(format!("输出轴：{}", rotation.sequence.trim())); }
+        if !rotation.pros_cons.trim().is_empty() { parts.push(format!("取舍：{}", rotation.pros_cons.trim())); }
+        if !rotation.er_note.trim().is_empty() { parts.push(format!("共鸣效率：{}", rotation.er_note.trim())); }
+        if !rotation.origin.trim().is_empty() { parts.push(format!("来源性质：{}", rotation.origin.trim())); }
+        if !parts.is_empty() { sections.push(parts.join("；")); }
+    }
+    let tips = data.quick_tips.iter().map(|tip| tip.trim())
+        .filter(|tip| !tip.is_empty()).collect::<Vec<_>>().join("；");
+    if !tips.is_empty() {
+        sections.push(format!("快速提示：{tips}"));
+    }
+    let sources = data.sources.iter().map(|source| source.title.trim())
+        .filter(|title| !title.is_empty()).collect::<Vec<_>>().join("；");
+    if !sources.is_empty() {
+        sections.push(format!("资料来源：{sources}"));
+    }
+    if sections.is_empty() {
+        sections.push("暂无招式排轴资料".to_owned());
+    }
+    RagHit {
+        entry: WikiEntry {
+            id: format!("wuwa-rotation-{name}"),
+            game_id: "wuthering_waves".to_owned(),
+            title: format!("{name} · 招式与输出轴"),
+            aliases: Vec::new(),
+            anti_trap_warning: None,
+            content: sections.join("。"),
+            source_tag: "鸣潮招式排轴（社区）".to_owned(),
+        },
+        score: if rotation_question(question) { 10.5 } else { 9.5 },
+    }
+}
+
+fn format_card_rag_hit(card: &CharacterCard, question: &str) -> RagHit {
     let title = if card.role.trim().is_empty() {
         card.name.clone()
     } else {
@@ -2088,6 +2205,29 @@ fn format_card_rag_hit(card: &CharacterCard) -> RagHit {
     }
     if let Some(echo_guide) = card.growth.get("声骸").filter(|v| !v.trim().is_empty()) {
         sections.push(format!("声骸：{}", take_chars(echo_guide, 120)));
+    }
+    if let Some(weapon_guide) = card.growth.get("武器").filter(|v| !v.trim().is_empty()) {
+        sections.push(format!("武器：{}", take_chars(weapon_guide, 180)));
+    }
+    if let Some(skill_guide) = ["技能", "技能加点"]
+        .iter()
+        .find_map(|key| card.growth.get(*key).filter(|v| !v.trim().is_empty()))
+    {
+        sections.push(format!("技能加点：{}", take_chars(skill_guide, 120)));
+    }
+    if is_chain_question(question) || question.contains("共鸣链") || question.contains("抽卡") {
+        if let Some(chain_guide) = [
+            "共鸣链（社区）",
+            "共鸣链（社区测算）",
+            "共鸣链（社区共识）",
+            "共鸣链（库街区测算）",
+            "共鸣链",
+        ]
+        .iter()
+        .find_map(|key| card.growth.get(*key).filter(|v| !v.trim().is_empty()))
+        {
+            sections.push(format!("共鸣链：{}", take_chars(chain_guide, 180)));
+        }
     }
     if !card.teams.is_empty() {
         let top_teams = card
@@ -2117,6 +2257,9 @@ fn format_card_rag_hit(card: &CharacterCard) -> RagHit {
     }
     if let Some(deep) = sup.deep_notes.get(&card.name) {
         sections.push(format!("深度补充：{}", take_chars(deep, 420)));
+    }
+    if !card.notes.trim().is_empty() {
+        sections.push(format!("备注：{}", take_chars(&card.notes, 160)));
     }
     let anti_trap_warning = (!card.notes.trim().is_empty()).then(|| take_chars(&card.notes, 180));
     RagHit {
@@ -2186,7 +2329,10 @@ pub(crate) fn context_rag_hits(
         collect_cards_in_text(&mut matched_cards, &expanded_prev);
     }
     for card in matched_cards {
-        hits.push(format_card_rag_hit(card));
+        hits.push(format_card_rag_hit(card, question));
+        if let Some(data) = rotations().characters.get(&card.name) {
+            hits.push(format_rotation_rag_hit(&card.name, data, question));
+        }
     }
     let mut matched_sets: Vec<String> = Vec::new();
     collect_sets_in_text(&mut matched_sets, &expanded_q);
@@ -2478,6 +2624,71 @@ mod tests {
     fn complete_echo(name: &str) -> BuildReadout {
         parse_readout(&format!(r#"{{"echo":{{"name":"{name}","equipped_by":"西格莉卡","set_name":"听唤语义之愿","cost":4,"main_stat":"暴击","main_stat_value":"22.0%","substats":[{{"stat":"crit_rate","value":10.5}},{{"stat":"crit_damage","value":12.6}},{{"stat":"attack_flat","value":50}},{{"stat":"skill_damage","value":8.6}},{{"stat":"hp_flat","value":470}}]}}}}"#)).unwrap()
     }
+
+    #[test]
+    fn asr_repairs_this_rounds_wuwa_typos_only_in_wuwa_context() {
+        assert_eq!(normalize_speech("报机率不够吗", true), "暴击率不够吗");
+        assert_eq!(normalize_speech("爆击率不够吗", true), "暴击率不够吗");
+        assert_eq!(normalize_speech("样央可以带哪些武器呢？", true), "秧秧可以带哪些武器呢？");
+        assert_eq!(normalize_speech("用训刀", true), "用迅刀");
+        assert_eq!(normalize_speech("强化重金怎么打", true), "强化重击怎么打");
+        assert_eq!(normalize_speech("宇箭式", true), "羽剑式");
+        assert_eq!(normalize_speech("羽箭式", true), "羽剑式");
+        assert_eq!(normalize_speech("舱键式", true), "苍剑式");
+        assert_eq!(normalize_speech("苍键式", true), "苍剑式");
+        assert_eq!(normalize_speech("一仓一语", true), "一苍一羽");
+        assert_eq!(normalize_speech("一仓域", true), "一苍一羽");
+        assert_eq!(normalize_speech("两仓轴", true), "两苍轴");
+        // 没有排轴语境时「两仓」保持原意，且非鸣潮语境完全不替换。
+        assert_eq!(normalize_speech("两仓货", true), "两仓货");
+        assert_eq!(normalize_speech("样央可以带哪些武器呢？", false), "样央可以带哪些武器呢？");
+        assert_eq!(normalize_speech("爆击率不够吗", false), "爆击率不够吗");
+    }
+
+    #[test]
+    fn card_hit_injects_weapon_skill_notes_and_chain_fields() {
+        let empty_state = BuildState::default();
+        let normalized = normalize_speech("样央可以带哪些武器呢？", true);
+        assert_eq!(normalized, "秧秧可以带哪些武器呢？");
+        let hits = context_rag_hits(&normalized, &[], &empty_state, 0);
+        let card = hits.iter().find(|h| h.entry.title.starts_with("秧秧")).expect("秧秧卡应被注入");
+        assert!(card.entry.content.contains("迅刀"), "{}", card.entry.content);
+        assert!(card.entry.content.contains("备注："), "{}", card.entry.content);
+
+        let hits = context_rag_hits("秧秧·玄翎可以带哪些武器呢？", &[], &empty_state, 0);
+        let card = hits.iter().find(|h| h.entry.title.starts_with("秧秧·玄翎")).expect("秧秧·玄翎卡应被注入");
+        assert!(card.entry.content.contains("专武天之苍苍"), "{}", card.entry.content);
+
+        let hits = context_rag_hits("忌炎抽卡要几链", &[], &empty_state, 0);
+        let card = hits.iter().find(|h| h.entry.title.starts_with("忌炎")).expect("忌炎卡应被注入");
+        assert!(card.entry.content.contains("共鸣链："), "{}", card.entry.content);
+    }
+
+    #[test]
+    fn rotation_data_parses_tolerantly_and_scores_rotation_questions() {
+        assert!(rotations().characters.is_empty(), "占位表必须为空");
+        assert!(parse_rotations("not json").characters.is_empty());
+        assert!(parse_rotations("{}").characters.is_empty());
+        let partial = parse_rotations(r#"{"characters":{"X":{"quick_tips":["tip"]}}}"#);
+        let hit = format_rotation_rag_hit("X", partial.characters.get("X").unwrap(), "轴");
+        assert_eq!(hit.entry.id, "wuwa-rotation-X");
+        assert_eq!(hit.score, 10.5);
+        assert!(hit.entry.content.contains("tip"));
+
+        let file = parse_rotations(r#"{"schema":1,"updated_at":"2026-12-02","note":"","characters":{"秧秧·玄翎":{"key_moves":[{"name":"强化重击","official":"官方说法","community":"社区说法"}],"rotations":[{"name":"合轴起手","sequence":"延奏→变奏→强化重击","pros_cons":"稳但吃ER","er_note":"ER 127.5%","origin":"community"}],"quick_tips":["先攒协奏"],"sources":[{"title":"社区攻略","url":"https://example.com","kind":"community"}]}}}"#);
+        let data = file.characters.get("秧秧·玄翎").unwrap();
+        let hit = format_rotation_rag_hit("秧秧·玄翎", data, "秧秧·玄翎的招式怎么排轴");
+        assert_eq!(hit.entry.id, "wuwa-rotation-秧秧·玄翎");
+        assert_eq!(hit.score, 10.5);
+        assert!(hit.entry.content.contains("强化重击"), "{}", hit.entry.content);
+        assert!(hit.entry.content.contains("延奏→变奏→强化重击"), "{}", hit.entry.content);
+        assert!(hit.entry.content.contains("ER 127.5%"), "{}", hit.entry.content);
+        assert!(hit.entry.content.contains("community"), "{}", hit.entry.content);
+        assert!(hit.entry.content.contains("先攒协奏"), "{}", hit.entry.content);
+        let plain = format_rotation_rag_hit("秧秧·玄翎", data, "秧秧·玄翎强吗");
+        assert!(plain.score < 10.5, "{}", plain.score);
+    }
+
     #[test]
     fn asr_repairs_missing_echo_words_without_harming_shanghai() {
         assert_eq!(normalize_speech("这个神害平分", true), "这个声骸评分");
