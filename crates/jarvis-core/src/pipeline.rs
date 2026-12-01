@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,7 +23,7 @@ use crate::brain::gate::{evaluate_casual_utterance, evaluate_utterance, mic_chec
 use crate::brain::http::parse_http_url;
 use crate::brain::rag::{LocalKnowledgeIndex, RagHit, RagSearchResult};
 use crate::brain::elden_ring_npc::{self, NpcQuestion};
-use crate::brain::search::{NewsTopic, asks_for_unverified_game_fact, declined_web_lookup, esports_fact_reply, explicit_news_lookup, game_news_topic, is_news_lookup_followup, lynn_vision_results_reply, normalize_elden_ring_patch_question, normalize_lvg_lookup, official_gta_release_reply, official_patch_reply, resolve_esports_fact, search_recent_game_news, search_whitelisted_guides};
+use crate::brain::search::{NewsTopic, WebEvidenceSnippet, asks_for_unverified_game_fact, declined_web_lookup, esports_fact_reply, explicit_news_lookup, game_news_topic, is_news_lookup_followup, lynn_vision_results_reply, normalize_elden_ring_patch_question, normalize_lvg_lookup, official_gta_release_reply, official_patch_reply, resolve_esports_fact, search_recent_game_news, search_whitelisted_guides};
 use crate::brain::tease::{
     collect_prewarm_lines, format_boss_victory_line, format_grace_discovered_line,
     format_proactive_threat_alert, pick_sample_line, TeaseEngine,
@@ -101,6 +103,8 @@ pub struct JarvisRuntime {
     wuwa_auto_in_flight: Arc<AtomicBool>,
     wuwa_input_generation: Arc<AtomicU64>,
     frame_buffer: Arc<std::sync::Mutex<FrameRingBuffer>>,
+    /// 仅测试注入：拦截最终检索出口，断言 route 是否真的发起外呼与检索词。
+    search_dispatch: Option<SearchDispatch>,
 }
 
 struct FlagResetGuard(Arc<AtomicBool>);
@@ -486,9 +490,36 @@ fn wuwa_recent_lookup_decision(
     }
 }
 
-/// 近期看号语境下的「日常转题」只在用户没显式要求联网时挡住查证。
-fn deflect_daily_blocks_lookup(wuwa_recent_lookup: WuwaRecentLookup, explicit_lookup: bool) -> bool {
-    wuwa_recent_lookup == WuwaRecentLookup::DeflectDaily && !explicit_lookup
+/// 可注入的检索出口：测试通过它断言「最终 route 是否真的发起检索、检索词与 purpose」。
+#[derive(Clone)]
+pub(crate) struct SearchCall {
+    pub question: String,
+    pub context: Vec<String>,
+    pub event_terms: Option<&'static str>,
+    pub image_subject: Option<String>,
+    pub game_context: Option<String>,
+    pub purpose: crate::brain::web_lookup::LookupPurpose,
+    pub base_url: String,
+}
+
+pub(crate) type SearchDispatch = Arc<
+    dyn Fn(SearchCall) -> Pin<Box<dyn Future<Output = Result<Option<VerifiedAnswer>, LookupError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// 缓存/专用搜索只有在明确时间窗内、且非本地缓存时才算「新鲜可查证」；
+/// 过期内容不得冒充实时核实过的资料。
+const FRESH_WEB_SNIPPET_MS: u64 = 10 * 60 * 1_000;
+
+fn fresh_web_snippets(snippets: &[WebEvidenceSnippet], now_ms: u64) -> bool {
+    snippets.iter().any(|snippet| {
+        snippet.news_reference.as_ref().is_some_and(|reference| {
+            !reference.cached
+                && reference.fetched_at > 0
+                && now_ms.saturating_sub(reference.fetched_at) <= FRESH_WEB_SNIPPET_MS
+        })
+    })
 }
 
 /// 显式查证时，词典命中与「读图结果未给出 lookup」都不再阻断联网。
@@ -526,6 +557,16 @@ fn append_verified_answer(
     }
     answer.push('\n');
     answer.push_str(&verified.answer);
+}
+
+/// 检索失败时把真实原因写进回答，不能把旧内容包装成「已实时核实」。
+fn append_lookup_failure(answer: &mut String, sources: &mut Vec<String>, error: &LookupError) {
+    let label = "DeepSeek Search & Fetch · 未取得可核实结论";
+    if !sources.iter().any(|source| source == label) {
+        sources.push(label.to_owned());
+    }
+    answer.push('\n');
+    answer.push_str(error.message());
 }
 
 /// 鸣潮追问常省略角色名（「它不是轴里面有两苍吗」）。看号状态里已有对象时，
@@ -961,6 +1002,7 @@ impl JarvisRuntime {
             wuwa_auto_in_flight: Arc::new(AtomicBool::new(false)),
             wuwa_input_generation: Arc::new(AtomicU64::new(0)),
             frame_buffer: Arc::new(std::sync::Mutex::new(FrameRingBuffer::default())),
+            search_dispatch: None,
         }
     }
 
@@ -3434,8 +3476,8 @@ impl JarvisRuntime {
             || matches!(news_topic, Some(NewsTopic::Esports(crate::brain::search::EsportsFact::Progress(_)))) && asks_for_entrant
             || matches!(news_topic, Some(NewsTopic::Esports(crate::brain::search::EsportsFact::Champion(_))))
                 && web_snippets.iter().any(|item| item.snippet.contains("无法确认冠军"));
+        // DeflectDaily 只退出鸣潮上下文，不是全局禁网；普通显式联网照走通用检索。
         let generic_allowed = !declined_lookup
-            && !deflect_daily_blocks_lookup(wuwa_recent_lookup, explicit_lookup)
             && (!attach_screenshot || wuthering_lookup || explicit_lookup)
             && !matches!(snapshot_before.game_status, GameAttachStatus::PausedForPvp { .. })
             && (explicit_lookup || snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
@@ -3445,10 +3487,12 @@ impl JarvisRuntime {
             must_lookup || (no_game && may_need_web_evidence(&cleaned_question)),
             |_| review_lookup.is_some(),
         );
+        // 缓存命中不吞掉显式查证：只有 10 分钟内真实抓取的结果才可免于重复通用调用。
+        let lookup_gap = generic_gap || (explicit_lookup && !fresh_web_snippets(&web_snippets, now_ms));
         let general_lookup = if general_lookup_entry_allowed(
             explicit_lookup,
             generic_allowed,
-            generic_gap,
+            lookup_gap,
             glossary_reply.is_some(),
             review_gate_open,
         ) {
@@ -3475,6 +3519,7 @@ impl JarvisRuntime {
                     fresh_capture.as_ref().filter(|_| wuthering_lookup).map(|cap| cap.bytes.as_slice())
                 });
                 let image_subject = if review_result.is_none() && let Some(image) = lookup_image
+                    && !declined_lookup
                     && !matches!(npc_question, Some(NpcQuestion::Search(_)))
                 {
                     let config = api.clone();
@@ -3544,8 +3589,21 @@ impl JarvisRuntime {
                 } else {
                     crate::brain::web_lookup::LookupPurpose::Auto
                 };
-                search_deepseek(search_question, context, event_terms, image_subject, game_context,
-                    purpose, api.base_url.clone()).await
+                let call = SearchCall {
+                    question: search_question,
+                    context,
+                    event_terms,
+                    image_subject,
+                    game_context,
+                    purpose,
+                    base_url: api.base_url.clone(),
+                };
+                if let Some(dispatch) = &self.search_dispatch {
+                    dispatch(call).await
+                } else {
+                    search_deepseek(call.question, call.context, call.event_terms, call.image_subject,
+                        call.game_context, call.purpose, call.base_url).await
+                }
             }.await;
             match lookup {
                 Ok(None) => None,
@@ -3560,27 +3618,31 @@ impl JarvisRuntime {
         let direct_answer = if let Some(definition) = glossary_reply {
             sources.push("鸣潮 · 玩家用语词典".to_owned());
             let mut answer = definition;
-            if let Some(Ok(verified)) = general_lookup {
-                append_verified_answer(
+            match general_lookup {
+                Some(Ok(verified)) => append_verified_answer(
                     &mut answer,
                     &mut sources,
                     &mut news_references,
                     verified,
                     "DeepSeek Search & Fetch · 鸣潮词典查证",
-                );
+                ),
+                Some(Err(error)) => append_lookup_failure(&mut answer, &mut sources, &error),
+                None => {}
             }
             Some(answer)
         } else if let Some(answer) = threshold_reply {
             sources.push("鸣潮 · 角色卡（养成与配队手册）".to_owned());
             let mut answer = answer;
-            if let Some(Ok(verified)) = general_lookup {
-                append_verified_answer(
+            match general_lookup {
+                Some(Ok(verified)) => append_verified_answer(
                     &mut answer,
                     &mut sources,
                     &mut news_references,
                     verified,
                     "DeepSeek Search & Fetch · 鸣潮阈值查证",
-                );
+                ),
+                Some(Err(error)) => append_lookup_failure(&mut answer, &mut sources, &error),
+                None => {}
             }
             Some(answer)
         } else if let Some(result) = review_result {
@@ -4810,17 +4872,145 @@ mod tests {
         }
     }
 
-    #[test]
-    fn explicit_lookup_bypasses_recent_context_deflect_daily_gate() {
-        let question = "联网验证一下呢，它不是轴里面有两苍或者一仓一语吗？";
-        assert!(explicit_news_lookup(question), "{question}");
-        assert!(
-            !deflect_daily_blocks_lookup(WuwaRecentLookup::DeflectDaily, true),
-            "显式联网不能被近期看号语境的日常转题门禁挡住"
+    async fn route_runtime_with_canary(
+        calls: Arc<std::sync::Mutex<Vec<SearchCall>>>,
+        answer: &str,
+        whitelist: bool,
+        game_status: GameAttachStatus,
+        character: Option<&str>,
+    ) -> JarvisRuntime {
+        let mut runtime = JarvisRuntime::new();
+        {
+            let mut status = runtime.state.write().await;
+            status.audio_config.mode = ListeningMode::AutoJarvis;
+            status.audio_config.earcon_enabled = false;
+            status.advanced_settings.save.live_search_whitelist_enabled = whitelist;
+            status.advanced_settings.api.tts_provider = "local-sapi".to_string();
+            status.game_status = game_status;
+        }
+        if let Some(name) = character {
+            let readout: wuthering::BuildReadout = serde_json::from_str(
+                &format!(r#"{{"panel":{{"character":"{name}"}}}}"#),
+            ).unwrap();
+            runtime.build_state.lock().await.merge(&readout, now_epoch_ms());
+        }
+        let recorded = calls.clone();
+        let answer = answer.to_owned();
+        runtime.search_dispatch = Some(Arc::new(move |call| {
+            let recorded = recorded.clone();
+            let answer = answer.clone();
+            Box::pin(async move {
+                recorded.lock().unwrap().push(call.clone());
+                Ok(Some(VerifiedAnswer { answer, sources: Vec::new() }))
+            })
+        }));
+        runtime
+    }
+
+    #[tokio::test]
+    async fn route_explicit_lookup_after_losing_focus_dispatches_with_current_character() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(),
+            "联网查证：一苍一羽混合短轴。",
+            false,
+            GameAttachStatus::NoGame,
+            Some("秧秧·玄翎"),
+        ).await;
+        runtime.execute_qa_pipeline(
+            "联网验证一下呢，它不是轴里面有两苍或者一仓一语吗？".to_string(),
+            true, None, None, Instant::now(),
+        ).await;
+        let status = runtime.state.read().await;
+        let record = status.recent_qa.first().expect("must produce a record");
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "必须真的发起一次检索：{}", record.answer);
+        let call = &calls[0];
+        assert!(call.question.contains("秧秧·玄翎"), "{}", call.question);
+        assert!(matches!(call.purpose, crate::brain::web_lookup::LookupPurpose::WutheringWaves));
+        assert_eq!(call.game_context.as_deref(), Some("鸣潮"));
+        assert!(record.answer.contains("一苍一羽混合短轴"), "{}", record.answer);
+        assert!(record.evidence_sources.iter().any(|s| s.contains("Search & Fetch")), "{:?}", record.evidence_sources);
+    }
+
+    #[tokio::test]
+    async fn route_explicit_daily_weather_uses_generic_lookup_without_character() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(),
+            "联网查证：上海今天多云。",
+            false,
+            GameAttachStatus::NoGame,
+            Some("秧秧·玄翎"),
+        ).await;
+        runtime.execute_qa_pipeline(
+            "联网查一下今天上海天气".to_string(), true, None, None, Instant::now(),
+        ).await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "普通显式联网也必须真的发起检索");
+        let call = &calls[0];
+        assert!(!call.question.contains("秧秧"), "日常问题不能带鸣潮角色：{}", call.question);
+        assert!(!matches!(call.purpose, crate::brain::web_lookup::LookupPurpose::WutheringWaves));
+        assert_ne!(call.game_context.as_deref(), Some("鸣潮"));
+    }
+
+    #[tokio::test]
+    async fn route_local_threshold_answer_and_explicit_lookup_are_both_kept() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let game = GameAttachStatus::Attached {
+            game_id: "wuthering_waves".to_string(),
+            display_name: "鸣潮".to_string(),
+            save_tier: String::new(),
+        };
+        let runtime = route_runtime_with_canary(
+            calls.clone(), "联网查证：官方阈值已核对。", false, game, Some("忌炎"),
+        ).await;
+        runtime.execute_qa_pipeline(
+            "联网查证一下忌炎暴击多少".to_string(), true, None, None, Instant::now(),
+        ).await;
+        let status = runtime.state.read().await;
+        let record = status.recent_qa.first().expect("must produce a record");
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "本地卡命中也不能吞掉显式查证：{}", record.answer);
+        assert!(record.answer.contains("忌炎") && record.answer.contains("不编具体数字"), "{}", record.answer);
+        assert!(record.answer.contains("官方阈值已核对"), "{}", record.answer);
+        assert_eq!(
+            record.evidence_sources.iter().filter(|s| s.contains("鸣潮阈值查证")).count(),
+            1,
+            "{:?}", record.evidence_sources
         );
-        // 非显式请求时门禁照旧：日常闲聊仍不自动联网。
-        assert!(deflect_daily_blocks_lookup(WuwaRecentLookup::DeflectDaily, false));
-        assert!(!deflect_daily_blocks_lookup(WuwaRecentLookup::Continue, false));
+    }
+
+    #[tokio::test]
+    async fn route_whitelisted_declined_lookup_makes_no_outbound_call() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(), "不应被调用", true, GameAttachStatus::NoGame, None,
+        ).await;
+        runtime.execute_qa_pipeline(
+            "别上网，今天上海天气怎么样".to_string(), true, None, None, Instant::now(),
+        ).await;
+        assert!(calls.lock().unwrap().is_empty(), "明确拒绝联网时不得发起外呼");
+        let status = runtime.state.read().await;
+        let record = status.recent_qa.first().expect("must still answer locally");
+        assert!(record.answer.contains(DECLINED_LOOKUP_REPLY), "{}", record.answer);
+    }
+
+    #[test]
+    fn deflect_daily_only_leaves_wuwa_context_and_explicit_lookup_still_works() {
+        let wuwa_question = "联网验证一下呢，它不是轴里面有两苍或者一仓一语吗？";
+        assert_eq!(
+            wuwa_recent_lookup_decision(wuwa_question, true, false, true),
+            WuwaRecentLookup::Continue
+        );
+        let daily = "联网查一下今天上海天气";
+        assert_eq!(
+            wuwa_recent_lookup_decision(daily, true, false, true),
+            WuwaRecentLookup::DeflectDaily
+        );
+        // DeflectDaily 只退出鸣潮语境；显式联网本身仍要放行通用检索。
+        assert!(explicit_news_lookup(daily), "{daily}");
+        // 非显式请求时日常闲聊仍不自动联网。
         assert!(!explicit_news_lookup("今天天气怎么样"));
         assert!(!explicit_news_lookup("这段代码怎么写"));
     }
@@ -4870,6 +5060,37 @@ mod tests {
         assert!(answer.contains("暴击门槛 63.5%"), "{answer}");
         assert_eq!(sources.iter().filter(|s| s.contains("DeepSeek Search & Fetch")).count(), 2);
         assert_eq!(references.len(), 2);
+    }
+
+    #[test]
+    fn stale_or_cached_snippets_do_not_count_as_fresh_evidence() {
+        let now = 1_000_000_000_u64;
+        let snippet = |fetched_at: u64, cached: bool| WebEvidenceSnippet {
+            title: "标题".to_owned(),
+            snippet: "摘要".to_owned(),
+            domain: "example.com".to_owned(),
+            news_reference: Some(NewsReference {
+                cached,
+                fetched_at,
+                ..community_score_reference("标题", "https://example.com")
+            }),
+        };
+        assert!(fresh_web_snippets(&[snippet(now - 1_000, false)], now));
+        assert!(!fresh_web_snippets(&[snippet(now - FRESH_WEB_SNIPPET_MS - 1, false)], now));
+        assert!(!fresh_web_snippets(&[snippet(now, true)], now), "本地缓存不能冒充实时查证");
+        assert!(!fresh_web_snippets(&[], now));
+    }
+
+    #[test]
+    fn lookup_failure_is_reported_as_a_real_reason_without_duplicate_sources() {
+        let mut answer = "本地回答".to_owned();
+        let mut sources = Vec::new();
+        append_lookup_failure(&mut answer, &mut sources, &LookupError::MissingKey);
+        assert!(answer.contains("保存 API Key"), "{answer}");
+        assert!(sources.iter().any(|source| source.contains("未取得可核实结论")));
+        let count = sources.len();
+        append_lookup_failure(&mut answer, &mut sources, &LookupError::MissingKey);
+        assert_eq!(sources.len(), count, "来源标签不应重复");
     }
 
     #[test]
