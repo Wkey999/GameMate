@@ -62,6 +62,15 @@ pub struct ResolvedLocalSong {
     pub intro_line: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ResolvedStoryEasterEgg {
+    pub id: String,
+    pub title: String,
+    pub script: String,
+    pub bgm_path: Option<PathBuf>,
+    pub bgm_volume: u16,
+}
+
 const DEFAULT_EASTER_EGG_COOLDOWN_SECS: u64 = 240;
 const MAX_EASTER_EGG_QUERY_CHARS: usize = 24;
 
@@ -386,6 +395,97 @@ pub fn match_passive_death_song(
     match_passive_death_song_in_dirs(&candidate_song_dirs(), death_count, tone, active_game_id)
 }
 
+const SHINJUKU_STORY_SCRIPT: &str = "\
+真拿你没办法，坐好喽。\n\
+「苍」和「赫」互相碰撞，就是能产生假想质量爆发的「虚式·茈」。\n\
+但此时空中的「赫」与当时绕场一圈击中宿傩的那次一样，在爆炸之前速度并不算快。魔虚罗只要比「赫」先一步接触到「苍」，完成适应的它就可以轻松地将这个术式消除，成功阻止「苍」和「赫」碰撞。\n\
+此时已经十分接近「苍」的魔虚罗脑海中已经开始浮现「任务完成」的想法，没想到五条悟居然凭借「苍」的引力直接出现在他和「苍」之间！\n\
+五条悟甚至都不需要选择术式对象，因为魔虚罗对于「苍」的适应让他完全不受引力的影响，这个千年来近乎无解的能力居然在这个时候成为五条悟逆转战局的关键！\n\
+魔虚罗将退魔之剑横在面前却依然无法阻挡五条悟充满咒力的重拳，宿傩也终于在此时回到战场并摆出了「穿血」的起式，他想要在他们碰撞之前用手中射出的水流将「赫」提前引爆。\n\
+五条悟瞬间出现在宿傩面前，但他的拳头却无法阻止已经射出的「穿血」！\n\
+宿傩看着即将命中「赫」的水柱不忘嘲讽自己的对手：「动作太慢。」五条悟却在这个时候再次开始吟唱咒词！\n\
+「位相」「黄昏」「智慧之瞳」！急促且简短的咒词瞬间恢复了「苍」的输出，巨大的引力让原本射向「赫」的水流方向直接偏转，并在片刻之后就被全力输出的「苍」直接吸收！战场中也响起了对于宿傩来说有些陌生的咒词：\n\
+「九纲」「偏光」「乌与声明」「表里之间」——此时战场中再也没有任何人可以阻止「苍」和「赫」互相靠近了……\n\
+「虚式·茈」！\n\
+充斥天地的紫色光辉仿佛利剑一般刺入了所有人的双眼，当其中蕴含的可怕力量开始喷涌时，这座城市便在假想质量的爆发中渐渐粉碎，曾经代表着浮世繁华的高楼与街区此刻都无法阻挡来自「最强」的无差别攻击。\n\
+原本能适应一切的法阵也在紫色光芒的吞噬下彻底化为齑粉。\n\
+当一切归于寂静，他们所处的街区也成为一片废墟，自烟尘中踉踉跄跄走出的是已经失去了左手同时身体各处都破败不堪的宿傩，似乎是来自战场的嘲讽，就连他倚靠的半堵围墙也在此刻直接倒塌。\n\
+而作为他对手的五条悟也开始了颇具嘲讽意味的「战斗复盘」：\n\
+五条悟：「不指定对象，连我自己都会被卷进去的无限制的「茈」……」「但是……好像受伤的程度不太一样呢。」「看来是不是自己的咒力影响很大啊。」「不过……结果好就行了吧。」「即兴创作的远距离操作「茈」……好像完成得还不错？」「这还是我第一次自爆呢。」\n\
+「也就是说……」\n\
+「没错，是五条赢了。」";
+
+fn is_shinjuku_story_trigger(query: &str) -> bool {
+    if query.trim().chars().count() > 40 {
+        return false;
+    }
+    let compact = normalize_compact_lower(query);
+    [
+        "0001秒没有听到那个故事",
+        "0001秒没听到那个故事",
+        "0001秒没听那个故事",
+        "零点零零一秒没有听到那个故事",
+        "零点零零一秒没听到那个故事",
+        "001秒没有听到那个故事",
+        "001秒没听到那个故事",
+        "零点零一秒没有听到那个故事",
+        "零点零一秒没听到那个故事",
+    ]
+    .iter()
+    .any(|t| compact.contains(t))
+}
+
+fn resolve_bgm_in_dirs(dirs: &[PathBuf], song_id: &str, keyword: &str, tone: &PersonaTone) -> Option<PathBuf> {
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Some(catalog) = read_song_catalog_in_dir(dir) {
+            for entry in &catalog.songs {
+                let matched = entry.id == song_id
+                    || entry_matches_query(entry, &keyword.to_ascii_lowercase());
+                if matched {
+                    if let Some((path, _)) = resolve_entry_audio_in_dir(dir, entry, tone) {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        for candidate in [
+            format!("{song_id}.mp3"),
+            format!("{song_id}.wav"),
+            format!("{keyword}.mp3"),
+            format!("{keyword}.wav"),
+        ] {
+            if let Some((path, _)) = resolve_audio_candidate(dir, &candidate) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn match_story_easter_egg_in_dirs(
+    dirs: &[PathBuf],
+    query: &str,
+    tone: &PersonaTone,
+) -> Option<ResolvedStoryEasterEgg> {
+    if !is_shinjuku_story_trigger(query) {
+        return None;
+    }
+    Some(ResolvedStoryEasterEgg {
+        id: "shinjuku_showdown".to_string(),
+        title: "新宿决战（0.001秒故事暗号）".to_string(),
+        script: SHINJUKU_STORY_SCRIPT.to_string(),
+        bgm_path: resolve_bgm_in_dirs(dirs, "rain_love", "雨爱", tone),
+        bgm_volume: 280,
+    })
+}
+
+pub fn match_story_easter_egg(query: &str, tone: &PersonaTone) -> Option<ResolvedStoryEasterEgg> {
+    match_story_easter_egg_in_dirs(&candidate_song_dirs(), query, tone)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,6 +805,52 @@ mod tests {
         .unwrap();
         assert_eq!(hit.id, "old_song");
         assert_eq!(hit.intro_line, "开唱");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shinjuku_story_trigger_matches_asr_variants_and_fixes_all_typos() {
+        let tone = PersonaTone::ThanosBro;
+        for q in [
+            "0.001秒没有听到那个故事",
+            "0.001 秒没听到那个故事！",
+            "零点零零一秒，没有听到那个故事。",
+            "0.01秒没听到那个故事",
+            "零点零一秒没听到那个故事",
+        ] {
+            let egg = match_story_easter_egg_in_dirs(&[], q, &tone).unwrap();
+            assert_eq!(egg.id, "shinjuku_showdown", "{q}");
+        }
+        let long_q = "诶对了我想起来啦，好的没问题，那我现在就给你讲一讲吧，就是那个零点零零一秒没有听到那个故事";
+        assert!(long_q.chars().count() > 40);
+        assert!(match_story_easter_egg_in_dirs(&[], long_q, &tone).is_none());
+        assert!(match_story_easter_egg_in_dirs(&[], "讲个宫崎英高笑话", &tone).is_none());
+
+        let script = match_story_easter_egg_in_dirs(&[], "0.001秒没听到那个故事", &tone)
+            .unwrap()
+            .script;
+        for expected in ["「苍」", "术式对象", "五条悟", "对于宿傩来说", "「九纲」", "即兴创作", "没错，是五条赢了"] {
+            assert!(script.contains(expected), "missing {expected}");
+        }
+        for typo in ["木式对象", "五条物", "「九钢」", "急性创作"] {
+            assert!(!script.contains(typo), "unexpected typo {typo}");
+        }
+    }
+
+    #[test]
+    fn shinjuku_story_resolves_optional_rain_love_bgm_and_falls_back_cleanly() {
+        let tone = PersonaTone::ThanosBro;
+        let dir = temp_song_dir("shinjuku_bgm");
+        let egg = match_story_easter_egg_in_dirs(&[dir.clone()], "0.001秒没听到那个故事", &tone).unwrap();
+        assert!(egg.bgm_path.is_none());
+        assert_eq!(egg.bgm_volume, 280);
+        assert!(egg.script.contains("「虚式·茈」"));
+
+        fs::write(dir.join("rain_love.mp3"), vec![0x55u8; 512]).unwrap();
+        let egg = match_story_easter_egg_in_dirs(&[dir.clone()], "0.001秒没听到那个故事", &tone).unwrap();
+        assert_eq!(egg.bgm_path.unwrap(), dir.join("rain_love.mp3"));
+        assert_eq!(egg.bgm_volume, 280);
 
         let _ = fs::remove_dir_all(&dir);
     }

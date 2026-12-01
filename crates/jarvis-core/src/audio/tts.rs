@@ -72,6 +72,11 @@ enum PlayerMsg {
         play_gen: u64,
         reply_tx: Option<Sender<Instant>>,
     },
+    StartBgm {
+        path: PathBuf,
+        volume: u16,
+    },
+    StopBgm,
     Stop,
     Shutdown,
 }
@@ -123,6 +128,17 @@ impl TtsHandle {
     pub fn stop_now(&self) {
         self.active_gen.fetch_add(1, Ordering::SeqCst);
         let _ = self.tx.send(PlayerMsg::Stop);
+    }
+
+    pub fn start_bgm(&self, path: PathBuf, volume: u16) {
+        let _ = self.tx.send(PlayerMsg::StartBgm {
+            path,
+            volume: volume.min(1000),
+        });
+    }
+
+    pub fn stop_bgm(&self) {
+        let _ = self.tx.send(PlayerMsg::StopBgm);
     }
 
     pub(crate) fn playback_generation(&self) -> u64 {
@@ -1674,6 +1690,26 @@ fn mci_play_file(path: &Path, is_wav: bool) -> Result<u64, String> {
 }
 
 #[cfg(windows)]
+fn mci_stop_and_close_bgm() {
+    let _ = mci_send("stop jarvis_bgm");
+    let _ = mci_send("close jarvis_bgm");
+}
+
+#[cfg(windows)]
+fn mci_play_bgm(path: &Path, volume: u16) -> Result<(), String> {
+    mci_stop_and_close_bgm();
+    let path_str = path.to_string_lossy();
+    mci_send(&format!("open \"{path_str}\" type mpegvideo alias jarvis_bgm"))?;
+    let vol = volume.min(1000);
+    let _ = mci_send(&format!("setaudio jarvis_bgm volume to {vol}"));
+    if let Err(err) = mci_send("play jarvis_bgm repeat") {
+        mci_stop_and_close_bgm();
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -1692,12 +1728,17 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
         let voice: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
         let sapi_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
 
-        let stop_all = || {
+        let stop_tts_only = || {
             mci_stop_and_close();
             if let Some(ref v) = voice {
                 let empty: [u16; 1] = [0];
                 let _ = v.Speak(PCWSTR(empty.as_ptr()), sapi_flags, None);
             }
+        };
+
+        let stop_all = || {
+            stop_tts_only();
+            mci_stop_and_close_bgm();
         };
 
         while let Ok(msg) = rx.recv() {
@@ -1712,7 +1753,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
                         let _ = reply_tx.send(Err("interrupted".to_string()));
                         continue;
                     }
-                    stop_all();
+                    stop_tts_only();
                     let res = mci_play_file(&path, is_wav).map(|duration| (duration, Instant::now()));
                     let _ = reply_tx.send(res);
                 }
@@ -1720,7 +1761,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
                     if active_gen.load(Ordering::SeqCst) != play_gen {
                         continue;
                     }
-                    mci_stop_and_close();
+                    stop_tts_only();
                     if let Some(ref v) = voice {
                         let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
                         if v.Speak(PCWSTR(utf16.as_ptr()), sapi_flags, None).is_ok() {
@@ -1729,6 +1770,12 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
                             }
                         }
                     }
+                }
+                PlayerMsg::StartBgm { path, volume } => {
+                    let _ = mci_play_bgm(&path, volume);
+                }
+                PlayerMsg::StopBgm => {
+                    mci_stop_and_close_bgm();
                 }
                 PlayerMsg::Stop => {
                     stop_all();

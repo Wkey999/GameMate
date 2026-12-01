@@ -14,7 +14,7 @@ use crate::audio::mic::{CapturedSpeech, MAX_UTTERANCE_SECONDS};
 use crate::audio::{
     clear_persistent_cache_for_persona, describe_tts_engine, has_persistent_cache_hit,
     list_available_master_persona_ids, list_fish_voice_options_by_persona, match_passive_death_song,
-    match_song_request_for_game, play_earcon_async, prepare_tts_audio,
+    match_song_request_for_game, match_story_easter_egg, play_earcon_async, prepare_tts_audio,
     resolve_effective_voice_override, split_tts_sentences, AsrRequest, AudioDucker,
     HotkeyConfigState, HotkeyMonitorHandle, MicMonitorHandle, MicRuntimeFlags, ResolvedLocalSong,
     TtsHandle, TtsSpeakRequest, VadTransition,
@@ -2978,6 +2978,45 @@ impl JarvisRuntime {
             GameAttachStatus::Attached { game_id, .. } => Some(game_id.clone()),
             _ => None,
         };
+        let story_egg = if attached_image.is_some() {
+            None
+        } else {
+            let tone_for_story = tone_for_song.clone();
+            let q_for_story = q_for_song.clone();
+            tokio::task::spawn_blocking(move || match_story_easter_egg(&q_for_story, &tone_for_story))
+                .await
+                .ok()
+                .flatten()
+        };
+        if let Some(egg) = story_egg {
+            let bgm_tag = if egg.bgm_path.is_some() {
+                "同步BGM已启".to_string()
+            } else {
+                "纯朗诵(未放BGM文件)".to_string()
+            };
+            self.push_qa_record(QaEvidenceRecord {
+                id: format!("story-egg-{}", now_epoch_ms()),
+                timestamp_ms: now_epoch_ms(),
+                question: cleaned_question.clone(),
+                answer: egg.script.clone(),
+                screenshot_thumb_path: None,
+                evidence_sources: vec![
+                    "本地彩蛋暗号(0ms)".to_string(),
+                    format!("彩蛋:{}", egg.title),
+                    bgm_tag,
+                ],
+                first_token_ms: 0,
+                refused: false,
+                failure: None,
+                news_references: Vec::new(),
+                persona_tone: Some(snapshot_before.persona_config.tone.clone()),
+                latency: None,
+            })
+            .await;
+            self.speak_with_ducking_and_bgm(&egg.script, false, egg.bgm_path.map(|p| (p, egg.bgm_volume)))
+                .await;
+            return;
+        }
         let matched_song = if attached_image.is_some() {
             None
         } else {
@@ -4630,9 +4669,24 @@ impl JarvisRuntime {
     }
 
     async fn speak_with_ducking(&self, text: &str, persistent_cache: bool) {
+        self.speak_with_ducking_and_bgm(text, persistent_cache, None).await;
+    }
+
+    async fn speak_with_ducking_and_bgm(
+        &self,
+        text: &str,
+        persistent_cache: bool,
+        bgm: Option<(std::path::PathBuf, u16)>,
+    ) {
         // 任何语音播报都算一次「活跃」：闲置闲聊靠它自然拉开两次搭话的间隔。
         *self.last_activity_at.lock().await = Instant::now();
         let speech_gen = self.begin_speaking_with_ducking().await;
+        let has_bgm = if let Some((bgm_path, bgm_vol)) = bgm {
+            self.tts.start_bgm(bgm_path, bgm_vol);
+            true
+        } else {
+            false
+        };
         let base_req = self.build_tts_request(text, persistent_cache).await;
         let chunks = if persistent_cache {
             vec![text.to_string()]
@@ -4749,6 +4803,10 @@ impl JarvisRuntime {
                 }
             }
 
+            if has_bgm {
+                let _ = sleep_unless_cancelled(&runtime.speech_generation, speech_gen, 1_200).await;
+                runtime.tts.stop_bgm();
+            }
             runtime.finish_speaking_if_current(speech_gen).await;
         });
     }
