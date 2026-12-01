@@ -2750,9 +2750,13 @@ impl JarvisRuntime {
                                 }
                                 _ => None,
                             };
+                            let mut result = wuthering::review_image_with_state(
+                                review,
+                                readout,
+                                &wuthering_question,
+                                Some(&state),
+                            );
                             drop(state);
-                            let mut result =
-                                wuthering::review_image(review, readout, &wuthering_question);
                             if let Some(hint) = hint {
                                 result.answer.push_str(&hint);
                             }
@@ -3125,7 +3129,23 @@ impl JarvisRuntime {
             q_clone.push_str(&wuthering_question);
         }
         let history_clone = history.clone();
-        let rag_clone = rag_hits.clone();
+        let mut rag_clone = rag_hits.clone();
+        if wuthering_context {
+            let recent_users: Vec<&str> = history
+                .iter()
+                .rev()
+                .take(3)
+                .map(|turn| turn.user.as_str())
+                .collect();
+            let card_hits = {
+                let state = self.build_state.lock().await;
+                wuthering::context_rag_hits(&wuthering_question, &recent_users, &state, now_epoch_ms())
+            };
+            if !card_hits.is_empty() {
+                sources.push("鸣潮 · 角色卡参考".to_string());
+                rag_clone.extend(card_hits);
+            }
+        }
         let web_clone = web_snippets.clone();
         let streaming_tx = sentence_tx.clone();
         let qa_res = tokio::task::spawn_blocking(move || {

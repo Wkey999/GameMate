@@ -1,7 +1,9 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use super::rag::{RagHit, WikiEntry};
 use super::{QaRequestError, model_likely_text_only, read_image_with_prompt};
 use crate::protocol::ApiProviderConfig;
 
@@ -27,6 +29,23 @@ const DISTINCT_ALIASES: &[(&str, &str)] = &[
     ("星构套", "星构寻辉之环"),
     ("长路套", "长路启航之星"),
     ("彻空套", "彻空冥雷"),
+    ("听唤套", "听唤语义之愿"),
+    ("羽落套", "羽落空尘之歌"),
+    ("衔梦套", "衔梦照世之心"),
+    ("茜染套", "茜染怀想之花"),
+    ("镜影套", "镜影流电之瞬"),
+    ("清邪套", "清邪荡煞之心"),
+    ("冥途套", "冥途夜行之灯"),
+    ("雪落套", "雪落无声之愿"),
+    ("剪心套", "剪心辑梦之影"),
+    ("斑驳套", "斑驳粉饰之沫"),
+    ("碎梦套", "碎梦亡鬼之魇"),
+    ("荣斗套", "荣斗铸锋之冠"),
+    ("息界套", "息界同调之律"),
+    ("流金套", "流金溯真之式"),
+    ("无惧套", "无惧浪涛之勇"),
+    ("失序套", "失序彼岸之梦"),
+    ("命理套", "命理崩毁之弦"),
     ("声骸本", "无音清剿"),
     ("无音本", "无音清剿"),
 ];
@@ -421,7 +440,7 @@ pub(crate) enum Review {
 }
 
 pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
-    let mut question = question.to_string();
+    let mut question = question.replace(['・', '•', '．'], "·");
     for name in ["明朝", "鸣嘲", "鸣巢", "名潮"] {
         // Preserve genuine questions about the Ming dynasty.
         for suffix in [
@@ -470,15 +489,38 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
     if in_game || question.contains("鸣潮") || mechanics.iter().any(|word| question.contains(word))
     {
         for typo in [
-            "声海", "深海", "声害", "声还", "声骇", "生孩", "生骸", "生海", "声亥",
+            "声海", "深海", "声害", "声还", "声骇", "生孩", "生骸", "生海", "声亥", "身害",
+            "生害", "生还", "深孩", "圣遗物", "剩遗物",
         ] {
             question = question.replace(typo, "声骸");
         }
-        question = question.replace("合名", "合鸣").replace("配对", "配队");
+        question = question
+            .replace("声骸绵", "声骸面板")
+            .replace("合名", "合鸣")
+            .replace("配对", "配队");
+        // 系统术语同音错字。长词必须在短词前，避免「调律器」被「调律」先替换。
+        for (heard, term) in [
+            ("身骸", "声骸"), ("声孩", "声骸"), ("升骸", "声骸"),
+            ("和鸣", "合鸣"), ("合明", "合鸣"), ("何鸣", "合鸣"),
+            ("延凑", "延奏"), ("言奏", "延奏"), ("沿奏", "延奏"), ("宴奏", "延奏"), ("盐奏", "延奏"),
+            ("变凑", "变奏"), ("便奏", "变奏"), ("辩奏", "变奏"), ("遍奏", "变奏"),
+            ("共鸣计能", "共鸣技能"), ("共鸣记能", "共鸣技能"),
+            ("共鸣解方", "共鸣解放"), ("共鸣回炉", "共鸣回路"), ("共鸣回陆", "共鸣回路"),
+            ("声骸技能伤", "声骸技能伤害"), ("声骸技伤", "声骸技能伤害"),
+            ("调律器", "调谐器"), ("调频器", "调谐器"), ("条谐器", "调谐器"),
+            ("调律", "调谐"), ("条谐", "调谐"), ("调协", "调谐"),
+            ("数剧坞", "数据坞"), ("数居坞", "数据坞"), ("数聚坞", "数据坞"),
+            ("无音去", "无音区"), ("无银区", "无音区"), ("无因区", "无音区"),
+            ("双抱", "双暴"), ("坯子", "胚子"), ("培子", "胚子"),
+            ("狗量", "狗粮"), ("狗梁", "狗粮"),
+        ] {
+            question = question.replace(heard, term);
+        }
         // 「共鸣效率」的常见转写错法，问阈值时最容易听成这些
         for typo in [
             "功鸣效率",
             "共鸣效律",
+            "共鸣效绿",
             "报名效率",
             "共名效率",
             "共鸣效lv",
@@ -495,9 +537,9 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
         ] {
             question = question.replace(heard, term);
         }
-        // 角色卡的 aliases 是转写错法的唯一来源，改 JSON 即可生效。
+        // 角色卡的 aliases 是转写错法的唯一来源，改 JSON 即可生效；按长度降序并跳过已含全名的自包含别名。
         for (alias, name) in card_aliases() {
-            if question.contains(alias) {
+            if question.contains(alias) && !(name.contains(alias) && question.contains(name)) {
                 question = question.replace(alias, name);
             }
         }
@@ -532,6 +574,10 @@ pub(crate) fn review_intent(question: &str, has_game_context: bool) -> Option<Re
             "这套配队",
             "这个阵容",
             "这套阵容",
+            "他的配队",
+            "她的配队",
+            "它的配队",
+            "看一下",
             "他们三个",
             "这三个人",
             "我的",
@@ -566,6 +612,8 @@ pub(crate) fn review_intent(question: &str, has_game_context: bool) -> Option<Re
         "一套",
         "全身",
         "全部声骸",
+        "声骸面板",
+        "声骸页",
         "一起发",
         "左上角",
         "其他几件",
@@ -892,7 +940,55 @@ pub(crate) struct ReviewResult {
     pub(crate) card_source: Option<String>,
 }
 
+fn explicit_web_check(question: &str) -> bool {
+    ["联网", "查一下", "搜一下", "核对"]
+        .iter()
+        .any(|cue| question.contains(cue))
+}
+
+fn is_hard_threshold(threshold: &Threshold) -> bool {
+    threshold.stat == Stat::EnergyRegen
+        && ["硬指标", "吃满", "触发", "硬阈值"]
+            .iter()
+            .any(|cue| threshold.note.contains(cue))
+}
+
+fn team_mentions_member(text: &str, member: &str) -> bool {
+    if text.contains(member) {
+        return true;
+    }
+    member
+        .split('·')
+        .last()
+        .is_some_and(|short| short.chars().count() >= 2 && text.contains(short))
+}
+
+fn short_clause(text: &str, max_chars: usize) -> String {
+    let clause = text
+        .split(['。', '；'])
+        .next()
+        .unwrap_or(text)
+        .trim();
+    if clause.chars().count() <= max_chars {
+        clause.to_owned()
+    } else {
+        let mut s: String = clause.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str) -> ReviewResult {
+    review_image_with_state(review, readout, question, None)
+}
+
+pub(crate) fn review_image_with_state(
+    review: Review,
+    readout: BuildReadout,
+    question: &str,
+    state: Option<&BuildState>,
+) -> ReviewResult {
     let mut result = ReviewResult {
         answer: String::new(),
         lookup: None,
@@ -923,9 +1019,64 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
             } else {
                 format!("画面里能确认{names}，还有{}个位置没读到。", 3 - team.len())
             };
-            result.lookup = Some(format!(
-                "鸣潮配队分析。已读到的上阵成员：{names}。用户问题：{question}。查每个确认成员的定位、延奏增益、伤害类型和循环，说明可以互相增益的机制、短板和换人方向。成员不足三位时只评价已知搭配，不把缺失成员当作已经上阵。不计算没有面板依据的伤害。"
-            ));
+            let team_cards: Option<Vec<&CharacterCard>> = (team.len() == 3)
+                .then(|| team.iter().map(|name| character_card(name)).collect())
+                .flatten();
+            if let Some(cards) = team_cards.filter(|_| !explicit_web_check(question)) {
+                result.card_source = cards.first().and_then(|card| card.source_url());
+                let roles: Vec<String> = cards
+                    .iter()
+                    .map(|card| {
+                        let role = if !card.role.trim().is_empty() {
+                            card.role.trim().to_owned()
+                        } else {
+                            short_clause(&card.mechanism, 18)
+                        };
+                        if role.is_empty() {
+                            card.name.clone()
+                        } else {
+                            format!("{}（{}）", card.name, role)
+                        }
+                    })
+                    .collect();
+                result.answer.push_str(&format!("定位：{}。", roles.join("；")));
+                let canonical_names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
+                let mainstream = cards.iter().find_map(|card| {
+                    card.teams.iter().find(|entry| {
+                        canonical_names
+                            .iter()
+                            .all(|member| team_mentions_member(&entry.text, member))
+                    })
+                });
+                let theory = cards.iter().find_map(|card| {
+                    card.theory_teams.iter().find(|entry| {
+                        canonical_names
+                            .iter()
+                            .all(|member| team_mentions_member(&entry.text, member))
+                    })
+                });
+                if let Some(entry) = mainstream {
+                    result
+                        .answer
+                        .push_str(&format!("属于角色卡里的主流配队：{}。", entry.text));
+                } else if let Some(entry) = theory {
+                    result
+                        .answer
+                        .push_str(&format!("属于角色卡里的可行配队：{}。", entry.text));
+                } else if let Some(note) = cards
+                    .iter()
+                    .map(|card| card.notes.trim())
+                    .find(|note| !note.is_empty())
+                {
+                    result
+                        .answer
+                        .push_str(&format!("注意：{}。", short_clause(note, 48)));
+                }
+            } else {
+                result.lookup = Some(format!(
+                    "鸣潮配队分析。已读到的上阵成员：{names}。用户问题：{question}。查每个确认成员的定位、延奏增益、伤害类型和循环，说明可以互相增益的机制、短板和换人方向。成员不足三位时只评价已知搭配，不把缺失成员当作已经上阵。不计算没有面板依据的伤害。"
+                ));
+            }
         }
         Review::Echo => {
             let Some(echo) = readout.echo else {
@@ -955,12 +1106,28 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
                 ]
                 .iter()
                 .any(|cue| question.contains(cue));
-            if let Some(role) = role.filter(|_| !only_score) {
+            let needs_web = !only_score
+                && [
+                    "适合",
+                    "合适",
+                    "为什么",
+                    "给谁",
+                    "套装",
+                    "合鸣",
+                    "配装",
+                    "配队",
+                    "查",
+                    "搜",
+                    "联网",
+                ]
+                .iter()
+                .any(|cue| question.contains(cue));
+            if let Some(role) = role.filter(|_| needs_web) {
                 result.lookup = Some(format!(
                     "鸣潮配装查证：{role}。选中声骸：{title}。合鸣：{}。核对该角色的常用主词条、合鸣和伤害归类，有哪些词条实际有效。用户问题：{question}。只查公开配装依据，禁止从网页推断用户属性或给这件声骸重新打分。",
                     set.unwrap_or("画面未明确")
                 ));
-            } else if !only_score && (name.is_some() || set.is_some()) {
+            } else if needs_web && (name.is_some() || set.is_some()) {
                 result.lookup = Some(format!(
                     "鸣潮声骸配装查证：{}，合鸣{}。用户问题：{question}。只查该声骸或合鸣适配的角色、伤害类型与触发条件。",
                     title,
@@ -1131,7 +1298,9 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
             if let Some(atk) = panel.atk.filter(|v| *v > 0.0) {
                 lines.push(format!("攻击{}", round1(atk)));
             }
-            if let Some(defense) = panel.defense.filter(|v| *v > 0.0) {
+            let card_mentions_defense =
+                card.is_some_and(|c| c.mechanism.contains("防御") || c.notes.contains("防御"));
+            if card_mentions_defense && let Some(defense) = panel.defense.filter(|v| *v > 0.0) {
                 lines.push(format!("防御{}", round1(defense)));
             }
             if let Some(crit) = panel.crit_rate.filter(|v| *v > 0.0) {
@@ -1168,10 +1337,16 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
             if checks.is_empty() {
                 let hint = match (card, subject) {
                     // 有卡但这名角色手册里没写硬阈值，如实说不判定
-                    (Some(card), _) => format!(
-                        "{}的卡里没有可判定的面板硬阈值，先不下达标结论；要看套装和换件可以说「联网查一下」。",
-                        card.name
-                    ),
+                    (Some(card), _) => {
+                        let mut text = format!(
+                            "{}的卡里没有可判定的面板硬阈值，先不下达标结论；要看套装和换件可以说「联网查一下」。",
+                            card.name
+                        );
+                        if let Some(ref_text) = panel_community_reference(&card.name) {
+                            text.push_str(&ref_text);
+                        }
+                        text
+                    }
                     (None, Some(name)) => format!(
                         "我手上还没有{name}的可核对阈值卡，先不给达标结论；要判断可以说「联网查一下」。"
                     ),
@@ -1182,27 +1357,138 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
                 let mut verdicts = Vec::new();
                 let mut unread = Vec::new();
                 let mut basis = None;
+                let ask_basis = explicit_web_check(question)
+                    || ["依据", "为什么", "怎么算", "原文"]
+                        .iter()
+                        .any(|cue| question.contains(cue));
                 for (threshold, actual) in &checks {
                     let label = threshold.stat.rules().0;
                     match actual {
                         Some(value) => {
                             let diff = value - threshold.min;
-                            let verdict = if diff >= -0.05 {
-                                if diff > 10.0 {
-                                    format!("{label}{}%已过{}%门槛", round1(*value), round1(threshold.min))
-                                } else {
-                                    format!("{label}{}%刚好压到{}%门槛", round1(*value), round1(threshold.min))
+                            let hard = is_hard_threshold(threshold);
+                            let verdict = match threshold.stat {
+                                Stat::EnergyRegen if hard => {
+                                    if diff > 2.0 {
+                                        format!(
+                                            "{label}{}%已过{}%门槛",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else if diff >= -0.05 {
+                                        format!(
+                                            "{label}{}%刚好压到{}%门槛",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else if diff >= -0.5 {
+                                        format!(
+                                            "{label}{}%基本贴近{}%门槛（仅差{}%）",
+                                            round1(*value),
+                                            round1(threshold.min),
+                                            round1(-diff)
+                                        )
+                                    } else {
+                                        format!(
+                                            "{label}{}%还差{}%到{}%门槛",
+                                            round1(*value),
+                                            round1(-diff),
+                                            round1(threshold.min)
+                                        )
+                                    }
                                 }
-                            } else {
-                                format!(
-                                    "{label}{}%还差{}%到{}%门槛",
+                                Stat::EnergyRegen => {
+                                    if diff > 2.0 {
+                                        format!(
+                                            "{label}{}%已过{}%参考",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else if diff >= -2.0 {
+                                        format!(
+                                            "{label}{}%基本够用（参考{}%）",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else {
+                                        format!(
+                                            "{label}{}%偏低，离{}%参考差{}%",
+                                            round1(*value),
+                                            round1(threshold.min),
+                                            round1(-diff)
+                                        )
+                                    }
+                                }
+                                Stat::CritRate => {
+                                    if diff > 2.0 {
+                                        format!(
+                                            "{label}{}%已过{}%毕业参考",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else if diff >= -1.5 {
+                                        format!(
+                                            "{label}{}%已达{}%毕业参考",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else if diff >= -10.0 && *value >= 60.0 {
+                                        format!(
+                                            "{label}{}%够用（离{}%顶配参考差{}%，算上套装或队友暴击加成通常足够）",
+                                            round1(*value),
+                                            round1(threshold.min),
+                                            round1(-diff)
+                                        )
+                                    } else {
+                                        format!(
+                                            "{label}{}%偏低，离{}%毕业参考差{}%",
+                                            round1(*value),
+                                            round1(threshold.min),
+                                            round1(-diff)
+                                        )
+                                    }
+                                }
+                                Stat::CritDamage => {
+                                    if diff > 2.0 {
+                                        format!(
+                                            "{label}{}%已过{}%毕业参考",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else if diff >= -3.0 {
+                                        format!(
+                                            "{label}{}%已达{}%毕业参考",
+                                            round1(*value),
+                                            round1(threshold.min)
+                                        )
+                                    } else if diff >= -20.0 && *value >= 240.0 {
+                                        format!(
+                                            "{label}{}%够用（离{}%毕业参考差{}%）",
+                                            round1(*value),
+                                            round1(threshold.min),
+                                            round1(-diff)
+                                        )
+                                    } else {
+                                        format!(
+                                            "{label}{}%偏低，离{}%毕业参考差{}%",
+                                            round1(*value),
+                                            round1(threshold.min),
+                                            round1(-diff)
+                                        )
+                                    }
+                                }
+                                _ => format!(
+                                    "{label}{}%（参考{}%）",
                                     round1(*value),
-                                    round1(-diff),
                                     round1(threshold.min)
-                                )
+                                ),
                             };
                             verdicts.push(verdict);
-                            if basis.is_none() && !threshold.note.trim().is_empty() {
+                            let unmet_hard = hard && diff < -0.5;
+                            if basis.is_none()
+                                && (unmet_hard || ask_basis)
+                                && !threshold.note.trim().is_empty()
+                            {
                                 basis = Some(threshold.note.clone());
                             }
                         }
@@ -1211,10 +1497,15 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
                 }
                 if !verdicts.is_empty() {
                     result.answer.push_str(&format!(
-                        "{}的面板门槛：{}。",
+                        "{}的面板判定：{}。",
                         card.map(|card| card.name.as_str()).unwrap_or("该角色"),
                         verdicts.join("；")
                     ));
+                    if let (Some(crit), Some(build_state)) = (panel.crit_rate.filter(|v| *v > 0.0), state)
+                        && let Some(combat_note) = combat_crit_summary(crit, card, build_state)
+                    {
+                        result.answer.push_str(&combat_note);
+                    }
                     if let Some(note) = basis {
                         result.answer.push_str(&note);
                         if !note.ends_with(['。', '！', '？']) {
@@ -1228,7 +1519,9 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
                         unread.join("、")
                     ));
                 }
-                if let Some(card) = card {
+                if explicit_web_check(question)
+                    && let Some(card) = card
+                {
                     result.lookup = Some(format!(
                         "鸣潮{}配装核对。用户问题：{question}。只核对公开依据里这条角色的面板阈值与配套声骸，不推断用户没提供的面板项。",
                         card.name
@@ -1309,7 +1602,11 @@ pub(crate) fn review_image(review: Review, readout: BuildReadout, question: &str
                 .iter()
                 .filter_map(|bonus| public_name(bonus.name.as_deref()))
                 .collect::<Vec<_>>();
-            if !sets.is_empty() {
+            let asks_set_details = explicit_web_check(question)
+                || ["效果", "适合", "给谁", "触发"]
+                    .iter()
+                    .any(|cue| question.contains(cue));
+            if !sets.is_empty() && asks_set_details {
                 result.lookup = Some(format!(
                     "鸣潮声骸配装核对：合鸣{}。用户问题：{question}。只核对这套合鸣的触发条件、适配角色和常见主词条，不推断没读到的词条。",
                     sets.join("、")
@@ -1331,15 +1628,29 @@ fn round1(value: f64) -> String {
 
 /// 角色卡从 assets/wuthering-cards.json 读，代码不再内嵌角色数值。
 /// 资料调研产出新的 JSON 后直接替换文件即可，判定逻辑不用改。
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct CharacterCard {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) aliases: Vec<String>,
+    pub(crate) element: String,
+    pub(crate) weapon: String,
     pub(crate) role: String,
+    pub(crate) mechanism: String,
+    pub(crate) growth: BTreeMap<String, String>,
     pub(crate) thresholds: Vec<Threshold>,
+    pub(crate) teams: Vec<TeamRef>,
+    pub(crate) theory_teams: Vec<TeamRef>,
+    pub(crate) notes: String,
     pub(crate) sources: Vec<CardSource>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+pub(crate) struct TeamRef {
+    pub(crate) text: String,
+    pub(crate) tag: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -1374,19 +1685,6 @@ struct CardFile {
     characters: Vec<CharacterCard>,
 }
 
-impl Default for CharacterCard {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            aliases: Vec::new(),
-            role: String::new(),
-            thresholds: Vec::new(),
-            sources: Vec::new(),
-        }
-    }
-}
-
 impl CharacterCard {
     fn source_url(&self) -> Option<String> {
         self.sources
@@ -1406,15 +1704,157 @@ fn cards() -> &'static [CharacterCard] {
     })
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SupplementFile {
+    dual_tiers: BTreeMap<String, DualTier>,
+    set_buffs: BTreeMap<String, SetBuff>,
+    support_buffs: BTreeMap<String, SupportBuff>,
+    damage_profiles: BTreeMap<String, DamageProfile>,
+    deep_notes: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DualTier {
+    hard_line: String,
+    usable_line: String,
+    top_line: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SetBuff {
+    effect: String,
+    target: String,
+    scope: String,
+    duration: String,
+    crit_rate_bonus: Option<f64>,
+    crit_scope: String,
+    no_crit: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SupportBuff {
+    crit_rate_bonus: Option<f64>,
+    crit_scope: String,
+    items: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DamageProfile {
+    ratio: String,
+    official_tags: String,
+    pitfalls: String,
+}
+
+fn supplement() -> &'static SupplementFile {
+    static SUPP: std::sync::OnceLock<SupplementFile> = std::sync::OnceLock::new();
+    SUPP.get_or_init(|| {
+        serde_json::from_str::<SupplementFile>(include_str!("../../assets/wuthering-supplement.json"))
+            .unwrap_or_default()
+    })
+}
+
+fn panel_community_reference(name: &str) -> Option<String> {
+    let sup = supplement();
+    if let Some(note) = sup.deep_notes.get(name) {
+        return Some(format!("社区参考（多来源并列）：{}", take_chars(note, 180)));
+    }
+    if let Some(tier) = sup.dual_tiers.get(name) {
+        return Some(format!(
+            "社区参考：能用线 {}；顶配线 {}。",
+            take_chars(&tier.usable_line, 60),
+            take_chars(&tier.top_line, 60)
+        ));
+    }
+    None
+}
+
+fn combat_crit_summary(
+    panel_crit: f64,
+    card: Option<&CharacterCard>,
+    state: &BuildState,
+) -> Option<String> {
+    let sup = supplement();
+    let mut bonuses: Vec<(String, f64, String)> = Vec::new();
+    let mut seen_sets: Vec<String> = Vec::new();
+    for bonus in &state.set_bonus {
+        let Some(name) = public_name(bonus.name.as_deref()) else {
+            continue;
+        };
+        let active = bonus
+            .pieces
+            .zip(bonus.required)
+            .is_some_and(|(p, r)| p >= r);
+        if !active || seen_sets.iter().any(|s| s == name) {
+            continue;
+        }
+        if let Some(sb) = sup.set_buffs.get(name)
+            && let Some(val) = sb.crit_rate_bonus.filter(|v| *v > 0.0)
+        {
+            seen_sets.push(name.to_owned());
+            let scope = if sb.crit_scope.trim().is_empty() {
+                sb.scope.clone()
+            } else {
+                sb.crit_scope.clone()
+            };
+            bonuses.push((name.to_owned(), val, scope));
+        }
+    }
+    let current_name = card
+        .map(|c| c.name.as_str())
+        .or_else(|| state.character());
+    let is_echo_dps = card.is_some_and(|c| {
+        c.role.contains("声骸") || c.mechanism.contains("声骸技能伤害")
+    });
+    let mut seen_mates: Vec<String> = Vec::new();
+    for raw_member in &state.team {
+        let Some(member_name) = public_name(Some(raw_member)) else {
+            continue;
+        };
+        let canonical = character_card(member_name)
+            .map(|c| c.name.as_str())
+            .unwrap_or(member_name);
+        if current_name == Some(canonical) || seen_mates.iter().any(|m| m == canonical) {
+            continue;
+        }
+        seen_mates.push(canonical.to_owned());
+        if canonical == "守岸人" {
+            bonuses.push(("守岸人".to_owned(), 12.5, "全队全伤害".to_owned()));
+        } else if canonical == "莉莉" && is_echo_dps {
+            bonuses.push(("莉莉".to_owned(), 10.0, "前台声骸技能伤害".to_owned()));
+        }
+    }
+    if bonuses.is_empty() {
+        return None;
+    }
+    let total: f64 = bonuses.iter().map(|(_, v, _)| *v).sum();
+    let combat_crit = panel_crit + total;
+    let parts = bonuses
+        .iter()
+        .map(|(src, val, scope)| format!("{src}（+{}%，{scope}）", round1(*val)))
+        .collect::<Vec<_>>()
+        .join("和");
+    Some(format!(
+        "算上{parts}，实战暴击约{}%。",
+        round1(combat_crit)
+    ))
+}
+
 pub(crate) fn card_aliases() -> Vec<(&'static str, &'static str)> {
-    cards()
+    let mut pairs: Vec<(&'static str, &'static str)> = cards()
         .iter()
         .flat_map(|card| {
             card.aliases
                 .iter()
                 .map(move |alias| (alias.as_str(), card.name.as_str()))
         })
-        .collect()
+        .collect();
+    pairs.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
+    pairs
 }
 
 fn character_card(text: &str) -> Option<&'static CharacterCard> {
@@ -1435,6 +1875,232 @@ fn character_card(text: &str) -> Option<&'static CharacterCard> {
         .filter(|card| card.name.chars().count() >= 2)
         .filter(|card| text.contains(card.name.as_str()))
         .max_by_key(|card| card.name.chars().count())
+        .or_else(|| {
+            cards()
+                .iter()
+                .flat_map(|card| {
+                    card.aliases
+                        .iter()
+                        .filter(|alias| alias.chars().count() >= 2 && text.contains(alias.as_str()))
+                        .map(move |alias| (card, alias.chars().count()))
+                })
+                .max_by_key(|(_, len)| *len)
+                .map(|(card, _)| card)
+        })
+}
+
+fn take_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    }
+}
+
+fn push_unique_card(out: &mut Vec<&'static CharacterCard>, card: &'static CharacterCard) {
+    if out.len() < 4 && !out.iter().any(|existing| existing.name == card.name) {
+        out.push(card);
+    }
+}
+
+fn collect_cards_in_text(out: &mut Vec<&'static CharacterCard>, text: &str) {
+    let mut name_hits: Vec<&'static CharacterCard> = cards()
+        .iter()
+        .filter(|card| card.name.chars().count() >= 2 && text.contains(card.name.as_str()))
+        .collect();
+    name_hits.sort_by(|a, b| b.name.chars().count().cmp(&a.name.chars().count()));
+    let mut matched_names: Vec<&str> = Vec::new();
+    for card in name_hits {
+        if !matched_names
+            .iter()
+            .any(|existing| existing.contains(card.name.as_str()))
+        {
+            matched_names.push(card.name.as_str());
+            push_unique_card(out, card);
+        }
+    }
+    for name in named_resonators(text) {
+        if let Some(card) = character_card(name) {
+            push_unique_card(out, card);
+        }
+    }
+    for (alias, name) in card_aliases() {
+        if alias.chars().count() >= 2
+            && text.contains(alias)
+            && !matched_names.iter().any(|existing| existing.contains(alias))
+            && let Some(card) = character_card(name)
+        {
+            push_unique_card(out, card);
+        }
+    }
+}
+
+fn format_card_rag_hit(card: &CharacterCard) -> RagHit {
+    let title = if card.role.trim().is_empty() {
+        card.name.clone()
+    } else {
+        format!("{}（{}）", card.name, card.role)
+    };
+    let mut sections = Vec::new();
+    if !card.element.is_empty() || !card.weapon.is_empty() {
+        sections.push(format!("属性/武器：{}·{}", card.element, card.weapon));
+    }
+    if !card.mechanism.trim().is_empty() {
+        sections.push(format!("机制：{}", take_chars(&card.mechanism, 240)));
+    }
+    if !card.thresholds.is_empty() {
+        let th = card
+            .thresholds
+            .iter()
+            .map(|t| format!("{}{}%(参考/门槛)", t.stat.rules().0, round1(t.min)))
+            .collect::<Vec<_>>()
+            .join("，");
+        sections.push(format!("面板指标：{th}"));
+    }
+    if let Some(echo_guide) = card.growth.get("声骸").filter(|v| !v.trim().is_empty()) {
+        sections.push(format!("声骸：{}", take_chars(echo_guide, 120)));
+    }
+    if !card.teams.is_empty() {
+        let top_teams = card
+            .teams
+            .iter()
+            .take(2)
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join("；");
+        sections.push(format!("主流配队：{top_teams}"));
+    }
+    let sup = supplement();
+    if let Some(tier) = sup.dual_tiers.get(&card.name) {
+        sections.push(format!(
+            "双档参考：能用 {}；顶配 {}",
+            take_chars(&tier.usable_line, 80),
+            take_chars(&tier.top_line, 80)
+        ));
+    }
+    if let Some(prof) = sup.damage_profiles.get(&card.name) {
+        sections.push(format!(
+            "出伤与误区：{}；{}；{}",
+            take_chars(&prof.ratio, 100),
+            take_chars(&prof.official_tags, 120),
+            take_chars(&prof.pitfalls, 180)
+        ));
+    }
+    if let Some(deep) = sup.deep_notes.get(&card.name) {
+        sections.push(format!("深度补充：{}", take_chars(deep, 420)));
+    }
+    let anti_trap_warning = (!card.notes.trim().is_empty()).then(|| take_chars(&card.notes, 180));
+    RagHit {
+        entry: WikiEntry {
+            id: format!("wuwa-card-{}", card.id),
+            game_id: "wuthering_waves".to_owned(),
+            title,
+            aliases: card.aliases.clone(),
+            anti_trap_warning,
+            content: sections.join("。"),
+            source_tag: "鸣潮角色卡（3.8手册）".to_owned(),
+        },
+        score: 9.0,
+    }
+}
+
+fn collect_sets_in_text(out: &mut Vec<String>, text: &str) {
+    let expanded = expand_glossary(text, true);
+    let sup = supplement();
+    for set_name in sup.set_buffs.keys() {
+        if (text.contains(set_name) || expanded.contains(set_name.as_str()))
+            && out.len() < 2
+            && !out.iter().any(|s| s == set_name)
+        {
+            out.push(set_name.clone());
+        }
+    }
+}
+
+pub(crate) fn context_rag_hits(
+    question: &str,
+    recent_users: &[&str],
+    state: &BuildState,
+    now_ms: u64,
+) -> Vec<RagHit> {
+    let mut hits = Vec::new();
+    if let Some(summary) = state.summary(now_ms) {
+        hits.push(RagHit {
+            entry: WikiEntry {
+                id: "wuwa-build-state".to_owned(),
+                game_id: "wuthering_waves".to_owned(),
+                title: "当前鸣潮看号状态".to_owned(),
+                aliases: Vec::new(),
+                anti_trap_warning: None,
+                content: summary,
+                source_tag: "本次会话已读实证".to_owned(),
+            },
+            score: 10.0,
+        });
+    }
+    let expanded_q = expand_glossary(question, true);
+    let mut matched_cards: Vec<&'static CharacterCard> = Vec::new();
+    collect_cards_in_text(&mut matched_cards, &expanded_q);
+    if let Some(current) = state.character()
+        && let Some(card) = character_card(current)
+    {
+        push_unique_card(&mut matched_cards, card);
+    }
+    for member in &state.team {
+        if let Some(card) = character_card(member) {
+            push_unique_card(&mut matched_cards, card);
+        }
+    }
+    for prev in recent_users {
+        let normalized = normalize_speech(prev, true);
+        let expanded_prev = expand_glossary(&normalized, true);
+        collect_cards_in_text(&mut matched_cards, &expanded_prev);
+    }
+    for card in matched_cards {
+        hits.push(format_card_rag_hit(card));
+    }
+    let mut matched_sets: Vec<String> = Vec::new();
+    collect_sets_in_text(&mut matched_sets, &expanded_q);
+    for bonus in &state.set_bonus {
+        if let Some(name) = public_name(bonus.name.as_deref()) {
+            collect_sets_in_text(&mut matched_sets, name);
+        }
+    }
+    for prev in recent_users {
+        let normalized = normalize_speech(prev, true);
+        collect_sets_in_text(&mut matched_sets, &normalized);
+    }
+    let sup = supplement();
+    for set_name in matched_sets {
+        if let Some(sb) = sup.set_buffs.get(&set_name) {
+            let anti_trap_warning = if sb.no_crit {
+                Some("注意：该套装不提供暴击/暴伤加成，仅提供伤害或攻击加成。".to_owned())
+            } else if !sb.crit_scope.trim().is_empty() {
+                Some(format!("暴击加成生效范围：{}", sb.crit_scope))
+            } else {
+                None
+            };
+            hits.push(RagHit {
+                entry: WikiEntry {
+                    id: format!("wuwa-set-{set_name}"),
+                    game_id: "wuthering_waves".to_owned(),
+                    title: format!("合鸣套装：{set_name}"),
+                    aliases: Vec::new(),
+                    anti_trap_warning,
+                    content: format!(
+                        "效果：{}（对象：{}，范围：{}，时长：{}）",
+                        sb.effect, sb.target, sb.scope, sb.duration
+                    ),
+                    source_tag: "鸣潮局内增益表（3.8）".to_owned(),
+                },
+                score: 9.5,
+            });
+        }
+    }
+    hits
 }
 
 /// 一次看号里累积的结构化状态：看的是谁、读过哪些页、还缺哪些页。
@@ -1778,11 +2444,12 @@ mod tests {
         let answer = review_image(Review::Panel, short, "共效够吗").answer;
         assert!(answer.contains("还差10%"), "{answer}");
 
-        // 手册里明确写了「无硬阈值」的角色，不能自己编一个门槛出来。
+        // 手册里明确写了「无硬阈值」的角色，不能自己编一个门槛出来，但可附带社区参考。
         let no_threshold =
             parse_readout(r#"{"panel":{"character":"相里要","crit_rate":70.0}}"#).unwrap();
         let answer = review_image(Review::Panel, no_threshold, "暴击够吗").answer;
         assert!(answer.contains("没有可判定的面板硬阈值"), "{answer}");
+        assert!(answer.contains("社区参考"), "{answer}");
         assert!(!answer.contains("门槛是"), "{answer}");
 
         // 完全没有卡的角色，直说没有依据。
@@ -1849,11 +2516,63 @@ mod tests {
             r#"{"panel":{"character":"西格莉卡","crit_rate":70.2,"crit_damage":280.3,"energy_regen":150.0}}"#,
         )
         .unwrap();
-        let answer = review_image(Review::Panel, data, "够不够").answer;
-        // 暴击差 4.8%，暴伤和共效达标
-        assert!(answer.contains("暴击70.2%还差4.8%到75%门槛"), "{answer}");
-        assert!(answer.contains("暴击伤害280.3%已过270%门槛"), "{answer}");
+        let result = review_image(Review::Panel, data, "够不够");
+        let answer = result.answer;
+        // 暴击 70.2% 算够用（附带提示差 4.8%），暴伤已过，共效刚好压到 150% 硬门槛，且本地已判完不额外联网。
+        assert!(answer.contains("暴击70.2%够用"), "{answer}");
+        assert!(answer.contains("暴击伤害280.3%已过270%毕业参考"), "{answer}");
         assert!(answer.contains("共鸣效率150%刚好压到150%门槛"), "{answer}");
+        assert!(result.lookup.is_none());
+    }
+
+    #[test]
+    fn panel_review_uses_softer_tiers_and_avoids_pedantic_small_gaps() {
+        // 实机样本 1：西格莉卡 67.4% / 270% / 159.6% — 共效超 9.6% 不应报「刚好压到」
+        let sigrika = parse_readout(
+            r#"{"panel":{"character":"西格莉卡","crit_rate":67.4,"crit_damage":270.0,"energy_regen":159.6,"defense":1292}}"#,
+        )
+        .unwrap();
+        let res = review_image(Review::Panel, sigrika, "我现在这个面板怎么样");
+        assert!(res.answer.contains("暴击67.4%够用"), "{}", res.answer);
+        assert!(res.answer.contains("暴击伤害270%已达270%毕业参考"), "{}", res.answer);
+        assert!(res.answer.contains("共鸣效率159.6%已过150%门槛"), "{}", res.answer);
+        assert!(!res.answer.contains("刚好压到"), "{}", res.answer);
+        assert!(!res.answer.contains("防御"), "{}", res.answer);
+        assert!(res.lookup.is_none());
+
+        // 实机样本 2：秧秧·玄翎 67.9% / 271.4% / 119.2% — 非硬死线共效差 0.8% 不应报「还差0.8%」
+        let yangyang = parse_readout(
+            r#"{"panel":{"character":"秧秧·玄翎","crit_rate":67.9,"crit_damage":271.4,"energy_regen":119.2}}"#,
+        )
+        .unwrap();
+        let res = review_image(Review::Panel, yangyang, "你看这个主C的面板怎么样");
+        assert!(res.answer.contains("暴击67.9%够用"), "{}", res.answer);
+        assert!(res.answer.contains("共鸣效率119.2%基本够用"), "{}", res.answer);
+        assert!(!res.answer.contains("还差0.8%"), "{}", res.answer);
+        assert!(res.lookup.is_none());
+    }
+
+    #[test]
+    fn team_and_echo_reviews_skip_redundant_web_lookup_when_local_cards_suffice() {
+        let full_team = parse_readout(r#"{"team":["西格莉卡","仇远","莉莉"]}"#).unwrap();
+        let team_res = review_image(Review::Team, full_team, "我这个配队怎么样？");
+        assert!(team_res.answer.contains("当前队伍是西格莉卡、仇远、莉莉"), "{}", team_res.answer);
+        assert!(team_res.answer.contains("定位："), "{}", team_res.answer);
+        assert!(team_res.lookup.is_none());
+
+        // 显式要求联网时仍放行
+        let full_team_web = parse_readout(r#"{"team":["西格莉卡","仇远","莉莉"]}"#).unwrap();
+        assert!(review_image(Review::Team, full_team_web, "帮我联网查一下这个配队").lookup.is_some());
+
+        // 单件只问怎么样时仅做本地评分，不触发联网；问适合谁时仍触发查证
+        let echo_json = r#"{"echo":{"name":"锯袭铁影","equipped_by":"西格莉卡","set_name":"听唤语义之愿","main_stat":"共鸣效率32.0%","cost":3,"enhancement":25,"substats":[
+            {"stat":"crit_rate","value":7.5},{"stat":"crit_damage","value":18.6},
+            {"stat":"attack_flat","value":40},{"stat":"hp_flat","value":390},{"stat":"defense_flat","value":50}
+        ]}}"#;
+        let quick = review_image(Review::Echo, parse_readout(echo_json).unwrap(), "我这个C3怎么样？");
+        assert!(quick.scored && quick.lookup.is_none());
+        let suitability = review_image(Review::Echo, parse_readout(echo_json).unwrap(), "这件适合西格莉卡吗？");
+        assert!(suitability.lookup.is_some());
     }
 
     #[test]
@@ -1914,6 +2633,115 @@ mod tests {
             named_resonators(&expand_glossary(&normalize_speech("西格里卡怎么配队", true), true)),
             vec!["西格莉卡"]
         );
+        assert_eq!(
+            normalize_speech("看看杨洋玄灵的身害怎么样", true),
+            "看看秧秧·玄翎的声骸怎么样"
+        );
+        assert_eq!(
+            normalize_speech("看看秧秧·玄翎的声骸", true),
+            "看看秧秧·玄翎的声骸"
+        );
+        let panel_heard = normalize_speech("看看丫央的声骸绵", true);
+        assert_eq!(panel_heard, "看看秧秧的声骸面板");
+        assert_eq!(review_intent(&panel_heard, true), Some(Review::Overview));
+        assert_eq!(normalize_speech("利丽用什么", true), "莉莉用什么");
+        assert_eq!(
+            review_intent("帮我看一下他的配队怎么样", true),
+            Some(Review::Team)
+        );
+        assert_eq!(
+            normalize_speech("秧秧・玄翎延凑怎么算", true),
+            "秧秧·玄翎延奏怎么算"
+        );
+        assert_eq!(
+            expand_glossary(&normalize_speech("听唤套给谁用", true), true),
+            "听唤语义之愿给谁用"
+        );
+        assert_eq!(normalize_speech("大卡要多少生命", true), "卡提希娅要多少生命");
+    }
+
+    #[test]
+    fn supplement_asset_loads_and_feeds_combat_crit_and_rag_context() {
+        let sup = supplement();
+        assert!(sup.dual_tiers.len() >= 30, "dual_tiers={}", sup.dual_tiers.len());
+        assert!(sup.set_buffs.len() >= 20, "set_buffs={}", sup.set_buffs.len());
+        assert!(sup.damage_profiles.len() >= 30, "damage_profiles={}", sup.damage_profiles.len());
+        for name in ["莉莉", "相里要", "维里奈", "白芷"] {
+            assert!(sup.deep_notes.contains_key(name), "missing deep_notes for {name}");
+        }
+
+        // 实机组合：西格莉卡面板 67.4% + 听唤语义之愿 5/5 (+20% 声骸) + 莉莉 (+10% 前台声骸) = 97.4%
+        let mut state = BuildState::default();
+        state.merge(
+            &parse_readout(r#"{"team":["西格莉卡","仇远","莉莉"]}"#).unwrap(),
+            1_000,
+        );
+        state.merge(
+            &parse_readout(r#"{"set_bonus":[{"name":"听唤语义之愿","pieces":5,"required":5}]}"#)
+                .unwrap(),
+            2_000,
+        );
+        let panel = parse_readout(
+            r#"{"panel":{"character":"西格莉卡","crit_rate":67.4,"crit_damage":270.0,"energy_regen":159.6}}"#,
+        )
+        .unwrap();
+        let res = review_image_with_state(Review::Panel, panel, "现在暴击够了吗", Some(&state));
+        assert!(res.answer.contains("听唤语义之愿"), "{}", res.answer);
+        assert!(res.answer.contains("莉莉"), "{}", res.answer);
+        assert!(res.answer.contains("97.4%"), "{}", res.answer);
+
+        let hits = context_rag_hits(
+            "听唤套和镜影流电之瞬加不加暴击？朽叶千咲和维里奈呢？",
+            &[],
+            &state,
+            3_000,
+        );
+        let sig = hits.iter().find(|h| h.entry.title.starts_with("西格莉卡")).unwrap();
+        assert!(sig.entry.content.contains("91%–93%"), "{}", sig.entry.content);
+        let jing = hits.iter().find(|h| h.entry.title == "合鸣套装：镜影流电之瞬").unwrap();
+        assert!(
+            jing.entry
+                .anti_trap_warning
+                .as_deref()
+                .is_some_and(|w| w.contains("不提供暴击")),
+            "{:?}",
+            jing.entry.anti_trap_warning
+        );
+        assert!(hits.iter().any(|h| h.entry.title == "合鸣套装：听唤语义之愿"));
+
+        let empty_state = BuildState::default();
+        let chisa_hits = context_rag_hits("朽叶千咲墨鹤吃什么加成", &[], &empty_state, 0);
+        let chisa = chisa_hits
+            .iter()
+            .find(|h| h.entry.title.starts_with("朽叶千咲"))
+            .unwrap();
+        assert!(chisa.entry.content.contains("墨鹤"), "{}", chisa.entry.content);
+
+        let verina_hits = context_rag_hits("维里奈共效要多少", &[], &empty_state, 0);
+        let verina = verina_hits
+            .iter()
+            .find(|h| h.entry.title.starts_with("维里奈"))
+            .unwrap();
+        assert!(
+            verina.entry.content.contains("210") && verina.entry.content.contains("260"),
+            "{}",
+            verina.entry.content
+        );
+    }
+
+    #[test]
+    fn context_rag_hits_injects_matched_cards_and_build_state() {
+        let mut state = BuildState::default();
+        let team = parse_readout(r#"{"team":["西格莉卡","仇远","莉莉"]}"#).unwrap();
+        state.merge(&team, 1_000);
+        let hits = context_rag_hits("莉莉不还给10%吗", &["西格莉卡暴击67.4%"], &state, 1_000);
+        assert!(hits.iter().any(|h| h.entry.title == "当前鸣潮看号状态"));
+        let lily = hits
+            .iter()
+            .find(|h| h.entry.title.starts_with("莉莉"))
+            .expect("莉莉卡应被注入");
+        assert!(lily.entry.content.contains("声骸技能暴击"), "{}", lily.entry.content);
+        assert!(hits.iter().any(|h| h.entry.title.starts_with("西格莉卡")));
     }
 
     #[test]
