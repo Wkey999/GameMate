@@ -4,9 +4,13 @@
 
 pub mod combat;
 pub mod death;
+pub(crate) mod ring_buffer;
+
+pub(crate) use ring_buffer::{BufferedKeyframe, FrameRingBuffer};
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_CAPTURE_WIDTH: u32 = 864;
@@ -91,6 +95,78 @@ pub(crate) fn detail_changed(a: &GrayThumb, b: &GrayThumb) -> Option<bool> {
     Some(sum as f64 / count as f64 >= 2.0 || changed as f64 / count as f64 >= 0.015)
 }
 
+/// Full-frame change detector for modals and page switches that may sit outside the right-hand card.
+pub(crate) fn frame_changed(a: &GrayThumb, b: &GrayThumb) -> Option<bool> {
+    const TOTAL: usize = 160 * 90;
+    if a.0.len() != TOTAL || b.0.len() != TOTAL {
+        return None;
+    }
+    let mut sum = 0u64;
+    let mut changed = 0usize;
+    for (pa, pb) in a.0.iter().zip(b.0.iter()) {
+        let d = pa.abs_diff(*pb);
+        sum += d as u64;
+        changed += usize::from(d >= 18);
+    }
+    Some(sum as f64 / TOTAL as f64 >= 3.5 || changed as f64 / TOTAL as f64 >= 0.035)
+}
+
+#[cfg(windows)]
+fn build_keyframe(
+    raw_rgba: &[u8],
+    raw_w: u32,
+    raw_h: u32,
+    hdr: bool,
+    target: (u32, bool),
+    thumb: GrayThumb,
+    now_ms: u64,
+) -> Result<BufferedKeyframe, String> {
+    let (w, h, rgba) = downsample_rgba_max_width(raw_rgba, raw_w, raw_h, 1920);
+    let png = encode_rgba_as_rgb_png(&rgba, w, h)?;
+    Ok(BufferedKeyframe {
+        captured_at_ms: now_ms,
+        target,
+        thumb,
+        png: Arc::from(png),
+        width: w,
+        height: h,
+        hdr,
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn sample_foreground_to_ring_buffer(
+    pid: u32,
+    cloud_tab: bool,
+    buffer: &std::sync::Mutex<FrameRingBuffer>,
+    now_ms: u64,
+) -> Option<GrayThumb> {
+    let ((raw_w, raw_h, raw_rgba, _), hdr) = capture_foreground_pixels(pid, cloud_tab).ok()?;
+    let thumb = gray_thumb(&raw_rgba, raw_w, raw_h)?;
+    let target = (pid, cloud_tab);
+    let expected_gen = buffer
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.begin_sample(target, thumb.clone(), now_ms));
+    if let Some(expected_gen) = expected_gen
+        && let Ok(keyframe) = build_keyframe(&raw_rgba, raw_w, raw_h, hdr, target, thumb.clone(), now_ms)
+        && let Ok(mut guard) = buffer.lock()
+    {
+        guard.commit_keyframe(expected_gen, keyframe);
+    }
+    Some(thumb)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn sample_foreground_to_ring_buffer(
+    _pid: u32,
+    _cloud_tab: bool,
+    _buffer: &std::sync::Mutex<FrameRingBuffer>,
+    _now_ms: u64,
+) -> Option<GrayThumb> {
+    None
+}
+
 #[cfg(windows)]
 pub(crate) fn capture_foreground_thumb(pid: u32, cloud_tab: bool) -> Result<GrayThumb, String> {
     let ((w, h, rgba, _), _) = capture_foreground_pixels(pid, cloud_tab)?;
@@ -103,15 +179,22 @@ pub(crate) fn capture_foreground_thumb(_pid: u32, _cloud_tab: bool) -> Result<Gr
 }
 
 #[cfg(windows)]
-pub(crate) fn capture_foreground_game_image(pid: u32, cloud_tab: bool) -> Result<(Vec<u8>, GrayThumb), String> {
-    let ((w, h, rgba, _), _) = capture_foreground_pixels(pid, cloud_tab)?;
+pub(crate) fn capture_foreground_keyframe(
+    pid: u32,
+    cloud_tab: bool,
+    now_ms: u64,
+) -> Result<BufferedKeyframe, String> {
+    let ((w, h, rgba, _), hdr) = capture_foreground_pixels(pid, cloud_tab)?;
     let thumb = gray_thumb(&rgba, w, h).ok_or("untrusted game frame")?;
-    let (w, h, rgba) = downsample_rgba_max_width(&rgba, w, h, 1920);
-    Ok((encode_rgba_as_rgb_png(&rgba, w, h)?, thumb))
+    build_keyframe(&rgba, w, h, hdr, (pid, cloud_tab), thumb, now_ms)
 }
 
 #[cfg(not(windows))]
-pub(crate) fn capture_foreground_game_image(_pid: u32, _cloud_tab: bool) -> Result<(Vec<u8>, GrayThumb), String> {
+pub(crate) fn capture_foreground_keyframe(
+    _pid: u32,
+    _cloud_tab: bool,
+    _now_ms: u64,
+) -> Result<BufferedKeyframe, String> {
     Err("Screen capture is only implemented on Windows".into())
 }
 
@@ -795,6 +878,33 @@ mod tests {
         assert_eq!(detail_changed(&base, &left), Some(true));
         assert_eq!(detail_changed(&base, &GrayThumb(vec![])), None);
         assert_eq!(detail_changed(&base, &GrayThumb(vec![21; 160 * 90])), Some(false));
+    }
+
+    #[test]
+    fn full_frame_detector_catches_centered_modals_and_ignores_minor_jitter() {
+        let base = GrayThumb(vec![30; 160 * 90]);
+        assert_eq!(frame_changed(&base, &base), Some(false));
+        assert_eq!(frame_changed(&base, &GrayThumb(vec![31; 160 * 90])), Some(false));
+        assert_eq!(frame_changed(&base, &GrayThumb(vec![])), None);
+
+        // Small 2% localized HUD badge flicker stays below threshold
+        let mut minor = base.clone();
+        for y in 0..18 {
+            for x in 0..15 {
+                minor.0[y * 160 + x] = 200;
+            }
+        }
+        assert_eq!(frame_changed(&base, &minor), Some(false));
+
+        // Centered modal (like 更多属性) triggers frame_changed even when right-hand ROI stays dark
+        let mut center_modal = base.clone();
+        for y in 15..75 {
+            for x in 30..85 {
+                center_modal.0[y * 160 + x] = 200;
+            }
+        }
+        assert_eq!(detail_changed(&base, &center_modal), Some(false));
+        assert_eq!(frame_changed(&base, &center_modal), Some(true));
     }
 
     #[test]

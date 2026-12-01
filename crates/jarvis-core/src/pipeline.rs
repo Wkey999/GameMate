@@ -47,7 +47,12 @@ use crate::telemetry::read_fresh_telemetry;
 use crate::vision::death::{
     capture_downsampled_320x180_rgba, detect_death_banner_rgba, LOW_RES_H, LOW_RES_W,
 };
-use crate::vision::{GrayThumb, capture_foreground_thumb, detail_changed, CaptureResult, capture_foreground_game_detail, capture_primary_screen_png, default_capture_dir, detect_display_hdr, foreground_wuthering_cloud_pid};
+use crate::vision::{
+    BufferedKeyframe, CaptureResult, FrameRingBuffer, GrayThumb, capture_foreground_game_detail,
+    capture_foreground_keyframe, capture_foreground_thumb, capture_primary_screen_png,
+    default_capture_dir, detect_display_hdr, detail_changed, foreground_wuthering_cloud_pid,
+    frame_changed, sample_foreground_to_ring_buffer,
+};
 use crate::watcher::GameProcessWatcher;
 
 /// Central event-driven runtime orchestrating audio, vision, save adapters, RAG, and LLM/TTS.
@@ -95,6 +100,7 @@ pub struct JarvisRuntime {
     wuwa_watch: Arc<Mutex<wuthering::watch::WatchState>>,
     wuwa_auto_in_flight: Arc<AtomicBool>,
     wuwa_input_generation: Arc<AtomicU64>,
+    frame_buffer: Arc<std::sync::Mutex<FrameRingBuffer>>,
 }
 
 struct FlagResetGuard(Arc<AtomicBool>);
@@ -238,7 +244,7 @@ impl ReplyTiming {
 
 struct QuestionCapture {
     bytes: Vec<u8>,
-    path_str: String,
+    path_str: Option<String>,
     hdr: bool,
     width: u32,
     height: u32,
@@ -273,7 +279,7 @@ fn load_question_capture(cap: CaptureResult) -> Result<QuestionCapture, String> 
     let path_str = cap.path.to_string_lossy().to_string();
     Ok(QuestionCapture {
         bytes,
-        path_str,
+        path_str: Some(path_str),
         hdr: cap.hdr_detected,
         width: cap.width,
         height: cap.height,
@@ -282,6 +288,20 @@ fn load_question_capture(cap: CaptureResult) -> Result<QuestionCapture, String> 
         in_boss_combat: cap.in_boss_combat,
         thumb: cap.thumb,
     })
+}
+
+fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
+    QuestionCapture {
+        bytes: kf.png.to_vec(),
+        path_str: None,
+        hdr: kf.hdr,
+        width: kf.width,
+        height: kf.height,
+        elapsed_ms: 0,
+        backend: "内存关键帧缓存".to_string(),
+        in_boss_combat: false,
+        thumb: Some(kf.thumb),
+    }
 }
 
 async fn sleep_unless_cancelled(gen_ref: &AtomicU64, expected: u64, total_ms: u64) -> bool {
@@ -660,6 +680,90 @@ fn model_request_failure(error: QaRequestError) -> (QaFailure, String) {
     (failure, message)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WuwaRouteDecision {
+    wuthering_visual: bool,
+    wuthering_lookup: bool,
+    build_review: Option<Review>,
+    verified_unchanged: bool,
+    forced_retry: bool,
+    frame_changed_upgrade: bool,
+}
+
+fn refine_wuwa_review_route(
+    cleaned_question: &str,
+    in_wuthering: bool,
+    wuthering_context: bool,
+    has_attached_image: bool,
+    has_build: bool,
+    watch: &wuthering::watch::WatchState,
+    now_ms: u64,
+    current_600ms_thumb: Option<&GrayThumb>,
+    latest_buffer_thumb: Option<&GrayThumb>,
+    mut decision: WuwaRouteDecision,
+) -> WuwaRouteDecision {
+    if !in_wuthering
+        || !wuthering_context
+        || has_attached_image
+        || image_lookup_is_out_of_scope(cleaned_question)
+    {
+        return decision;
+    }
+
+    if let Some(fallback_review) = watch.should_retry_review(cleaned_question, now_ms) {
+        decision.forced_retry = true;
+        decision.verified_unchanged = false;
+        decision.wuthering_visual = true;
+        decision.build_review = match decision.build_review {
+            Some(r)
+                if cleaned_question.contains("声骸")
+                    || matches!(r, Review::Panel | Review::Overview | Review::Team) =>
+            {
+                Some(r)
+            }
+            _ => Some(fallback_review),
+        };
+        return decision;
+    }
+
+    if has_build
+        && (wuthering::watch::weak_review(cleaned_question)
+            || wuthering::watch::strong_switch(cleaned_question))
+    {
+        if wuthering::watch::strong_switch(cleaned_question) {
+            decision.build_review = Some(Review::Echo);
+            decision.wuthering_visual = true;
+        } else if decision.build_review.is_none() || decision.build_review == Some(Review::Echo) {
+            decision.verified_unchanged = current_600ms_thumb
+                .zip(watch.last_capture_thumb.as_ref())
+                .is_some_and(|(current, previous)| {
+                    detail_changed(current, previous) == Some(false)
+                        && frame_changed(current, previous) == Some(false)
+                });
+            if decision.verified_unchanged {
+                decision.build_review = None;
+                decision.wuthering_lookup = false;
+            } else {
+                decision.build_review = Some(Review::Echo);
+                decision.wuthering_visual = true;
+            }
+        }
+    }
+
+    if !decision.verified_unchanged
+        && decision.build_review.is_none()
+        && wuthering::watch::short_visual_reference(cleaned_question)
+        && let (Some(previous), Some(latest)) =
+            (watch.last_capture_thumb.as_ref(), latest_buffer_thumb)
+        && frame_changed(previous, latest) == Some(true)
+    {
+        decision.frame_changed_upgrade = true;
+        decision.wuthering_visual = true;
+    }
+
+    decision
+}
+
 impl JarvisRuntime {
     pub fn new() -> Self {
         #[cfg(not(test))]
@@ -762,6 +866,13 @@ impl JarvisRuntime {
             wuwa_watch: Arc::new(Mutex::new(wuthering::watch::WatchState::default())),
             wuwa_auto_in_flight: Arc::new(AtomicBool::new(false)),
             wuwa_input_generation: Arc::new(AtomicU64::new(0)),
+            frame_buffer: Arc::new(std::sync::Mutex::new(FrameRingBuffer::default())),
+        }
+    }
+
+    fn clear_frame_buffer(&self) {
+        if let Ok(mut guard) = self.frame_buffer.lock() {
+            guard.clear();
         }
     }
 
@@ -837,7 +948,11 @@ impl JarvisRuntime {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(500));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop { tick.tick().await; runtime.tick_wuwa_watch().await; }
+            let mut last_sample_at_ms = 0u64;
+            loop {
+                tick.tick().await;
+                runtime.tick_frame_sampler(&mut last_sample_at_ms).await;
+            }
         });
 
         let runtime = self.clone();
@@ -907,7 +1022,12 @@ impl JarvisRuntime {
                     }
                     drop(guard);
                     if game_changed {
-                        runtime.wuwa_watch.lock().await.off();
+                        runtime.clear_frame_buffer();
+                        {
+                            let mut watch = runtime.wuwa_watch.lock().await;
+                            watch.off();
+                            watch.clear_attempt();
+                        }
                         runtime.yield_proactive_speech_to_player().await;
                         *runtime.build_state.lock().await = wuthering::BuildState::default();
                         *runtime.last_save_mtime.lock().await = None;
@@ -1434,40 +1554,85 @@ impl JarvisRuntime {
         }
     }
 
-    async fn tick_wuwa_watch(&self) {
+    async fn active_game_capture_target(&self, status: &SnapshotStatus) -> Option<(u32, bool, bool)> {
+        match &status.game_status {
+            GameAttachStatus::Attached { game_id, display_name, .. } => {
+                let is_wuwa = is_wuthering_waves(game_id) || is_wuthering_waves(display_name);
+                self.attached_pid.read().await.map(|pid| (pid, false, is_wuwa))
+            }
+            GameAttachStatus::NoGame => foreground_wuthering_cloud_pid().map(|pid| (pid, true, true)),
+            GameAttachStatus::PausedForPvp { .. } => None,
+        }
+    }
+
+    async fn tick_frame_sampler(&self, last_sample_at_ms: &mut u64) {
         let status = self.state.read().await.clone();
-        let target = self.wuwa_target(&status).await;
-        let epoch = {
+        let active_target = if !status.running || matches!(status.game_status, GameAttachStatus::PausedForPvp { .. }) {
+            None
+        } else {
+            self.active_game_capture_target(&status).await
+        };
+        let target = active_target.and_then(|(pid, cloud, is_wuwa)| is_wuwa.then_some((pid, cloud)));
+        let now = now_epoch_ms();
+        let (watch_active, epoch) = {
             let mut watch = self.wuwa_watch.lock().await;
             let was_active = watch.mode == wuthering::watch::Mode::Active;
-            watch.expire(now_epoch_ms());
+            watch.expire(now);
             // An unfocused fullscreen cloud tab is still the same target until its 30s timeout.
             let cloud_unfocused = status.game_status == GameAttachStatus::NoGame
                 && watch.target.is_some_and(|(_, cloud)| cloud) && target.is_none();
             let same_game = status.running && (target.is_some() || cloud_unfocused);
             if watch.target.is_some() && target.is_some() && watch.target != target { watch.off(); }
-            if target.is_none() || !same_game { watch.tick(same_game, false, now_epoch_ms()); }
-            if watch.mode != wuthering::watch::Mode::Active {
-                drop(watch);
-                if was_active { self.yield_proactive_speech_to_player().await; }
-                return;
+            if target.is_none() || !same_game { watch.tick(same_game, false, now); }
+            let active_now = watch.mode == wuthering::watch::Mode::Active;
+            let epoch = watch.epoch;
+            drop(watch);
+            if was_active && !active_now {
+                self.yield_proactive_speech_to_player().await;
             }
-            watch.epoch
+            (active_now, epoch)
         };
-        let Some(target) = target else { return; };
-        let thumb = tokio::task::spawn_blocking(move || capture_foreground_thumb(target.0, target.1).ok()).await.ok().flatten();
+        let Some((pid, cloud_tab, is_wuwa)) = active_target else {
+            self.clear_frame_buffer();
+            return;
+        };
+        let fast_wuwa = watch_active && is_wuwa;
+        if !fast_wuwa && now.saturating_sub(*last_sample_at_ms) < 950 {
+            return;
+        }
+        *last_sample_at_ms = now;
+        let buffer = Arc::clone(&self.frame_buffer);
+        let thumb = tokio::task::spawn_blocking(move || {
+            sample_foreground_to_ring_buffer(pid, cloud_tab, &buffer, now)
+        })
+        .await
+        .ok()
+        .flatten();
         let current_status = self.state.read().await.clone();
-        if current_status.game_status != status.game_status || !current_status.running { return; }
+        if !current_status.running
+            || matches!(current_status.game_status, GameAttachStatus::PausedForPvp { .. })
+            || current_status.game_status != status.game_status
+        {
+            self.clear_frame_buffer();
+            return;
+        }
+        if !fast_wuwa {
+            return;
+        }
+        let target = (pid, cloud_tab);
         let ready = {
             let mut watch = self.wuwa_watch.lock().await;
             if watch.epoch != epoch || watch.mode != wuthering::watch::Mode::Active { return; }
             watch.target = Some(target);
-            watch.tick(true, thumb.is_some(), now_epoch_ms());
+            let observe_now = now_epoch_ms();
+            watch.tick(true, thumb.is_some(), observe_now);
             if watch.mode != wuthering::watch::Mode::Active {
-                drop(watch); self.yield_proactive_speech_to_player().await; return;
+                drop(watch);
+                self.yield_proactive_speech_to_player().await;
+                return;
             }
-            watch.observe(thumb, now_epoch_ms());
-            watch.ready(now_epoch_ms())
+            watch.observe(thumb, observe_now);
+            watch.ready(observe_now)
         };
         let Some(candidate) = ready else { return; };
         if !proactive_voice_ready(&current_status, &self.mic_flags, self.qa_in_flight.load(Ordering::Acquire))
@@ -1483,9 +1648,25 @@ impl JarvisRuntime {
         let input_generation = self.wuwa_input_generation.load(Ordering::Acquire);
         let generation = self.speech_generation.load(Ordering::SeqCst);
         let mut interrupts = self.qa_interrupts.subscribe();
-        let capture = tokio::task::spawn_blocking(move || crate::vision::capture_foreground_game_image(target.0, target.1)).await;
-        let Ok(Ok((image, capture_thumb))) = capture else { return; };
-        if detail_changed(&candidate, &capture_thumb) != Some(false) { return; }
+        let cached = self.frame_buffer.lock().ok()
+            .and_then(|guard| guard.reusable_keyframe(target, now_epoch_ms(), 1_200, 600))
+            .filter(|kf| detail_changed(&candidate, &kf.thumb) == Some(false));
+        let (image, capture_thumb): (Arc<[u8]>, GrayThumb) = if let Some(kf) = cached {
+            (kf.png, kf.thumb)
+        } else {
+            let capture = tokio::task::spawn_blocking(move || {
+                capture_foreground_keyframe(target.0, target.1, now_epoch_ms())
+            })
+            .await;
+            let Ok(Ok(keyframe)) = capture else { return; };
+            if detail_changed(&candidate, &keyframe.thumb) != Some(false) { return; }
+            let png = Arc::clone(&keyframe.png);
+            let thumb = keyframe.thumb.clone();
+            if let Ok(mut guard) = self.frame_buffer.lock() {
+                guard.ingest_keyframe(keyframe);
+            }
+            (png, thumb)
+        };
         let config = snapshot.advanced_settings.api.clone();
         let key = match load_api_key_for_base_url_dpapi(&config.base_url).ok().flatten().filter(|key| !key.trim().is_empty()) {
             Some(key) => key,
@@ -1601,6 +1782,7 @@ impl JarvisRuntime {
                         &guard.audio_config.stop_hotkey,
                     );
                 }
+                self.clear_frame_buffer();
                 *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
                 let session = Arc::new(AsrSession::prewarm());
                 if let Err(err) = self.start_mic_monitor(Arc::clone(&session)).await {
@@ -1626,7 +1808,12 @@ impl JarvisRuntime {
                     session.stop();
                 }
                 self.state.write().await.running = false;
-                self.wuwa_watch.lock().await.off();
+                self.clear_frame_buffer();
+                {
+                    let mut watch = self.wuwa_watch.lock().await;
+                    watch.off();
+                    watch.clear_attempt();
+                }
                 *self.pending_pickup.lock().await = None;
                 self.interrupt_active_speech().await;
                 self.stop_mic_monitor().await;
@@ -1765,6 +1952,7 @@ impl JarvisRuntime {
                 self.state.read().await.clone()
             }
             command @ (CoreCommand::ClearConversation | CoreCommand::OpenConversationArchive(_)) => {
+                self.clear_frame_buffer();
                 *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
                 *self.build_state.lock().await = wuthering::BuildState::default();
                 let archive = match command {
@@ -2392,7 +2580,12 @@ impl JarvisRuntime {
             if self.wuwa_watch.lock().await.mode == wuthering::watch::Mode::Active {
                 if let Some(target) = self.wuwa_target(&snapshot_before).await {
                     let epoch = self.wuwa_watch.lock().await.epoch;
-                    let thumb = tokio::task::spawn_blocking(move || capture_foreground_thumb(target.0, target.1).ok()).await.ok().flatten();
+                    let cached_thumb = self.frame_buffer.lock().ok()
+                        .and_then(|guard| guard.latest_thumb(target, now_epoch_ms(), 600));
+                    let thumb = match cached_thumb {
+                        Some(thumb) => Some(thumb),
+                        None => tokio::task::spawn_blocking(move || capture_foreground_thumb(target.0, target.1).ok()).await.ok().flatten(),
+                    };
                     let mut watch = self.wuwa_watch.lock().await;
                     if watch.mode != wuthering::watch::Mode::Active || watch.epoch != epoch { return; }
                     {
@@ -2669,40 +2862,82 @@ impl JarvisRuntime {
         } else {
             None
         };
-        let (mut wuthering_visual, mut wuthering_lookup) = wuthering_waves_question(
+        let (wuthering_visual, wuthering_lookup) = wuthering_waves_question(
             wuthering_input, wuthering_context_id, &active_game_name, attached_image.is_some(),
         );
         let in_wuthering = wuthering_context_id.is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(&active_game_name));
-        let mut build_review = if wuthering_visual && !image_lookup_is_out_of_scope(&cleaned_question) {
+        let build_review = if wuthering_visual && !image_lookup_is_out_of_scope(&cleaned_question) {
             wuthering::review_intent(&wuthering_question, wuthering_context)
                 .filter(|review| *review == Review::Echo || in_wuthering || attached_image.is_some())
         } else {
             None
         };
-        // Ambiguous follow-ups must verify the local frame before reusing short-term evidence.
-        let mut verified_unchanged = false;
-        let has_build = !self.build_state.lock().await.is_empty() || self.wuwa_watch.lock().await.recent(now_epoch_ms());
-        if in_wuthering && wuthering_context && has_build && attached_image.is_none()
-            && !image_lookup_is_out_of_scope(&cleaned_question)
-            && (wuthering::watch::weak_review(&cleaned_question) || wuthering::watch::strong_switch(&cleaned_question))
+        let now_ms = now_epoch_ms();
+        let has_build = !self.build_state.lock().await.is_empty() || self.wuwa_watch.lock().await.recent(now_ms);
+        let wuwa_capture_target = if in_wuthering && wuthering_context && attached_image.is_none() {
+            cloud_pid.or(*self.attached_pid.read().await).map(|pid| (pid, cloud_pid.is_some()))
+        } else {
+            None
+        };
+        let (recent_600ms_thumb, latest_buffer_thumb) = if let Some(target) = wuwa_capture_target
+            && let Ok(guard) = self.frame_buffer.lock()
         {
-            if wuthering::watch::strong_switch(&cleaned_question) {
-                build_review = Some(Review::Echo); wuthering_visual = true;
-            } else if build_review.is_none() || build_review == Some(Review::Echo) {
-                let target = cloud_pid.or(*self.attached_pid.read().await).map(|pid| (pid, cloud_pid.is_some()));
-                let current = if let Some((pid, cloud)) = target {
-                    tokio::task::spawn_blocking(move || capture_foreground_thumb(pid, cloud).ok()).await.ok().flatten()
-                } else { None };
-                let watch = self.wuwa_watch.lock().await;
-                verified_unchanged = current.as_ref().zip(watch.last_capture_thumb.as_ref())
-                    .is_some_and(|(current, previous)| detail_changed(current, previous) == Some(false));
-                if verified_unchanged { build_review = None; wuthering_lookup = false; }
-                else { build_review = Some(Review::Echo); wuthering_visual = true; }
-            }
-        }
+            (
+                guard.latest_thumb(target, now_ms, 600),
+                guard.latest_thumb(target, now_ms, crate::vision::ring_buffer::MAX_AGE_MS),
+            )
+        } else {
+            (None, None)
+        };
+        let needs_weak_thumb_fallback = in_wuthering
+            && wuthering_context
+            && has_build
+            && attached_image.is_none()
+            && !image_lookup_is_out_of_scope(&cleaned_question)
+            && wuthering::watch::weak_review(&cleaned_question)
+            && !wuthering::watch::strong_switch(&cleaned_question)
+            && (build_review.is_none() || build_review == Some(Review::Echo))
+            && recent_600ms_thumb.is_none()
+            && self.wuwa_watch.lock().await.should_retry_review(&cleaned_question, now_ms).is_none();
+        let current_600ms_thumb = if recent_600ms_thumb.is_some() {
+            recent_600ms_thumb
+        } else if needs_weak_thumb_fallback && let Some((pid, cloud)) = wuwa_capture_target {
+            tokio::task::spawn_blocking(move || capture_foreground_thumb(pid, cloud).ok()).await.ok().flatten()
+        } else {
+            None
+        };
+        let WuwaRouteDecision {
+            wuthering_visual,
+            wuthering_lookup,
+            build_review,
+            verified_unchanged,
+            forced_retry,
+            frame_changed_upgrade,
+        } = {
+            let watch = self.wuwa_watch.lock().await;
+            refine_wuwa_review_route(
+                &cleaned_question,
+                in_wuthering,
+                wuthering_context,
+                attached_image.is_some(),
+                has_build,
+                &watch,
+                now_ms,
+                current_600ms_thumb.as_ref(),
+                latest_buffer_thumb.as_ref(),
+                WuwaRouteDecision {
+                    wuthering_visual,
+                    wuthering_lookup,
+                    build_review,
+                    verified_unchanged: false,
+                    forced_retry: false,
+                    frame_changed_upgrade: false,
+                },
+            )
+        };
         let image_context_lookup = attached_image.is_some() && image_context_needs_lookup(&cleaned_question);
         let wuthering_capture = wuthering_visual && !verified_unchanged && include_screenshot && in_wuthering
-            && (cloud_pid.is_none() || build_review.is_some());
+            && (cloud_pid.is_none() || build_review.is_some() || frame_changed_upgrade);
         let game_context_requested = asks_about_game_context(&cleaned_question) || wuthering_visual || wuthering_lookup
             || (attached_game_id.is_some() && cleaned_question.contains(active_game_name.trim_matches(['《', '》'])))
             || (is_followup_rag_query(&cleaned_question)
@@ -2939,21 +3174,43 @@ impl JarvisRuntime {
             if !attach_screenshot {
                 return None;
             }
-            let pid = if wuthering_capture {
-                Some(cloud_pid.or(*self.attached_pid.read().await)?)
+            let target = if wuthering_capture {
+                Some((cloud_pid.or(*self.attached_pid.read().await)?, cloud_pid.is_some()))
             } else {
                 None
             };
-            tokio::task::spawn_blocking(move || {
-                if let Some(pid) = pid {
+            if let Some(target) = target
+                && !forced_retry
+                && let Ok(guard) = self.frame_buffer.lock()
+                && let Some(kf) = guard.reusable_keyframe(target, now_epoch_ms(), 1_200, 600)
+            {
+                return Some(capture_from_keyframe(kf));
+            }
+            let captured = tokio::task::spawn_blocking(move || {
+                if let Some((pid, cloud_tab)) = target {
                     let dir = default_capture_dir().ok()?;
-                    return load_question_capture(capture_foreground_game_detail(&dir, pid, cloud_pid.is_some()).ok()?).ok();
+                    return load_question_capture(capture_foreground_game_detail(&dir, pid, cloud_tab).ok()?).ok();
                 }
                 capture_screenshot_blocking().ok()
             })
                 .await
                 .ok()
-                .flatten()
+                .flatten()?;
+            if let Some(target) = target
+                && let Some(thumb) = captured.thumb.clone()
+                && let Ok(mut guard) = self.frame_buffer.lock()
+            {
+                guard.ingest_keyframe(BufferedKeyframe {
+                    captured_at_ms: now_epoch_ms(),
+                    target,
+                    thumb,
+                    png: Arc::from(captured.bytes.as_slice()),
+                    width: captured.width,
+                    height: captured.height,
+                    hdr: captured.hdr,
+                });
+            }
+            Some(captured)
         };
 
         let (web_snippets, fresh_capture) = tokio::join!(web_fut, capture_fut);
@@ -2982,6 +3239,9 @@ impl JarvisRuntime {
                                 || watch.epoch != review_watch_epoch { return; }
                             let now = now_epoch_ms();
                             let recognized = readout.recognized(review);
+                            if in_wuthering {
+                                watch.record_attempt(review, recognized, now);
+                            }
                             let fingerprint = (review == Review::Echo).then(|| readout.echo_fingerprint()).flatten();
                             let compact = readout.compact_score();
                             let mut state = self.build_state.lock().await;
@@ -3016,17 +3276,35 @@ impl JarvisRuntime {
                             }
                             Ok(result)
                         }
-                        Ok(Ok(Err(message))) => Err(message),
-                        _ => Err("这次识图没有及时完成，可以再问一次或上传截图。"),
+                        Ok(Ok(Err(message))) => {
+                            if in_wuthering {
+                                self.wuwa_watch.lock().await.record_attempt(review, false, now_epoch_ms());
+                            }
+                            Err(message)
+                        }
+                        _ => {
+                            if in_wuthering {
+                                self.wuwa_watch.lock().await.record_attempt(review, false, now_epoch_ms());
+                            }
+                            Err("这次识图没有及时完成，可以再问一次或上传截图。")
+                        }
                     }
                 }
-                None if cloud_pid.is_some() => Err("这次没抓到云·鸣潮画面。请在游戏标签页全屏后再问，或直接上传截图。"),
-                None => match review {
-                    Review::Echo => Err("这次没抓到鸣潮画面。把游戏切到前台并停在声骸详情页，再问一次，或直接上传这页截图。"),
-                    Review::Team => Err("这次没抓到鸣潮画面。把游戏切到前台并停在编队页，再问一次，或直接上传编队截图。"),
-                    Review::Panel => Err("这次没抓到鸣潮画面。把游戏切到前台并停在角色属性页，再问一次，或直接上传属性截图。"),
-                    Review::Overview => Err("这次没抓到鸣潮画面。把游戏切到前台并停在声骸总览页，再问一次，或直接上传这页截图。"),
-                },
+                None => {
+                    if in_wuthering {
+                        self.wuwa_watch.lock().await.record_attempt(review, false, now_epoch_ms());
+                    }
+                    if cloud_pid.is_some() {
+                        Err("这次没抓到云·鸣潮画面。请在游戏标签页全屏后再问，或直接上传截图。")
+                    } else {
+                        Err(match review {
+                            Review::Echo => "这次没抓到鸣潮画面。把游戏切到前台并停在声骸详情页，再问一次，或直接上传这页截图。",
+                            Review::Team => "这次没抓到鸣潮画面。把游戏切到前台并停在编队页，再问一次，或直接上传编队截图。",
+                            Review::Panel => "这次没抓到鸣潮画面。把游戏切到前台并停在角色属性页，再问一次，或直接上传属性截图。",
+                            Review::Overview => "这次没抓到鸣潮画面。把游戏切到前台并停在声骸总览页，再问一次，或直接上传这页截图。",
+                        })
+                    }
+                }
             })
         } else {
             None
@@ -3261,7 +3539,7 @@ impl JarvisRuntime {
             },
         }};
         if let Some(answer) = direct_answer {
-            let screenshot_thumb_path = fresh_capture.as_ref().map(|capture| {
+            let screenshot_thumb_path = fresh_capture.as_ref().and_then(|capture| {
                 sources.push(capture.backend.clone());
                 capture.path_str.clone()
             });
@@ -3298,13 +3576,21 @@ impl JarvisRuntime {
 
         if let Some(cap) = fresh_capture {
             screenshot_bytes = Some(cap.bytes);
-            screenshot_thumb_path = Some(cap.path_str);
+            screenshot_thumb_path = cap.path_str;
             in_boss_combat = cap.in_boss_combat;
             sources.push(cap.backend.clone());
             if cap.in_boss_combat
                 && !crate::brain::prompt::is_state_change_claim(&cleaned_question)
             {
                 sources.push("战时短口令(Boss血条)".to_string());
+            }
+            if in_wuthering
+                && let Some(thumb) = cap.thumb
+            {
+                let mut watch = self.wuwa_watch.lock().await;
+                if watch.mode != wuthering::watch::Mode::Active {
+                    watch.last_capture_thumb = Some(thumb);
+                }
             }
 
             let mut guard = self.state.write().await;
@@ -3491,7 +3777,9 @@ impl JarvisRuntime {
             || record.evidence_sources.iter().any(|source| source == "法环 · 实况判断")
             || record.evidence_sources.iter().any(|source| source == "法环 · NPC 待查证" || source == "法环 · 装备拾取提示")
             || (record.news_references.is_empty() && record.evidence_sources.iter().any(|source| source == "聊天图片"))
-            || (record.screenshot_thumb_path.is_some() && has_visual_cue(&record.question))
+            || ((record.screenshot_thumb_path.is_some()
+                || record.evidence_sources.iter().any(|source| source == "内存关键帧缓存"))
+                && has_visual_cue(&record.question))
             || is_spatial_or_local_turn(&record.question, &record.answer);
         Self::set_record_latency(&mut record, timing);
         match memory.record(scope, &record, requires_live_context) {
@@ -5615,6 +5903,195 @@ mod tests {
         assert!(detect_low_hp_edge(Some(800), Some(300), Some(1500)));
         assert!(!detect_low_hp_edge(Some(300), Some(200), Some(1500)));
         assert!(!detect_low_hp_edge(Some(300), Some(0), Some(1500)));
+    }
+
+    #[test]
+    fn retry_and_short_reference_routing_forbid_stale_skip_and_upgrade_on_frame_change() {
+        let mut watch = wuthering::watch::WatchState::default();
+        let prev_thumb = GrayThumb(vec![20; 160 * 90]);
+        watch.last_capture_thumb = Some(prev_thumb.clone());
+        watch.record_attempt(Review::Panel, false, 10_000);
+
+        let base = |q: &str| {
+            let (vis, lookup) = wuthering_waves_question(q, Some("wuthering_waves"), "鸣潮", false);
+            let review = if vis {
+                wuthering::review_intent(q, true)
+            } else {
+                None
+            };
+            WuwaRouteDecision {
+                wuthering_visual: vis,
+                wuthering_lookup: lookup,
+                build_review: review,
+                verified_unchanged: false,
+                forced_retry: false,
+                frame_changed_upgrade: false,
+            }
+        };
+
+        // 1) 失败 60s 内短追问与显式重读口令：禁止 verified_unchanged，且保留 Review::Panel
+        for q in ["你再看一眼。", "再你再读一遍呢。", "现在呢。", "这个", "这页", "整体数值", "数值"] {
+            let out = refine_wuwa_review_route(
+                q,
+                true,
+                true,
+                false,
+                false,
+                &watch,
+                20_000,
+                Some(&prev_thumb),
+                Some(&prev_thumb),
+                base(q),
+            );
+            assert!(out.forced_retry, "{q}");
+            assert!(!out.verified_unchanged, "{q}");
+            assert!(out.wuthering_visual, "{q}");
+            assert_eq!(out.build_review, Some(Review::Panel), "{q}");
+        }
+
+        // 2) 超过 60s 失败窗口后，「现在呢 / 这个 / 这页 / 看看」在画面明显变化时升级为按需识图
+        let changed_thumb = GrayThumb(vec![180; 160 * 90]);
+        for q in ["现在呢", "这个", "这页", "看看"] {
+            let out = refine_wuwa_review_route(
+                q,
+                true,
+                true,
+                false,
+                false,
+                &watch,
+                75_000,
+                None,
+                Some(&changed_thumb),
+                base(q),
+            );
+            assert!(!out.forced_retry, "{q}");
+            assert!(out.frame_changed_upgrade, "{q}");
+            assert!(out.wuthering_visual, "{q}");
+
+            let unchanged = refine_wuwa_review_route(
+                q,
+                true,
+                true,
+                false,
+                false,
+                &watch,
+                75_000,
+                None,
+                Some(&prev_thumb),
+                base(q),
+            );
+            assert!(!unchanged.frame_changed_upgrade, "{q}");
+        }
+
+        // 3) has_build=true 时弱复读「看看」仅在 detail_changed & frame_changed 均未变时才判 unchanged
+        watch.record_attempt(Review::Echo, true, 76_000);
+        let mut center_modal = prev_thumb.clone();
+        for y in 15..75 {
+            for x in 30..85 {
+                center_modal.0[y * 160 + x] = 200;
+            }
+        }
+        let modal_open = refine_wuwa_review_route(
+            "看看",
+            true,
+            true,
+            false,
+            true,
+            &watch,
+            77_000,
+            Some(&center_modal),
+            Some(&center_modal),
+            base("看看"),
+        );
+        assert!(!modal_open.verified_unchanged);
+        assert!(modal_open.wuthering_visual);
+
+        let same_screen = refine_wuwa_review_route(
+            "看看",
+            true,
+            true,
+            false,
+            true,
+            &watch,
+            77_000,
+            Some(&prev_thumb),
+            Some(&prev_thumb),
+            base("看看"),
+        );
+        assert!(same_screen.verified_unchanged);
+    }
+
+    #[tokio::test]
+    async fn frame_buffer_and_retry_memory_clear_on_stop_clear_and_pvp() {
+        let runtime = JarvisRuntime::new();
+        let target = (42, false);
+        {
+            let mut guard = runtime.frame_buffer.lock().unwrap();
+            guard.ingest_keyframe(BufferedKeyframe {
+                captured_at_ms: now_epoch_ms(),
+                target,
+                thumb: GrayThumb(vec![50; 160 * 90]),
+                png: Arc::from([1u8, 2, 3]),
+                width: 1280,
+                height: 720,
+                hdr: false,
+            });
+            assert!(guard.fresh_keyframe(target, now_epoch_ms(), 15_000).is_some());
+        }
+        runtime.wuwa_watch.lock().await.record_attempt(Review::Panel, false, now_epoch_ms());
+
+        let kf = runtime
+            .frame_buffer
+            .lock()
+            .unwrap()
+            .fresh_keyframe(target, now_epoch_ms(), 15_000)
+            .unwrap();
+        let qcap = capture_from_keyframe(kf);
+        assert!(qcap.path_str.is_none());
+        assert_eq!(qcap.backend, "内存关键帧缓存");
+
+        // PausedForPvp 不返回采帧目标
+        {
+            let mut status = runtime.state.write().await;
+            status.game_status = GameAttachStatus::PausedForPvp {
+                process_name: "cs2.exe".into(),
+            };
+        }
+        let status_pvp = runtime.state.read().await.clone();
+        assert!(runtime.active_game_capture_target(&status_pvp).await.is_none());
+
+        // StopSession 立即清空环形缓存和重读失败记忆
+        runtime.handle_command(CoreCommand::StopSession).await.unwrap();
+        assert!(runtime
+            .frame_buffer
+            .lock()
+            .unwrap()
+            .fresh_keyframe(target, now_epoch_ms(), 15_000)
+            .is_none());
+        assert!(runtime.wuwa_watch.lock().await.last_attempt.is_none());
+
+        // ClearConversation 立即清空环形缓存和重读失败记忆
+        {
+            let mut guard = runtime.frame_buffer.lock().unwrap();
+            guard.ingest_keyframe(BufferedKeyframe {
+                captured_at_ms: now_epoch_ms(),
+                target,
+                thumb: GrayThumb(vec![60; 160 * 90]),
+                png: Arc::from([4u8, 5, 6]),
+                width: 1280,
+                height: 720,
+                hdr: false,
+            });
+        }
+        runtime.wuwa_watch.lock().await.record_attempt(Review::Overview, false, now_epoch_ms());
+        runtime.handle_command(CoreCommand::ClearConversation).await.unwrap();
+        assert!(runtime
+            .frame_buffer
+            .lock()
+            .unwrap()
+            .fresh_keyframe(target, now_epoch_ms(), 15_000)
+            .is_none());
+        assert!(runtime.wuwa_watch.lock().await.last_attempt.is_none());
     }
 }
 

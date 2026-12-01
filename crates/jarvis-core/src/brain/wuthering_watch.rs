@@ -1,4 +1,5 @@
 //! Consent and local visual debounce; no timers or network work hidden in this state.
+use super::Review;
 use crate::vision::{GrayThumb, detail_changed};
 
 pub(crate) const INVITATION: &str =
@@ -28,6 +29,7 @@ pub(crate) struct WatchState {
     unfocused_since: Option<u64>,
     pub last_auto: Option<u64>,
     last_fingerprint: Option<String>,
+    pub last_attempt: Option<(Review, bool, u64)>,
 }
 impl WatchState {
     pub fn off(&mut self) {
@@ -219,6 +221,32 @@ impl WatchState {
         self.count += 1;
         true
     }
+    pub fn record_attempt(&mut self, review: Review, recognized: bool, now: u64) {
+        self.last_attempt = Some((review, recognized, now));
+    }
+    pub fn clear_attempt(&mut self) {
+        self.last_attempt = None;
+    }
+    pub fn recent_attempt(&self, now: u64) -> Option<(Review, bool)> {
+        self.last_attempt
+            .filter(|(_, _, at)| now.saturating_sub(*at) <= 90_000)
+            .map(|(review, recognized, _)| (review, recognized))
+    }
+    pub fn recent_failed_attempt(&self, now: u64) -> Option<Review> {
+        self.last_attempt
+            .filter(|(_, recognized, at)| !recognized && now.saturating_sub(*at) <= 60_000)
+            .map(|(review, _, _)| review)
+    }
+    pub fn should_retry_review(&self, q: &str, now: u64) -> Option<Review> {
+        if retry_review(q) {
+            return Some(
+                self.recent_attempt(now)
+                    .map_or(Review::Echo, |(review, _)| review),
+            );
+        }
+        self.recent_failed_attempt(now)
+            .filter(|_| retry_after_failure(q))
+    }
 }
 
 pub(crate) fn strong_switch(q: &str) -> bool {
@@ -296,6 +324,190 @@ pub(crate) fn weak_review(q: &str) -> bool {
             && ["为什么", "更强", "分析", "如何", "行不行", "还行"]
                 .iter()
                 .any(|cue| q.contains(cue)))
+}
+
+pub(crate) fn retry_review(q: &str) -> bool {
+    const RETRY_CUES: &[&str] = &[
+        "再看一眼",
+        "再看一下",
+        "再看下",
+        "再看一遍",
+        "再读一遍",
+        "再读一下",
+        "再读下",
+        "再读一眼",
+        "重新看",
+        "重新看一下",
+        "重新看下",
+        "重新看一眼",
+        "重新看一遍",
+        "重新读",
+        "重新读一遍",
+        "重新读一下",
+        "重新读下",
+        "重看",
+        "重看一遍",
+        "重看一下",
+        "重看一眼",
+        "重读",
+        "重读一遍",
+        "重读一下",
+        "再瞅一眼",
+        "再瞅一下",
+        "再瞅下",
+        "看看现在",
+        "看一下现在",
+        "看下现在",
+    ];
+    const RETRY_TARGETS: &[&str] = &[
+        "这页",
+        "这一页",
+        "这个",
+        "这件",
+        "面板",
+        "属性",
+        "数值",
+        "整体数值",
+        "屏幕",
+        "画面",
+        "图",
+        "声骸",
+        "这件声骸",
+        "这个声骸",
+        "更多属性",
+    ];
+    const RETRY_PREFIXES: &[&str] = &[
+        "我切好了",
+        "切好了",
+        "麻烦你",
+        "你帮我",
+        "没读到",
+        "没看清",
+        "帮我",
+        "给我",
+        "麻烦",
+        "请你",
+        "再你",
+        "那你",
+        "现在",
+        "刚才",
+        "刚刚",
+        "还是",
+        "不行",
+        "不对",
+        "错了",
+        "请",
+        "你",
+        "那",
+        "先",
+        "快",
+        "赶紧",
+    ];
+    q.split(['，', ',', '。', '！', '？', '!', '?', '；', ';'])
+        .any(|clause| {
+            let mut clause = clause.trim();
+            while let Some(stripped) =
+                ['呢', '吧', '呀', '啊', '嘛', '哦', '呗', '哈', '啦']
+                    .iter()
+                    .find_map(|p| clause.strip_suffix(*p))
+            {
+                clause = stripped.trim();
+            }
+            loop {
+                if RETRY_CUES.iter().any(|cue| {
+                    clause.strip_prefix(cue).is_some_and(|rest| {
+                        let r = rest
+                            .trim()
+                            .trim_end_matches(['呢', '吧', '呀', '啊', '嘛', '哦', '呗']);
+                        r.is_empty() || RETRY_TARGETS.contains(&r)
+                    })
+                }) {
+                    return true;
+                }
+                if clause.starts_with("再重") {
+                    clause = &clause["再".len()..];
+                    continue;
+                }
+                if let Some(prefix) = RETRY_PREFIXES.iter().find(|prefix| clause.starts_with(**prefix)) {
+                    clause = clause.strip_prefix(prefix).unwrap_or(clause).trim();
+                    continue;
+                }
+                break;
+            }
+            false
+        })
+}
+
+pub(crate) fn retry_after_failure(q: &str) -> bool {
+    let mut clause = q
+        .trim()
+        .trim_matches(|c: char| c.is_whitespace() || "，,。！？!?；;".contains(c));
+    if clause.is_empty() || clause.chars().count() > 14 {
+        return false;
+    }
+    const PREFIXES: &[&str] = &[
+        "帮我看一下",
+        "帮我看下",
+        "帮我看",
+        "你看看",
+        "看一下",
+        "看看",
+        "看下",
+        "你看",
+        "读一下",
+        "那",
+        "看",
+        "读",
+    ];
+    while let Some(prefix) = PREFIXES.iter().find(|prefix| clause.starts_with(**prefix)) {
+        clause = clause.strip_prefix(prefix).unwrap_or(clause).trim();
+    }
+    if matches!(clause, "现在呢" | "现在吗") {
+        return true;
+    }
+    let body = clause.trim_end_matches(['呢', '吗', '呀', '啊', '吧']);
+    matches!(
+        body,
+        "这个"
+            | "这页"
+            | "这一页"
+            | "整体数值"
+            | "总数值"
+            | "总面板"
+            | "数值"
+            | "面板数值"
+            | "属性数值"
+    )
+}
+
+pub(crate) fn short_visual_reference(q: &str) -> bool {
+    let q = q
+        .trim()
+        .trim_matches(|c: char| c.is_whitespace() || "，,。！？!?；;".contains(c));
+    !q.is_empty()
+        && q.chars().count() <= 10
+        && matches!(
+            q,
+            "现在呢"
+                | "那现在呢"
+                | "这个"
+                | "这个呢"
+                | "那这个呢"
+                | "这页"
+                | "这页呢"
+                | "那这页呢"
+                | "这一页"
+                | "这一页呢"
+                | "看看"
+                | "看一下"
+                | "看下"
+                | "你看"
+                | "帮我看"
+                | "帮我看下"
+                | "帮我看一下"
+                | "看看这个"
+                | "看看这页"
+        )
 }
 
 #[cfg(test)]
@@ -525,5 +737,77 @@ mod tests {
         }
         assert!(weak_review("这个如何"));
         assert!(!weak_review("今天天气如何"));
+    }
+
+    #[test]
+    fn retry_review_matches_colloquial_rereads_and_avoids_casual_chat() {
+        for q in [
+            "你再看一眼。",
+            "再你再读一遍呢。",
+            "再看一眼",
+            "再看一下",
+            "再看一遍",
+            "再读一遍",
+            "再读一下",
+            "重新看",
+            "重新读",
+            "重看",
+            "重读",
+            "再瞅一眼",
+            "看看现在",
+            "帮我再看一眼",
+            "重新读这页",
+            "麻烦你再重新看一遍这页吧",
+            "我切好了，再看一眼吧",
+        ] {
+            assert!(retry_review(q), "{q}");
+        }
+        for q in [
+            "再看一眼手机",
+            "重新看一下合同",
+            "这本书我想重读一遍",
+            "看看现在几点了",
+            "我想再看一遍电影",
+            "今天天气不错",
+            "现在呢",
+            "看看",
+        ] {
+            assert!(!retry_review(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn failure_retry_memory_preserves_review_kind_within_window() {
+        let mut s = WatchState::default();
+        assert_eq!(s.should_retry_review("你再看一眼。", 10_000), Some(Review::Echo));
+        assert_eq!(s.should_retry_review("现在呢。", 10_000), None);
+
+        s.record_attempt(Review::Panel, false, 10_000);
+        for q in ["现在呢。", "这个", "这页", "整体数值", "数值", "那现在呢"] {
+            assert_eq!(s.should_retry_review(q, 70_000), Some(Review::Panel), "{q}");
+        }
+        assert_eq!(s.should_retry_review("现在几点了", 20_000), None);
+        assert_eq!(s.should_retry_review("今天天气如何", 20_000), None);
+        // 超过 60 秒失败记忆窗口后，短追问不再触发重读
+        assert_eq!(s.should_retry_review("现在呢。", 70_001), None);
+        // 但 90 秒内显式重读口令仍沿用上次 Review 类型
+        assert_eq!(s.should_retry_review("再你再读一遍呢。", 100_000), Some(Review::Panel));
+        assert_eq!(s.should_retry_review("你再看一眼。", 100_001), Some(Review::Echo));
+
+        // WatchState::off() 不清除失败记忆，但成功后的短追问不触发失败重试
+        s.record_attempt(Review::Overview, true, 120_000);
+        s.off();
+        assert_eq!(s.should_retry_review("现在呢。", 125_000), None);
+        assert_eq!(s.should_retry_review("再读一遍", 125_000), Some(Review::Overview));
+    }
+
+    #[test]
+    fn short_visual_reference_matches_only_bounded_deictic_phrases() {
+        for q in ["现在呢。", "这个", "这页", "看看", "看一下", "帮我看下", "那现在呢"] {
+            assert!(short_visual_reference(q), "{q}");
+        }
+        for q in ["现在几点", "今天天气不错", "看看新闻", "这个声骸多少分"] {
+            assert!(!short_visual_reference(q), "{q}");
+        }
     }
 }
