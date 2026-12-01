@@ -454,17 +454,47 @@ fn wuthering_waves_question(
     (applies && visual, lookup)
 }
 
+/// 近期鸣潮语境下的显式联网如何处置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WuwaRecentLookup {
+    /// 延续鸣潮语境查证：带角色、鸣潮上下文与 WutheringWaves 目的。
+    Continue,
+    /// 转题到日常问题：这条新路径不再联网，也不注入鸣潮角色。
+    DeflectDaily,
+    /// 否定查证、其他游戏、或根本没有近期语境：完全交给既有逻辑。
+    Defer,
+}
+
+fn wuwa_recent_lookup_decision(
+    question: &str,
+    explicit_lookup: bool,
+    declined_lookup: bool,
+    recent_wuwa_context: bool,
+) -> WuwaRecentLookup {
+    if !recent_wuwa_context
+        || !explicit_lookup
+        || declined_lookup
+        || wuthering::mentions_other_game(question)
+    {
+        return WuwaRecentLookup::Defer;
+    }
+    let named = wuthering::mentions_named_character(question);
+    if wuthering::is_combat_or_build_query(question) || named {
+        WuwaRecentLookup::Continue
+    } else {
+        WuwaRecentLookup::DeflectDaily
+    }
+}
+
 /// 鸣潮追问常省略角色名（「它不是轴里面有两苍吗」）。看号状态里已有对象时，
 /// 联网查证要把角色带回检索词，避免泛问丢掉指代；问题里点过名则不重复拼接。
 fn wuwa_search_question_with_character(
     base: &str,
     question: &str,
-    wuthering_lookup: bool,
+    wuwa_context: bool,
     state_character: Option<&str>,
 ) -> String {
-    if !wuthering_lookup
-        || !wuthering::named_resonators(&wuthering::expand_glossary(question, true)).is_empty()
-    {
+    if !wuwa_context || wuthering::mentions_named_character(question) {
         return base.to_owned();
     }
     let Some(name) = state_character.map(str::trim).filter(|name| !name.is_empty()) else {
@@ -2895,6 +2925,14 @@ impl JarvisRuntime {
             None
         };
         let now_ms = now_epoch_ms();
+        // 鸣潮看号/问答留下近期语境：切走游戏窗口后短时内仍把看号角色当作当前指代。
+        let recent_wuwa_context = {
+            let mut state = self.build_state.lock().await;
+            if wuthering_context || wuthering_lookup {
+                state.touch_wuwa_context(now_ms);
+            }
+            state.recent_wuwa_context(now_ms)
+        };
         let has_build = !self.build_state.lock().await.is_empty() || self.wuwa_watch.lock().await.recent(now_ms);
         let wuwa_capture_target = if in_wuthering && wuthering_context && attached_image.is_none() {
             cloud_pid.or(*self.attached_pid.read().await).map(|pid| (pid, cloud_pid.is_some()))
@@ -2978,6 +3016,13 @@ impl JarvisRuntime {
         let declined_lookup = ["不要联网", "不联网", "别联网", "不用联网", "别查", "不用查", "不要查"]
             .iter()
             .any(|cue| cleaned_question.contains(cue));
+        let wuwa_recent_lookup = wuwa_recent_lookup_decision(
+            &cleaned_question,
+            explicit_lookup,
+            declined_lookup,
+            recent_wuwa_context,
+        );
+        let use_wuwa_lookup = wuthering_lookup || wuwa_recent_lookup == WuwaRecentLookup::Continue;
         let news_lookup_allowed = !declined_lookup
             && (snapshot_before.advanced_settings.save.live_search_whitelist_enabled
                 || explicit_lookup
@@ -3348,7 +3393,9 @@ impl JarvisRuntime {
             || matches!(news_topic, Some(NewsTopic::Esports(crate::brain::search::EsportsFact::Progress(_)))) && asks_for_entrant
             || matches!(news_topic, Some(NewsTopic::Esports(crate::brain::search::EsportsFact::Champion(_))))
                 && web_snippets.iter().any(|item| item.snippet.contains("无法确认冠军"));
-        let generic_allowed = !declined_lookup && (!attach_screenshot || wuthering_lookup || explicit_lookup)
+        let generic_allowed = !declined_lookup
+            && wuwa_recent_lookup != WuwaRecentLookup::DeflectDaily
+            && (!attach_screenshot || wuthering_lookup || explicit_lookup)
             && !matches!(snapshot_before.game_status, GameAttachStatus::PausedForPvp { .. })
             && (explicit_lookup || snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
         let must_lookup = npc_lookup || external_fact || news_topic.is_some()
@@ -3417,7 +3464,7 @@ impl JarvisRuntime {
                     None
                 };
                 let event_terms = if image_subject.is_some() { None } else { event_terms };
-                let game_context = if wuthering_lookup {
+                let game_context = if use_wuwa_lookup {
                     Some("鸣潮".to_string())
                 } else if game_context_requested {
                     attached_game_id.map(|_| active_game_name.clone())
@@ -3434,12 +3481,12 @@ impl JarvisRuntime {
                     _ => wuwa_search_question_with_character(
                         review_lookup.unwrap_or(&wuthering_question),
                         &cleaned_question,
-                        wuthering_lookup,
+                        use_wuwa_lookup,
                         state_character.as_deref(),
                     ),
                 };
                 // 鸣潮上下文同时走 game_context=鸣潮 与 WutheringWaves，查证词才不会丢游戏指代。
-                let purpose = if wuthering_lookup {
+                let purpose = if use_wuwa_lookup {
                     crate::brain::web_lookup::LookupPurpose::WutheringWaves
                 } else if npc_lookup {
                     crate::brain::web_lookup::LookupPurpose::NpcGuide
@@ -4616,6 +4663,79 @@ mod tests {
         );
         // 看号状态为空时也不拼占位名。
         assert_eq!(wuwa_search_question_with_character(question, question, true, None), question);
+    }
+
+    #[test]
+    fn wuwa_recent_explicit_lookup_continues_after_the_game_window_loses_focus() {
+        let question = "你联网验证一下呢，它不是轴里面有两苍或者一仓一语吗？";
+        assert_eq!(
+            wuwa_recent_lookup_decision(question, true, false, true),
+            WuwaRecentLookup::Continue
+        );
+        let query = wuwa_search_question_with_character(question, question, true, Some("秧秧·玄翎"));
+        assert!(query.starts_with("鸣潮「秧秧·玄翎」，"), "{query}");
+        assert!(query.contains("两苍"), "{query}");
+
+        // 没有近期鸣潮语境时不带角色、不走鸣潮分支。
+        assert_eq!(
+            wuwa_recent_lookup_decision(question, true, false, false),
+            WuwaRecentLookup::Defer
+        );
+        assert_eq!(
+            wuwa_search_question_with_character(question, question, false, Some("秧秧·玄翎")),
+            question
+        );
+    }
+
+    #[test]
+    fn wuwa_recent_explicit_lookup_yields_to_declines_named_characters_other_games_and_daily_topics() {
+        let rest = "联网验证一下两苍轴";
+        for declined in [
+            "不要联网", "不联网", "别联网", "不用联网", "别上网", "不用上网", "不要上网",
+        ] {
+            let question = format!("{declined}，{rest}");
+            assert_eq!(
+                wuwa_recent_lookup_decision(&question, explicit_news_lookup(&question), false, true),
+                WuwaRecentLookup::Defer,
+                "{question}"
+            );
+        }
+
+        let named = "联网验证一下忌炎的招式轴";
+        assert_eq!(
+            wuwa_recent_lookup_decision(named, true, false, true),
+            WuwaRecentLookup::Continue
+        );
+        assert_eq!(
+            wuwa_search_question_with_character(named, named, true, Some("秧秧·玄翎")),
+            named,
+            "已点名角色不能重复前置"
+        );
+
+        for other in [
+            "联网验证一下艾尔登法环的武器",
+            "联网查一下黑神话的配装",
+            "联网查一下原神的配队",
+        ] {
+            assert_eq!(
+                wuwa_recent_lookup_decision(other, true, false, true),
+                WuwaRecentLookup::Defer,
+                "{other}"
+            );
+            assert_eq!(
+                wuwa_search_question_with_character(other, other, false, Some("秧秧·玄翎")),
+                other,
+                "{other}"
+            );
+        }
+
+        for daily in ["联网查一下今天天气", "联网查一下这段代码怎么写"] {
+            assert_eq!(
+                wuwa_recent_lookup_decision(daily, true, false, true),
+                WuwaRecentLookup::DeflectDaily,
+                "{daily}"
+            );
+        }
     }
 
     fn manual_echo_result(question: &str) -> (Option<String>, wuthering::ReviewResult) {

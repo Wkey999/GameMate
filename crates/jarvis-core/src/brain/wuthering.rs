@@ -444,7 +444,7 @@ pub(crate) enum Review {
 
 pub(crate) fn mentions_other_game(question: &str) -> bool {
     let lower = question.to_ascii_lowercase();
-    ["原神", "崩坏", "星穹铁道", "绝区零", "艾尔登", "法环", "影之刃", "apex", "cs2", "无畏契约", "王者荣耀"]
+    ["原神", "崩坏", "星穹铁道", "绝区零", "艾尔登", "法环", "影之刃", "黑神话", "黑悟空", "apex", "cs2", "无畏契约", "王者荣耀"]
         .iter().any(|name| lower.contains(name)) && !question.contains("鸣潮")
 }
 
@@ -2074,6 +2074,17 @@ fn collect_cards_in_text(out: &mut Vec<&'static CharacterCard>, text: &str) {
     }
 }
 
+/// 问题是否点名了角色：共振体名单之外，也要认角色卡的规范名与别名。
+pub(crate) fn mentions_named_character(question: &str) -> bool {
+    let expanded = expand_glossary(question, true);
+    if !named_resonators(&expanded).is_empty() {
+        return true;
+    }
+    let mut cards = Vec::new();
+    collect_cards_in_text(&mut cards, &expanded);
+    !cards.is_empty()
+}
+
 /// 招式/排轴资料与角色卡分离：数据文件只读，填错或缺失都降级为空表，绝不 panic。
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -2134,33 +2145,115 @@ fn rotation_question(question: &str) -> bool {
         .any(|cue| question.contains(cue))
 }
 
+/// 判断问题是否属于鸣潮战斗/配装/排轴语境，供显式联网查证在看号后延续当前游戏与角色上下文。
+pub(crate) fn is_combat_or_build_query(question: &str) -> bool {
+    if rotation_question(question)
+        || [
+            "武器", "专武", "配队", "技能", "共鸣", "面板", "声骸", "词条", "倍率",
+            "普攻", "重击", "大招", "变奏", "延奏", "伤害", "套装", "合鸣", "共鸣链",
+            "几链", "六链",
+        ]
+        .iter()
+        .any(|cue| question.contains(cue))
+    {
+        return true;
+    }
+    // 裸「链」必须有鸣潮语境闸门；否则「区块链」这类日常问题会被误判成共鸣链。
+    question.contains("链")
+        && ["鸣潮", "秧秧", "声骸", "轴", "共鸣", "配队", "武器", "大招", "延奏"]
+            .iter()
+            .any(|cue| question.contains(cue))
+}
+
+/// 资料端留空或标注未证实的字段只作「待确认」呈现，空字段直接跳过，不输出空标题。
+fn rotation_field(text: &str) -> Option<String> {
+    let value = text.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let unverified = [
+        "待确认",
+        "未证实",
+        "待核实",
+        "未核实",
+        "存疑",
+        "待查证",
+        "无一手实证",
+    ]
+    .iter()
+    .any(|cue| value.contains(cue));
+    Some(if unverified {
+        format!("待确认：{value}")
+    } else {
+        value.to_owned()
+    })
+}
+
+fn rotation_source_kind(kind: &str) -> &'static str {
+    match kind.trim() {
+        "official" => "官方",
+        "community" => "社区实测",
+        _ => "来源未标注",
+    }
+}
+
 fn format_rotation_rag_hit(name: &str, data: &CharacterRotations, question: &str) -> RagHit {
     let mut sections = Vec::new();
-    let moves = data.key_moves.iter().map(|move_| {
-        let mut parts = vec![move_.name.trim()];
-        if !move_.official.trim().is_empty() { parts.push(move_.official.trim()); }
-        if !move_.community.trim().is_empty() { parts.push(move_.community.trim()); }
-        parts.join("：")
-    }).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("；");
+    // 招式差异必须分清官方描述与社区实测口径；版本适用说明（测试服/正式服）原样保留。
+    let moves = data.key_moves.iter().filter_map(|move_| {
+        let title = rotation_field(&move_.name)?;
+        let mut parts = vec![title];
+        if let Some(official) = rotation_field(&move_.official) {
+            parts.push(format!("官方：{official}"));
+        }
+        if let Some(community) = rotation_field(&move_.community) {
+            parts.push(format!("社区实测：{community}"));
+        }
+        Some(parts.join("｜"))
+    }).collect::<Vec<_>>().join("；");
     if !moves.is_empty() {
         sections.push(format!("招式差异：{moves}"));
     }
     for rotation in &data.rotations {
         let mut parts = Vec::new();
-        if !rotation.name.trim().is_empty() { parts.push(rotation.name.trim().to_owned()); }
-        if !rotation.sequence.trim().is_empty() { parts.push(format!("输出轴：{}", rotation.sequence.trim())); }
-        if !rotation.pros_cons.trim().is_empty() { parts.push(format!("取舍：{}", rotation.pros_cons.trim())); }
-        if !rotation.er_note.trim().is_empty() { parts.push(format!("共鸣效率：{}", rotation.er_note.trim())); }
-        if !rotation.origin.trim().is_empty() { parts.push(format!("来源性质：{}", rotation.origin.trim())); }
-        if !parts.is_empty() { sections.push(parts.join("；")); }
+        if let Some(title) = rotation_field(&rotation.name) { parts.push(title); }
+        if let Some(sequence) = rotation_field(&rotation.sequence) {
+            parts.push(format!("输出轴：{sequence}"));
+        }
+        if let Some(pros_cons) = rotation_field(&rotation.pros_cons) {
+            parts.push(format!("取舍：{pros_cons}"));
+        }
+        if let Some(er_note) = rotation_field(&rotation.er_note) {
+            parts.push(format!("共鸣效率：{er_note}"));
+        }
+        let origin = match rotation.origin.trim() {
+            "official" => Some("官方".to_owned()),
+            "community" => Some("社区实测".to_owned()),
+            other => rotation_field(other),
+        };
+        if let Some(origin) = origin {
+            parts.push(format!("口径：{origin}"));
+        }
+        if !parts.is_empty() { sections.push(parts.join("｜")); }
     }
-    let tips = data.quick_tips.iter().map(|tip| tip.trim())
-        .filter(|tip| !tip.is_empty()).collect::<Vec<_>>().join("；");
+    let tips = data.quick_tips.iter().filter_map(|tip| rotation_field(tip))
+        .collect::<Vec<_>>().join("；");
     if !tips.is_empty() {
         sections.push(format!("快速提示：{tips}"));
     }
-    let sources = data.sources.iter().map(|source| source.title.trim())
-        .filter(|title| !title.is_empty()).collect::<Vec<_>>().join("；");
+    let sources = data.sources.iter().filter_map(|source| {
+        let title = rotation_field(&source.title);
+        let url = source.url.trim();
+        if title.is_none() && url.is_empty() {
+            return None;
+        }
+        let kind = rotation_source_kind(&source.kind);
+        Some(match title {
+            Some(title) if !url.is_empty() => format!("{title}（{url}，{kind}）"),
+            Some(title) => format!("{title}（{kind}）"),
+            None => format!("{url}（{kind}）"),
+        })
+    }).collect::<Vec<_>>().join("；");
     if !sources.is_empty() {
         sections.push(format!("资料来源：{sources}"));
     }
@@ -2175,7 +2268,7 @@ fn format_rotation_rag_hit(name: &str, data: &CharacterRotations, question: &str
             aliases: Vec::new(),
             anti_trap_warning: None,
             content: sections.join("。"),
-            source_tag: "鸣潮招式排轴（社区）".to_owned(),
+            source_tag: "鸣潮招式排轴（官方/社区实测）".to_owned(),
         },
         score: if rotation_question(question) { 10.5 } else { 9.5 },
     }
@@ -2375,6 +2468,10 @@ pub(crate) fn context_rag_hits(
     hits
 }
 
+/// 看号/鸣潮问答后，多久之内仍把用户当作「在聊刚才那个角色」。
+/// 取 10 分钟：切走游戏窗口属于短时中断，但不能用无界状态把几小时前的角色带进新话题。
+pub(crate) const WUWA_LOOKUP_CONTEXT_TTL_MS: u64 = 10 * 60 * 1_000;
+
 /// 一次看号里累积的结构化状态：看的是谁、读过哪些页、还缺哪些页。
 /// 跟着会话活在内存里，重启后重新看一次即可。
 #[derive(Default, Clone)]
@@ -2386,6 +2483,7 @@ pub(crate) struct BuildState {
     detail: Option<(EchoReadout, u64)>,
     team: Vec<String>,
     recent_echoes: VecDeque<RecentEcho>,
+    last_wuwa_context_ms: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -2400,8 +2498,21 @@ impl BuildState {
         self.character.as_deref()
     }
 
+    /// 看号页或鸣潮问答把当前角色标记为「近期语境」，切走窗口后仍可短时延续。
+    pub(crate) fn touch_wuwa_context(&mut self, now_ms: u64) {
+        self.last_wuwa_context_ms = Some(now_ms);
+    }
+
+    /// 10 分钟内有看号/问答且看号对象仍在，就视为还没有转题。
+    pub(crate) fn recent_wuwa_context(&self, now_ms: u64) -> bool {
+        self.character.is_some()
+            && self.last_wuwa_context_ms
+                .is_some_and(|at| now_ms.saturating_sub(at) <= WUWA_LOOKUP_CONTEXT_TTL_MS)
+    }
+
     /// 把这一次读到的页并进状态。换了角色就丢掉上一轮的槽位，避免串号。
     pub(crate) fn merge(&mut self, readout: &BuildReadout, at_ms: u64) {
+        self.last_wuwa_context_ms = Some(at_ms);
         if let Some(panel) = &readout.panel {
             if let Some(name) = public_name(panel.character.as_deref()) {
                 if self.character.as_deref() != Some(name) {
@@ -2666,7 +2777,7 @@ mod tests {
 
     #[test]
     fn rotation_data_parses_tolerantly_and_scores_rotation_questions() {
-        assert!(rotations().characters.is_empty(), "占位表必须为空");
+        assert!(!rotations().characters.is_empty(), "真实排轴数据应已接入");
         assert!(parse_rotations("not json").characters.is_empty());
         assert!(parse_rotations("{}").characters.is_empty());
         let partial = parse_rotations(r#"{"characters":{"X":{"quick_tips":["tip"]}}}"#);
@@ -2683,7 +2794,7 @@ mod tests {
         assert!(hit.entry.content.contains("强化重击"), "{}", hit.entry.content);
         assert!(hit.entry.content.contains("延奏→变奏→强化重击"), "{}", hit.entry.content);
         assert!(hit.entry.content.contains("ER 127.5%"), "{}", hit.entry.content);
-        assert!(hit.entry.content.contains("community"), "{}", hit.entry.content);
+        assert!(hit.entry.content.contains("社区实测"), "{}", hit.entry.content);
         assert!(hit.entry.content.contains("先攒协奏"), "{}", hit.entry.content);
         let plain = format_rotation_rag_hit("秧秧·玄翎", data, "秧秧·玄翎强吗");
         assert!(plain.score < 10.5, "{}", plain.score);
@@ -3486,5 +3597,106 @@ mod tests {
             "{}",
             result.answer
         );
+    }
+
+    #[test]
+    fn embedded_rotations_asset_loads_all_22_main_dps_and_matches_card_names() {
+        let data = rotations();
+        assert_eq!(data.schema, 1);
+        assert_eq!(data.characters.len(), 22);
+        for name in data.characters.keys() {
+            assert!(
+                character_card(name).is_some(),
+                "rotation character {name} missing from wuthering-cards.json"
+            );
+        }
+
+        let mut state = BuildState::default();
+        let overview = parse_readout(r#"{"panel":{"character":"秧秧·玄翎"}}"#).unwrap();
+        state.merge(&overview, 1_000);
+        let hits = context_rag_hits("一苍一羽和两苍什么区别", &[], &state, 1_000);
+        let rot = hits
+            .iter()
+            .find(|hit| hit.entry.id == "wuwa-rotation-秧秧·玄翎")
+            .expect("expected 秧秧·玄翎 rotation RAG hit");
+        assert!((rot.score - 10.5).abs() < f64::EPSILON, "score={}", rot.score);
+        assert!(rot.entry.content.contains("一苍一羽"), "{}", rot.entry.content);
+        assert!(rot.entry.content.contains("苍剑式"), "{}", rot.entry.content);
+    }
+
+    #[test]
+    fn build_state_keeps_wuwa_context_for_ten_minutes_after_a_read() {
+        let mut state = BuildState::default();
+        assert!(!state.recent_wuwa_context(1_000));
+        let panel = parse_readout(r#"{"panel":{"character":"秧秧·玄翎"}}"#).unwrap();
+        state.merge(&panel, 1_000);
+        assert!(state.recent_wuwa_context(1_000));
+        assert!(state.recent_wuwa_context(1_000 + WUWA_LOOKUP_CONTEXT_TTL_MS - 1));
+        assert!(!state.recent_wuwa_context(1_000 + WUWA_LOOKUP_CONTEXT_TTL_MS + 1));
+        state.touch_wuwa_context(1_000 + WUWA_LOOKUP_CONTEXT_TTL_MS + 1);
+        assert!(state.recent_wuwa_context(1_000 + WUWA_LOOKUP_CONTEXT_TTL_MS + 1));
+        assert!(!BuildState::default().recent_wuwa_context(1_000), "没有看号对象不延续");
+    }
+
+    #[test]
+    fn bare_chain_word_needs_a_wuwa_context_gate() {
+        assert!(!is_combat_or_build_query("区块链怎么查"));
+        assert!(!is_combat_or_build_query("联网查一下区块链的定义"));
+        assert!(is_combat_or_build_query("联网验证一下两苍轴"));
+        assert!(is_combat_or_build_query("鸣潮的链怎么点"));
+        assert!(is_combat_or_build_query("秧秧共鸣链要几链"));
+    }
+
+    #[test]
+    fn real_rotation_asset_renders_sources_kinds_and_version_notes_into_context() {
+        let data = rotations();
+        let card = data.characters.get("秧秧·玄翎").unwrap();
+        let hit = format_rotation_rag_hit("秧秧·玄翎", card, "秧秧·玄翎的招式怎么排轴");
+        assert_eq!(hit.score, 10.5);
+        assert_eq!(hit.entry.source_tag, "鸣潮招式排轴（官方/社区实测）");
+        let content = &hit.entry.content;
+        for cue in [
+            "招式差异：",
+            "官方：",
+            "社区实测：",
+            "输出轴：",
+            "取舍：",
+            "共鸣效率：",
+            "口径：社区实测",
+            "https://forum.gamer.com.tw/",
+            "V2（正式服）",
+            "3.5测试版",
+        ] {
+            assert!(content.contains(cue), "missing {cue} in {content}");
+        }
+
+        let official = data.characters.get("弗洛洛").unwrap();
+        let official_hit = format_rotation_rag_hit("弗洛洛", official, "弗洛洛的输出流程");
+        assert!(
+            official_hit.entry.content.contains("口径：官方")
+                && official_hit.entry.content.contains("https://wiki.kurobbs.com/"),
+            "{}",
+            official_hit.entry.content
+        );
+    }
+
+    #[test]
+    fn unverified_and_missing_rotation_fields_are_pending_or_skipped_without_panic() {
+        let data = parse_rotations(r#"{"characters":{"测试角色":{"key_moves":[{"name":"某招式","official":"","community":"未证实，等一手实测"}],"rotations":[{"name":"测试轴","sequence":"","pros_cons":"待确认","er_note":"","origin":"unknown"}],"quick_tips":[""],"sources":[{"title":"","url":"","kind":"community"},{"title":"","url":"https://example.com","kind":"weird"}]}}}"#);
+        let card = data.characters.get("测试角色").unwrap();
+        let hit = format_rotation_rag_hit("测试角色", card, "轴");
+        assert_eq!(hit.score, 10.5);
+        let content = &hit.entry.content;
+        assert!(content.contains("招式差异：某招式｜社区实测：待确认：未证实，等一手实测"), "{content}");
+        assert!(!content.contains("官方："), "{content}");
+        assert!(content.contains("取舍：待确认：待确认"), "{content}");
+        assert!(content.contains("口径：unknown"), "{content}");
+        assert!(content.contains("资料来源：https://example.com（来源未标注）"), "{content}");
+        assert!(!content.contains("快速提示"), "{content}");
+
+        let empty = CharacterRotations::default();
+        let hit = format_rotation_rag_hit("无", &empty, "轴");
+        assert!(hit.entry.content.contains("暂无招式排轴资料"));
+        assert!(parse_rotations("not json").characters.is_empty());
     }
 }
