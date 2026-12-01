@@ -2445,6 +2445,13 @@ impl JarvisRuntime {
         } else {
             None
         };
+        // 问「某角色某项门槛是多少」时不放给模型自由发挥，直接查角色卡。
+        let threshold_reply = if wuthering_context && attached_image.is_none() {
+            let recent: Vec<&str> = history.iter().rev().take(3).map(|turn| turn.user.as_str()).collect();
+            wuthering::threshold_answer(&wuthering_question, &recent, state_character.as_deref())
+        } else {
+            None
+        };
         let (wuthering_visual, wuthering_lookup) = wuthering_waves_question(
             wuthering_input, wuthering_context_id, &active_game_name, attached_image.is_some(),
         );
@@ -2893,6 +2900,9 @@ impl JarvisRuntime {
         let direct_answer = if let Some(definition) = glossary_reply {
             sources.push("鸣潮 · 玩家用语词典".to_owned());
             Some(definition)
+        } else if let Some(answer) = threshold_reply {
+            sources.push("鸣潮 · 角色卡（养成与配队手册）".to_owned());
+            Some(answer)
         } else if let Some(result) = review_result {
             Some(match result {
                 Ok(result) => {

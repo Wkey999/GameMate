@@ -297,6 +297,119 @@ pub(crate) fn glossary_definition(question: &str) -> Option<String> {
     Some(format!("在鸣潮玩家用语里，「{alias}」通常指{name}。"))
 }
 
+/// 问某个角色某项面板数值的门槛时，直接用角色卡回答，不交给模型凭记忆发挥。
+/// `recent` 是最近几轮用户原话，`current` 是本次看号已确认的角色，用来承接不点名的「他共效要多少」。
+pub(crate) fn threshold_answer(
+    question: &str,
+    recent: &[&str],
+    current: Option<&str>,
+) -> Option<String> {
+    // 「那我149行不行」这类只报数字的追问，按上一轮在聊的那一项来判
+    let stat = threshold_stat(question).or_else(|| {
+        let topic = recent.iter().any(|turn| threshold_stat(turn).is_some());
+        (topic && explicit_value(question).is_some() && asks_for_threshold(question))
+            .then_some(Stat::EnergyRegen)
+    })?;
+    if !asks_for_threshold(question) {
+        return None;
+    }
+    let card = character_card(question)
+        .or_else(|| current.and_then(character_card))
+        .or_else(|| recent.iter().rev().find_map(|turn| character_card(turn)))?;
+    let label = stat.rules().0;
+    match card.thresholds.iter().find(|item| item.stat == stat) {
+        Some(item) => {
+            let value = explicit_value(question);
+            let mut reply = match value {
+                Some(value) if value + 0.05 >= item.min => format!(
+                    "{}的{label}门槛是{}%，你说的{}%够了。",
+                    card.name,
+                    round1(item.min),
+                    round1(value)
+                ),
+                Some(value) => format!(
+                    "{}的{label}门槛是{}%，你说的{}%还差{}%。",
+                    card.name,
+                    round1(item.min),
+                    round1(value),
+                    round1(item.min - value)
+                ),
+                None => format!("{}的{label}门槛是{}%。", card.name, round1(item.min)),
+            };
+            let note = item.note.trim();
+            if !note.is_empty() {
+                reply.push_str(&format!("依据是手册原文：{note}"));
+                if !note.ends_with(['。', '！', '？']) {
+                    reply.push('。');
+                }
+            }
+            Some(reply)
+        }
+        None => Some(format!(
+            "手册里没给{}的{label}硬阈值，我不编具体数字。",
+            card.name
+        )),
+    }
+}
+
+fn threshold_stat(question: &str) -> Option<Stat> {
+    if ["暴伤", "暴击伤害"].iter().any(|cue| question.contains(cue)) {
+        return Some(Stat::CritDamage);
+    }
+    if ["暴击率", "暴击"].iter().any(|cue| question.contains(cue)) {
+        return Some(Stat::CritRate);
+    }
+    if ["共鸣效率", "共效", "效率"]
+        .iter()
+        .any(|cue| question.contains(cue))
+    {
+        return Some(Stat::EnergyRegen);
+    }
+    None
+}
+
+/// 从问句里取玩家报出的面板数值（100–300 区间，去掉百分号和小数）。
+fn explicit_value(question: &str) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    let digits: String = question
+        .chars()
+        .map(|c| if c.is_ascii_digit() || c == '.' { c } else { ' ' })
+        .collect();
+    for token in digits.split_whitespace() {
+        let Ok(value) = token.trim_matches('.').parse::<f64>() else {
+            continue;
+        };
+        if (100.0..=300.0).contains(&value) {
+            best = Some(best.map_or(value, |prev: f64| prev.max(value)));
+        }
+    }
+    best
+}
+
+fn asks_for_threshold(question: &str) -> bool {
+    [
+        "底线",
+        "门槛",
+        "及格",
+        "达标",
+        "标准",
+        "必须",
+        "至少",
+        "够不够",
+        "够吗",
+        "行不行",
+        "可以吗",
+        "够用",
+        "能用",
+        "多少",
+        "堆到",
+        "拉到",
+        "需要多少",
+    ]
+    .iter()
+    .any(|cue| question.contains(cue))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Review {
     Echo,
@@ -362,6 +475,16 @@ pub(crate) fn normalize_speech(question: &str, in_game: bool) -> String {
             question = question.replace(typo, "声骸");
         }
         question = question.replace("合名", "合鸣").replace("配对", "配队");
+        // 「共鸣效率」的常见转写错法，问阈值时最容易听成这些
+        for typo in [
+            "功鸣效率",
+            "共鸣效律",
+            "报名效率",
+            "共名效率",
+            "共鸣效lv",
+        ] {
+            question = question.replace(typo, "共鸣效率");
+        }
         for (heard, term) in [
             ("粑粑柑", "耙耙柑"),
             ("扒扒柑", "耙耙柑"),
@@ -1667,6 +1790,42 @@ mod tests {
             parse_readout(r#"{"panel":{"character":"不存在的角色","crit_rate":70.0}}"#).unwrap();
         let answer = review_image(Review::Panel, unknown, "暴击够吗").answer;
         assert!(answer.contains("阈值卡"), "{answer}");
+    }
+
+    #[test]
+    fn threshold_questions_are_answered_from_the_card_not_improvised() {
+        // 实机回归：「西格莉卡共效 130–150 都行」与「149 不够」互相矛盾。
+        let recent = ["西格莉卡怎么配队"];
+        let answer = threshold_answer("他不是必须150的共鸣效率吗？", &recent, None).unwrap();
+        assert!(answer.contains("共鸣效率门槛是150%"), "{answer}");
+        assert!(!answer.contains("130"), "{answer}");
+
+        // 转写把「共鸣效率」听成「报名效率」也要接住
+        let heard = normalize_speech("他要的报名效率底线是多少呀？", true);
+        let answer = threshold_answer(&heard, &recent, None).unwrap();
+        assert!(answer.contains("150%"), "{answer}");
+
+        // 看号已确认角色时，即使前几轮没点名也能答
+        let answer = threshold_answer("那共效要堆到多少", &[], Some("西格莉卡")).unwrap();
+        assert!(answer.contains("西格莉卡") && answer.contains("150%"), "{answer}");
+
+        // 「那我149行不行」：只报数字的追问，按上一轮在聊的共效判，并算出差距
+        let recent = ["西格莉卡的共鸣效率要多少", "那你为什么说130也可以呀"];
+        let answer = threshold_answer("那我149行不行？", &recent, None).unwrap();
+        assert!(answer.contains("149%还差1%"), "{answer}");
+        let answer = threshold_answer("那我152行不行？", &recent, None).unwrap();
+        assert!(answer.contains("152%够了"), "{answer}");
+    }
+
+    #[test]
+    fn threshold_path_does_not_hijack_other_questions() {
+        let recent = ["西格莉卡怎么配队"];
+        assert!(threshold_answer("西格莉卡强不强", &recent, None).is_none());
+        assert!(threshold_answer("西格莉卡配队怎么搭", &recent, None).is_none());
+        assert!(threshold_answer("这个声骸多少分", &recent, None).is_none());
+        // 手册没写硬阈值的角色，如实说没有
+        let answer = threshold_answer("相里要共鸣效率要多少", &[], None).unwrap();
+        assert!(answer.contains("没给") && answer.contains("硬阈值"), "{answer}");
     }
 
     #[test]
