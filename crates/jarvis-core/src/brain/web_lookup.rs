@@ -734,9 +734,12 @@ fn search_and_verify(
     } else {
         ""
     };
-    let lore_answer_rules = if wuthering_lore.is_some() {
+    let mut lore_answer_rules = if wuthering_lore.is_some() {
         "这是角色背景/剧情问题，禁止改答养成、配装、星级机制或上线版本。优先角色档案、官方剧情材料与可核对的任务正文。只讲同一角色有出处的背景、人物关系、行动与事件，区分官方档案、任务梗概、游戏内正文转录与社区解释；社区解释必须标记。角色来自某地、身份称呼、上线版本不能证明其在主线做了什么。只有身份或版本就不生成剧情 claim。任务梗概只能支持梗概中明确写出的行动，不能扩展前因后果或玩家当前进度。已知角色与剧情目标时不要再反问背景还是版本。没有可靠具体故事证据则返回空 claims。"
-    } else { "" };
+    } else { "" }.to_owned();
+    if wuthering_lore == Some(super::wuthering::LoreIntent::Background) {
+        lore_answer_rules.push_str("本轮只问背景/来历：优先身份、行事准则与非剧透背景，不复述主线结局。用户明确问剧情行动才给事件，并标记剧透。资料来自社区转述时仍需明确任务原文待核。");
+    }
     let compose = |retry| {
         ask_json::<Composed>(
             key,
@@ -882,7 +885,7 @@ mod tests {
             ("鸣潮秧秧玄翎的身世", "秧秧·玄翎")] {
             let plan = wuthering_lore_plan(q).unwrap();
             assert!(plan.requires_web && !plan.needs_subject);
-            for cue in ["鸣潮", name, "角色档案", "任务正文"] { assert!(plan.query.contains(cue), "{}", plan.query); }
+            for cue in ["鸣潮", name, "角色档案"] { assert!(plan.query.contains(cue), "{}", plan.query); }
             assert!(plan.alternative_query.contains("site:wutheringwaves.kurogames.com"));
             assert!(!plan.query.contains("配装"));
         }

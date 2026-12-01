@@ -5,25 +5,133 @@
       {
         "scope": "identity",
         "text": "景燃来自梦州，是一名寻幽客。",
-        "title": "鸣潮官方 · 档案公开 | 幽炁诀——景燃（2026-09-06）",
-        "url": "https://www.taptap.cn/moment/845355542976136988",
-        "quote": "生于梦州的寻幽客"
+        "kind": "official_archive",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "鸣潮官方 · 档案公开 | 幽炁诀——景燃（2026-09-06）",
+            "url": "https://www.taptap.cn/moment/845355542976136988",
+            "quote": "生于梦州的寻幽客",
+            "quote_kind": "verbatim"
+          }
+        ]
       },
       {
         "scope": "background",
         "text": "官方档案描述他在蜃境与遗墟间行走，凭双目辨认万物余响与旧世遗痕；他不依宗门法度、不敬神佛规序，依自己的判断断是非。这里说的是人物背景和行事准则。",
-        "title": "鸣潮官方 · 档案公开 | 幽炁诀——景燃（2026-09-06）",
-        "url": "https://www.taptap.cn/moment/845355542976136988",
-        "quote": "只循己心而断是非，自成一途。"
+        "kind": "official_archive",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "鸣潮官方 · 档案公开 | 幽炁诀——景燃（2026-09-06）",
+            "url": "https://www.taptap.cn/moment/845355542976136988",
+            "quote": "只循己心而断是非，自成一途。",
+            "quote_kind": "verbatim"
+          },
+          {
+            "title": "库洛官网 · 景燃角色档案公开（证据包 A1）",
+            "url": "https://wutheringwaves.kurogames.com/zh-tw/main/news/detail/5405",
+            "quote": "生于梦州的寻幽客，行走于蜃境与遗墟之间，以双目窥破万物余响与旧世遗痕。",
+            "quote_kind": "verbatim"
+          }
+        ]
       },
       {
         "scope": "story",
         "text": "剧情资料目前能讲到相关幕间「幽客销残声」的官方梗概：危机结束数日后，椋羽带来那位寻幽客归来的消息，漂泊者按约去衔翎村会面。这只支持归来与会面的梗概，不能据此推断景燃在大战中的具体行动。",
-        "title": "鸣潮官方 · 3.6版本内容说明 · 第四章幕间「幽客销残声」（2026-08-20）",
-        "url": "https://www.taptap.cn/moment/839214754839921356",
-        "quote": "椋羽给你带来了那位寻幽客归来的讯息。"
+        "kind": "official_synopsis",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "鸣潮官方 · 3.6版本内容说明 · 第四章幕间「幽客销残声」（2026-08-20）",
+            "url": "https://www.taptap.cn/moment/839214754839921356",
+            "quote": "椋羽给你带来了那位寻幽客归来的讯息。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "spoiler": true,
+        "text": "按社区对3.6主线「烟云幽远心剑鸣」的转述，景燃试探漂泊者的立场；确认漂泊者与清宵同样对抗木禺后，与他们结盟。因此他在这段主线中参与了对木禺的对抗，并非只有寻幽客这一身份介绍。",
+        "topics": [
+          "结盟",
+          "同盟",
+          "立场",
+          "清宵"
+        ],
+        "sources": [
+          {
+            "title": "百度百科 · 景燃 · 角色经历（社区转述；证据包二-2）",
+            "url": "https://baike.baidu.com/item/景燃/67972640",
+            "quote": "确认漂泊者与清宵同样对抗木禺后，结成同盟。",
+            "quote_kind": "pack_summary"
+          },
+          {
+            "title": "今日头条 · 玩家剧情实录（社区转述；证据包二-2）",
+            "url": "https://m.toutiao.com/article/7685060459070603810",
+            "quote": "初见漂泊者即交手，判断不敌后直接投降，以此试探对方立场；确认漂泊者与清宵同样对抗木禺后，结成同盟。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "spoiler": true,
+        "text": "另一项主线行动是：趁木禺与他人对话、分散注意时，从背后出手重创木禺。这来自社区百科与玩家剧情实录的相互印证，仍待游戏内任务原文核对。",
+        "topics": [
+          "木禺",
+          "对抗",
+          "背后",
+          "重创",
+          "战斗"
+        ],
+        "sources": [
+          {
+            "title": "今日头条 · 玩家剧情实录（社区转述台词；证据包二-4）",
+            "url": "https://m.toutiao.com/article/7685060459070603810",
+            "quote": "我趁着他对你们喋喋不休的时候，给他背后来了一下",
+            "quote_kind": "verbatim"
+          },
+          {
+            "title": "百度百科 · 景燃 · 角色经历（社区转述；证据包二-4）",
+            "url": "https://baike.baidu.com/item/景燃/67972640",
+            "quote": "趁木禺自以为得逞、放松警惕，从背后重创其真身。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "spoiler": true,
+        "text": "社区百科与玩家流程实录还共同记载，景燃交出了从木禺处取得的相关物件。两处分别称其为「岁主数据核心」和「装有岁主技术的箱子」，此处只转述交出物件这一行动，不认定两种名称完全等同，也不补写准确时间线与去向因果。",
+        "topics": [
+          "交回",
+          "交出",
+          "物件",
+          "核心",
+          "箱子",
+          "仇远"
+        ],
+        "sources": [
+          {
+            "title": "百度百科 · 景燃 · 角色经历（社区转述；证据包二-6）",
+            "url": "https://baike.baidu.com/item/景燃/67972640",
+            "quote": "景燃将岁主数据核心交出，交由对方势力妥善处理。",
+            "quote_kind": "pack_summary"
+          },
+          {
+            "title": "mixi · 日本玩家全流程实录（证据包中文摘要；二-6）",
+            "url": "https://mixi.jp/view_diary.pl?id=1992969819&owner_id=22374719",
+            "quote": "从木禺手中取得装有岁主技术的箱子，交给仇远",
+            "quote_kind": "pack_summary"
+          }
+        ]
       }
     ],
-    "missing": "尚未收录完整任务正文，景燃的完整身世、关键行动与人物关系仍待核对。"
+    "missing": "尚未取得完整任务正文；已收录行动中的社区转述不等于官方逐字任务稿，详细身世、准确物件名称与时间线仍待核对。"
   }
 ]

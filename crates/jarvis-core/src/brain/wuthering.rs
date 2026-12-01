@@ -2090,16 +2090,29 @@ pub(crate) fn mentions_named_character(question: &str) -> bool {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LoreIntent { Identity, Background, Story }
 
+fn lore_gameplay_question(question: &str) -> bool {
+    ["配队", "配装", "排轴", "武器", "声骸", "共鸣链", "强度", "伤害", "倍率", "手法", "攻略",
+        "解锁", "前置", "回顾", "回放", "跳过", "怎么接", "在哪接", "怎么做", "怎么过"]
+        .iter().any(|cue| question.contains(cue))
+}
+
+fn lore_other_topic(question: &str) -> bool {
+    !question.contains("鸣潮") && ["三国", "红楼梦", "西游记", "历史人物", "电影里", "电影中", "电视剧", "小说里", "小说中"]
+        .iter().any(|cue| question.contains(cue))
+}
+
 pub(crate) fn lore_intent(question: &str) -> Option<LoreIntent> {
-    if mentions_other_game(question) || ["播放", "放个", "视频", "跳过剧情", "剧情怎么跳", "帮我写", "编个", "改写", "翻译"]
+    if mentions_other_game(question) || lore_other_topic(question) || lore_gameplay_question(question)
+        || ["播放", "放个", "视频", "帮我写", "编个", "改写", "翻译"]
         .iter().any(|cue| question.contains(cue)) { return None; }
-    if ["剧情", "故事", "经历", "身世", "来历", "过往", "生平", "父母", "师父", "师傅", "师妹", "结局", "关系"]
+    if ["剧情", "做了什么", "扮演", "担任", "结局", "关系", "交回", "交出", "木禺"]
         .iter().any(|cue| question.contains(cue)) {
         Some(LoreIntent::Story)
-    } else if question.contains("背景") {
+    } else if ["背景", "故事", "经历", "身世", "来历", "过往", "生平", "父母", "师父", "师傅", "师妹"]
+        .iter().any(|cue| question.contains(cue)) {
         Some(LoreIntent::Background)
     } else if !is_combat_or_build_query(question)
-        && ["是谁", "什么人", "叫做", "叫", "介绍", "身份"].iter().any(|cue| question.contains(cue)) {
+        && ["是谁", "谁是", "什么人", "叫做", "叫", "介绍", "身份"].iter().any(|cue| question.contains(cue)) {
         Some(LoreIntent::Identity)
     } else { None }
 }
@@ -2144,28 +2157,48 @@ pub(crate) fn lore_lookup_followup(question: &str) -> bool {
     rest.trim_matches(|c: char| c.is_whitespace() || "，。！？,.!?".contains(c)).is_empty()
 }
 
-fn lore_short_followup(question: &str) -> bool {
+pub(crate) fn lore_short_followup(question: &str) -> bool {
     if lore_lookup_followup(question) { return true; }
     let mut q = question.trim_matches(|c: char| c.is_whitespace() || "，。！？,.!?".contains(c));
-    for prefix in ["不要联网", "不用联网", "不联网", "别联网", "别上网", "不用上网", "对呀", "对啊", "那么", "那", "请", "你", "帮我", "再", "联网", "搜一下", "查一下", "给我", "讲讲", "说说", "介绍一下"] {
+    for prefix in ["不要联网", "不用联网", "不联网", "别联网", "别上网", "不用上网", "对呀", "对啊", "那么", "那", "请", "你", "帮我", "再", "联网", "搜一下", "查一下", "查", "搜", "给我", "讲讲", "说说", "介绍一下"] {
         q = q.strip_prefix(prefix).unwrap_or(q).trim_start_matches(|c: char| c.is_whitespace() || "，,。".contains(c));
     }
     q.chars().count() <= 40 && ["他", "她", "这位", "这个角色", "那位", "背景", "故事", "身世", "来历", "经历", "过往", "生平", "剧情"]
         .iter().any(|cue| q.starts_with(cue))
 }
 
+/// Active game alone does not make every story a Wuthering Waves character question.
+/// Outside the game, require the game name, a dictionary entity, or a bounded short continuation.
+pub(crate) fn lore_scope_allowed(question: &str, recent: &[&str], active_wuwa: bool) -> bool {
+    if mentions_other_game(question) || lore_other_topic(question) || lore_gameplay_question(question) { return false; }
+    if question.contains("鸣潮") { return true; }
+    if lore_names(question).iter().any(|name| name.chars().count() >= 2) { return true; }
+    if !lore_short_followup(question) { return false; }
+    if active_wuwa { return true; }
+    for (i, previous) in recent.iter().enumerate().rev() {
+        if lore_other_topic(previous) || mentions_other_game(previous) || lore_gameplay_question(previous) { return false; }
+        if previous.contains("鸣潮") || !lore_names(previous).is_empty() {
+            return resolve_lore_request(previous, &recent[..i], true).is_some();
+        }
+        if !lore_short_followup(previous) { return false; }
+    }
+    false
+}
+
 #[derive(Debug)]
 pub(crate) struct LoreRequest {
     pub name: Option<&'static str>,
     pub intent: LoreIntent,
+    pub focus: String,
 }
 
 /// Recent users are chronological, same conversation scope, and already time bounded by the host.
 /// Never attribute an assistant's speculation, a screenshot build, or a multi-character turn to a pronoun.
 pub(crate) fn resolve_lore_request(question: &str, recent: &[&str], game_allowed: bool) -> Option<LoreRequest> {
-    if !game_allowed || mentions_other_game(question) { return None; }
+    if !game_allowed || mentions_other_game(question) || lore_other_topic(question) || lore_gameplay_question(question) { return None; }
     let current_names = lore_names(question);
     let mut intent = lore_intent(question);
+    let mut focus = question.to_owned();
     if intent == Some(LoreIntent::Identity) && current_names.is_empty()
         && !["他", "她", "这个角色", "这人", "那个人"].iter().any(|cue| question.contains(cue)) { return None; }
     let lookup = lore_lookup_followup(question);
@@ -2175,7 +2208,7 @@ pub(crate) fn resolve_lore_request(question: &str, recent: &[&str], game_allowed
     if intent.is_none() && !lookup && !switch { return None; }
     // An unrecognized explicit new name ("安娜的背景") is not a pronoun for the last known character.
     if current_names.is_empty() && !lore_short_followup(question) {
-        return intent.map(|intent| LoreRequest { name: None, intent });
+        return intent.map(|intent| LoreRequest { name: None, intent, focus });
     }
     let mut inherited = None;
     for previous in recent.iter().rev() {
@@ -2186,7 +2219,7 @@ pub(crate) fn resolve_lore_request(question: &str, recent: &[&str], game_allowed
         if names.is_empty() && !lore_short_followup(previous) { break; }
         // A bare lookup must preserve the immediately preceding narrative goal, not jump over a build question.
         if intent.is_none() {
-            if previous_intent.is_some() { intent = previous_intent; }
+            if previous_intent.is_some() { intent = previous_intent; focus = (*previous).to_owned(); }
             else if !lore_lookup_followup(previous) { break; }
         }
         if !names.is_empty() {
@@ -2201,27 +2234,58 @@ pub(crate) fn resolve_lore_request(question: &str, recent: &[&str], game_allowed
         [] => inherited,
         _ => None,
     };
-    Some(LoreRequest { name, intent })
+    Some(LoreRequest { name, intent, focus })
 }
 
 impl LoreRequest {
-    pub(crate) fn question(&self, original: &str) -> String {
+    pub(crate) fn question(&self, original: &str) -> Option<String> {
+        let name = self.name?;
         let goal = match self.intent {
             LoreIntent::Identity => "角色身份",
             LoreIntent::Background => "角色背景与来历",
             LoreIntent::Story => "背景故事、剧情角色与具体经历",
         };
-        format!("鸣潮「{}」{goal}：{original}", self.name.unwrap_or("未确定角色"))
+        Some(format!("鸣潮「{name}」{goal}：{}。本轮原话：{original}", self.focus))
     }
 }
+
+#[derive(Deserialize)]
+pub(crate) struct LoreSource {
+    pub title: String,
+    pub url: String,
+    pub quote: String,
+    /// A supplied evidence-pack summary is never presented as a verbatim task quotation.
+    pub quote_kind: String,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LoreSourceKind { OfficialArchive, OfficialSynopsis, CommunityRetelling }
 
 #[derive(Deserialize)]
 pub(crate) struct LoreFact {
     pub scope: LoreIntent,
     pub text: String,
-    pub title: String,
-    pub url: String,
-    pub quote: String,
+    pub kind: LoreSourceKind,
+    pub spoiler: bool,
+    #[serde(default)]
+    pub topics: Vec<String>,
+    pub sources: Vec<LoreSource>,
+}
+
+impl LoreFact {
+    pub(crate) fn official(&self) -> bool { self.kind != LoreSourceKind::CommunityRetelling }
+    pub(crate) fn source_label(&self) -> &'static str {
+        match self.kind {
+            LoreSourceKind::OfficialArchive => "鸣潮 · 官方档案（本地摘录）",
+            LoreSourceKind::OfficialSynopsis => "鸣潮 · 官方公告梗概（本地摘录）",
+            LoreSourceKind::CommunityRetelling => "鸣潮 · 社区转述，任务原文待核",
+        }
+    }
+    fn displayed_text(&self) -> String {
+        format!("{}{}{}", if self.spoiler { "【剧透】" } else { "" },
+            if self.official() { "" } else { "【社区转述，任务原文待核】" }, self.text)
+    }
 }
 
 #[derive(Deserialize)]
@@ -2240,13 +2304,34 @@ pub(crate) fn lore_facts(name: &str) -> &'static [LoreFact] {
     lore_entries().iter().find(|entry| entry.name == name).map_or(&[], |entry| entry.facts.as_slice())
 }
 
+/// Background introductions do not reveal the story ending. Story answers include at most
+/// two community actions, selected by the current question rather than dumping the whole pack.
+pub(crate) fn selected_lore_facts(request: &LoreRequest) -> Vec<&'static LoreFact> {
+    let Some(name) = request.name else { return Vec::new(); };
+    let facts = lore_facts(name);
+    let focused = facts.iter().any(|fact| !fact.official() && fact.topics.iter().any(|topic| request.focus.contains(topic)));
+    let mut selected = Vec::new();
+    let mut actions = 0;
+    for fact in facts {
+        let applies = match request.intent {
+            LoreIntent::Identity => fact.scope == LoreIntent::Identity,
+            LoreIntent::Background => fact.scope != LoreIntent::Story,
+            LoreIntent::Story => fact.official() || (!focused || fact.topics.iter().any(|topic| request.focus.contains(topic))) && actions < 2,
+        };
+        if applies {
+            if !fact.official() { actions += 1; }
+            selected.push(fact);
+        }
+    }
+    selected
+}
+
 pub(crate) fn local_lore_answer(request: &LoreRequest) -> String {
     let Some(name) = request.name else { return "你指的是哪位鸣潮角色？告诉我一个名字就能接着查剧情。".to_owned(); };
     let Some(entry) = lore_entries().iter().find(|entry| entry.name == name) else {
         return format!("本地还没有「{name}」可溯源的角色档案或任务正文，暂不能确认其背景、人物关系与剧情行动。");
     };
-    let facts: Vec<_> = entry.facts.iter().filter(|fact| request.intent != LoreIntent::Identity || fact.scope == LoreIntent::Identity)
-        .map(|fact| fact.text.as_str()).collect();
+    let facts: Vec<_> = selected_lore_facts(request).into_iter().map(LoreFact::displayed_text).collect();
     let mut answer = facts.join("\n");
     if request.intent != LoreIntent::Identity { answer.push_str(&format!("\n本地资料边界：{}", entry.missing)); }
     answer
@@ -2260,15 +2345,19 @@ pub(crate) fn lore_detail(text: &str) -> bool {
 }
 
 fn lore_rag_hits(question: &str) -> Vec<RagHit> {
-    lore_names(question).into_iter().flat_map(|name| lore_facts(name).iter().enumerate().map(move |(i, fact)| RagHit {
+    let Some(request) = resolve_lore_request(question, &[], true) else { return Vec::new(); };
+    let Some(name) = request.name else { return Vec::new(); };
+    selected_lore_facts(&request).into_iter().enumerate().map(|(i, fact)| RagHit {
         entry: WikiEntry {
             id: format!("wuwa-lore-{name}-{i}"), game_id: "wuthering_waves".to_owned(),
             title: format!("{name} · 角色剧情资料"), aliases: Vec::new(),
-            anti_trap_warning: Some("仅支持所引档案或任务梗概的范围；上线版本与战斗定位不能证明剧情行动。".to_owned()),
-            content: format!("{}\n出处：{} {}\n短引文：{}", fact.text, fact.title, fact.url, fact.quote),
-            source_tag: "鸣潮 · 官方剧情资料（本地摘录）".to_owned(),
+            anti_trap_warning: Some("区分官方档案、官方梗概与社区转述；摘要不是逐字任务稿，上线版本与战斗定位不能证明剧情行动。".to_owned()),
+            content: format!("{}\n{}", fact.displayed_text(), fact.sources.iter().map(|source| format!("出处：{} {}\n{}：{}",
+                source.title, source.url, if source.quote_kind == "verbatim" { "短引文" } else { "证据包摘要（非任务原文引文）" }, source.quote))
+                .collect::<Vec<_>>().join("\n")),
+            source_tag: fact.source_label().to_owned(),
         }, score: 10.0,
-    })).collect()
+    }).collect()
 }
 
 /// 招式/排轴资料与角色卡分离：数据文件只读，填错或缺失都降级为空表，绝不 panic。
@@ -2918,13 +3007,66 @@ fn character_profile(text: &str) -> Option<(&'static str, [f64; 4], f64)> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lore_scope_excludes_other_works_and_gameplay_in_and_out_of_game() {
+        for active in [false, true] {
+            for q in ["三国演义里关羽的背景故事", "联网查三国演义里关羽的背景故事", "电视剧里这个人的背景故事",
+                "鸣潮主线任务怎么解锁", "怎么看剧情回顾", "今汐和心配队有关系吗"] {
+                assert!(!lore_scope_allowed(q, &[], active), "{active}: {q}");
+                assert!(resolve_lore_request(q, &[], true).is_none(), "{q}");
+            }
+        }
+        assert!(lore_scope_allowed("谁是景燃", &[], false));
+        assert!(lore_scope_allowed("背景故事", &["鸣潮景燃是谁"], false));
+        assert!(!lore_scope_allowed("背景故事", &["景燃是谁", "三国演义里关羽的故事"], false));
+        assert!(!lore_scope_allowed("联网查他的背景故事", &[], false));
+        assert!(lore_scope_allowed("鸣潮联网查他的背景故事", &[], false));
+        assert!(resolve_lore_request("鸣潮联网查他的背景故事", &[], true).unwrap().question("联网查").is_none());
+    }
+
+    #[test]
+    fn lore_actions_are_bounded_spoilers_with_correct_source_and_excerpt_kinds() {
+        let story = resolve_lore_request("景燃在剧情里做了什么", &[], true).unwrap();
+        let answer = local_lore_answer(&story);
+        assert!(answer.contains("结盟") && answer.contains("重创木禺"));
+        assert_eq!(answer.matches("【剧透】").count(), 2);
+        assert!(answer.contains("社区转述，任务原文待核"));
+        assert!(!answer.contains("岁主数据核心") && !answer.contains("三年") && !answer.contains("右眼失明"));
+        let background = resolve_lore_request("景燃的背景故事", &[], true).unwrap();
+        let background_answer = local_lore_answer(&background);
+        assert!(background_answer.contains("梦州") && background_answer.contains("宗门"));
+        assert!(!background_answer.contains("【剧透】") && !background_answer.contains("幽客销残声"));
+        let item = resolve_lore_request("景燃交回了什么物件", &[], true).unwrap();
+        let item_answer = local_lore_answer(&item);
+        assert!(item_answer.contains("相关物件") && item_answer.contains("不认定两种名称完全等同"));
+        assert!(!item_answer.contains("重创木禺"));
+        for fact in lore_facts("景燃") {
+            if !fact.official() {
+                assert!(fact.spoiler && fact.sources.len() >= 2);
+                for source in &fact.sources {
+                    assert!(!source.url.contains("kurogames.com"));
+                    if source.quote_kind == "verbatim" {
+                        assert_eq!(source.url, "https://m.toutiao.com/article/7685060459070603810");
+                        assert_eq!(source.quote, "我趁着他对你们喋喋不休的时候，给他背后来了一下");
+                    } else { assert_eq!(source.quote_kind, "pack_summary"); }
+                }
+            }
+        }
+        let hits = lore_rag_hits("景燃在剧情里做了什么");
+        let community: Vec<_> = hits.iter().filter(|hit| hit.entry.source_tag.contains("社区转述")).collect();
+        assert_eq!(community.len(), 2);
+        assert!(community.iter().any(|hit| hit.entry.content.contains("证据包摘要（非任务原文引文）")));
+        assert!(community.iter().any(|hit| hit.entry.content.contains("短引文：我趁着")));
+        assert!(community.iter().all(|hit| !hit.entry.source_tag.contains("官方")));
+    }
+
+    #[test]
     fn lore_resolution_tracks_users_and_respects_subject_boundaries() {
         let recent = ["鸣潮这个叫做景燃的人。", "他在剧情里担任了什么角色？"];
         for q in ["背景故事。", "他的身世", "来历呢", "那他的剧情里面他扮演了什么角色？", "对呀，你帮我联网搜搜看呢。"] {
             let request = resolve_lore_request(q, &recent, true).expect(q);
             assert_eq!(request.name, Some("景燃"), "{q}");
             assert_ne!(request.intent, LoreIntent::Identity, "{q}");
-            assert!(request.question(q).contains("剧情"), "{q}");
+            assert!(request.question(q).unwrap().contains("景燃"), "{q}");
         }
         assert_eq!(resolve_lore_request("今汐的背景故事", &recent, true).unwrap().name, Some("今汐"));
         assert_eq!(resolve_lore_request("那今汐呢？", &recent, true).unwrap().name, Some("今汐"));
@@ -2958,13 +3100,17 @@ mod tests {
     #[test]
     fn lore_rag_contains_sourced_story_instead_of_build_state_or_unrelated_cards() {
         let hits = context_rag_hits("鸣潮景燃的背景故事", &["今汐武器怎么选"], &BuildState::default(), 0);
-        assert_eq!(hits.len(), 3);
+        assert_eq!(hits.len(), 2);
         for hit in &hits {
             assert!(hit.entry.id.starts_with("wuwa-lore-景燃"));
             assert!(hit.entry.content.contains("https://www.taptap.cn/moment/"));
             assert!(!hit.entry.content.contains("主C"));
         }
-        assert!(hits.iter().any(|hit| hit.entry.content.contains("幽客销残声")));
+        assert!(!hits.iter().any(|hit| hit.entry.content.contains("幽客销残声")));
+        let story = context_rag_hits("鸣潮景燃在剧情里做了什么", &[], &BuildState::default(), 0);
+        assert_eq!(story.len(), 5);
+        assert!(story.iter().any(|hit| hit.entry.source_tag.contains("官方公告梗概") && hit.entry.content.contains("幽客销残声")));
+        assert_eq!(story.iter().filter(|hit| hit.entry.source_tag.contains("社区转述")).count(), 2);
         assert!(context_rag_hits("鸣潮今汐的背景故事", &[], &BuildState::default(), 0).is_empty());
         assert!(!lore_detail("景燃来自梦州，是寻幽客，3.6版本实装。"));
         assert!(lore_detail("官方任务梗概描述寻幽客归来并与漂泊者会面。"));
