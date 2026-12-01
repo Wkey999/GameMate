@@ -2192,14 +2192,14 @@ fn rotation_field(text: &str) -> Option<String> {
 fn rotation_source_kind(kind: &str) -> &'static str {
     match kind.trim() {
         "official" => "官方",
-        "community" => "社区实测",
+        "community" => "社区资料",
         _ => "来源未标注",
     }
 }
 
 fn format_rotation_rag_hit(name: &str, data: &CharacterRotations, question: &str) -> RagHit {
     let mut sections = Vec::new();
-    // 招式差异必须分清官方描述与社区实测口径；版本适用说明（测试服/正式服）原样保留。
+    // 招式差异必须分清官方描述与社区资料口径；版本适用说明（测试服/正式服）原样保留。
     let moves = data.key_moves.iter().filter_map(|move_| {
         let title = rotation_field(&move_.name)?;
         let mut parts = vec![title];
@@ -2207,7 +2207,7 @@ fn format_rotation_rag_hit(name: &str, data: &CharacterRotations, question: &str
             parts.push(format!("官方：{official}"));
         }
         if let Some(community) = rotation_field(&move_.community) {
-            parts.push(format!("社区实测：{community}"));
+            parts.push(format!("社区资料：{community}"));
         }
         Some(parts.join("｜"))
     }).collect::<Vec<_>>().join("；");
@@ -2228,7 +2228,7 @@ fn format_rotation_rag_hit(name: &str, data: &CharacterRotations, question: &str
         }
         let origin = match rotation.origin.trim() {
             "official" => Some("官方".to_owned()),
-            "community" => Some("社区实测".to_owned()),
+            "community" => Some("社区资料".to_owned()),
             other => rotation_field(other),
         };
         if let Some(origin) = origin {
@@ -2268,7 +2268,7 @@ fn format_rotation_rag_hit(name: &str, data: &CharacterRotations, question: &str
             aliases: Vec::new(),
             anti_trap_warning: None,
             content: sections.join("。"),
-            source_tag: "鸣潮招式排轴（官方/社区实测）".to_owned(),
+            source_tag: "鸣潮招式排轴（官方/社区资料）".to_owned(),
         },
         score: if rotation_question(question) { 10.5 } else { 9.5 },
     }
@@ -2794,7 +2794,7 @@ mod tests {
         assert!(hit.entry.content.contains("强化重击"), "{}", hit.entry.content);
         assert!(hit.entry.content.contains("延奏→变奏→强化重击"), "{}", hit.entry.content);
         assert!(hit.entry.content.contains("ER 127.5%"), "{}", hit.entry.content);
-        assert!(hit.entry.content.contains("社区实测"), "{}", hit.entry.content);
+        assert!(hit.entry.content.contains("社区资料"), "{}", hit.entry.content);
         assert!(hit.entry.content.contains("先攒协奏"), "{}", hit.entry.content);
         let plain = format_rotation_rag_hit("秧秧·玄翎", data, "秧秧·玄翎强吗");
         assert!(plain.score < 10.5, "{}", plain.score);
@@ -3605,10 +3605,8 @@ mod tests {
         assert_eq!(data.schema, 1);
         assert_eq!(data.characters.len(), 22);
         for name in data.characters.keys() {
-            assert!(
-                character_card(name).is_some(),
-                "rotation character {name} missing from wuthering-cards.json"
-            );
+            assert_eq!(character_card(name).map(|card| &card.name), Some(name),
+                "rotation character {name} must match the canonical card name exactly");
         }
 
         let mut state = BuildState::default();
@@ -3653,31 +3651,68 @@ mod tests {
         let card = data.characters.get("秧秧·玄翎").unwrap();
         let hit = format_rotation_rag_hit("秧秧·玄翎", card, "秧秧·玄翎的招式怎么排轴");
         assert_eq!(hit.score, 10.5);
-        assert_eq!(hit.entry.source_tag, "鸣潮招式排轴（官方/社区实测）");
+        assert_eq!(hit.entry.source_tag, "鸣潮招式排轴（官方/社区资料）");
         let content = &hit.entry.content;
         for cue in [
             "招式差异：",
             "官方：",
-            "社区实测：",
+            "社区资料：",
             "输出轴：",
             "取舍：",
             "共鸣效率：",
-            "口径：社区实测",
+            "口径：社区资料",
             "https://forum.gamer.com.tw/",
-            "V2（正式服）",
-            "3.5测试版",
+            "测试服V2",
+            "非正式服数值",
         ] {
             assert!(content.contains(cue), "missing {cue} in {content}");
         }
 
-        let official = data.characters.get("弗洛洛").unwrap();
-        let official_hit = format_rotation_rag_hit("弗洛洛", official, "弗洛洛的输出流程");
-        assert!(
-            official_hit.entry.content.contains("口径：官方")
-                && official_hit.entry.content.contains("https://wiki.kurobbs.com/"),
-            "{}",
-            official_hit.entry.content
-        );
+        assert!(!content.contains("V2（正式服）"), "{content}");
+        assert!(!content.contains("社区实测："), "不能把所有社区资料包装成实测：{content}");
+        let community = data.characters.get("弗洛洛").unwrap();
+        let community_hit = format_rotation_rag_hit("弗洛洛", community, "弗洛洛的输出流程");
+        assert!(community_hit.entry.content.contains("口径：社区资料"));
+        assert!(community_hit.entry.content.contains("官方：待确认"));
+    }
+
+    #[test]
+    fn real_yangyang_axes_keep_unconfirmed_two_cang_separate_from_playable_one_cang_one_yu() {
+        let card = rotations().characters.get("秧秧·玄翎").unwrap();
+        let two_cang = card.rotations.iter().find(|r| r.name.starts_with("两苍 / 两苍一羽")).unwrap();
+        assert!(two_cang.sequence.is_empty());
+        assert!(two_cang.pros_cons.contains("手法") && two_cang.pros_cons.contains("待"));
+        assert!(card.sources.iter().any(|s| s.kind == "community"
+            && s.url == "https://www.bilibili.com/video/BV1bv3S6QEkq/"));
+        let content = format_rotation_rag_hit("秧秧·玄翎", card, "两苍轴").entry.content;
+        let section = content.split('。').find(|part| part.contains("两苍 / 两苍一羽（社区，手法待确认）")).unwrap();
+        assert!(!section.contains("输出轴："), "空 sequence 不输出按键：{section}");
+        let one_cang = card.rotations.iter().find(|r| r.name.starts_with("一苍一羽轴")).unwrap();
+        assert!(one_cang.sequence.contains("苍剑重击") && one_cang.sequence.contains("羽剑重击"));
+        assert!(one_cang.sequence.contains("BRS小鸟游"));
+        assert!(card.sources.iter().any(|s| s.url == "https://wuwaguide.kurogames.com/zh-Hans/?role_id=1610&strategy_id=10200"));
+        let variant = card.rotations.iter().find(|r| r.name.starts_with("苍剑起手")).unwrap();
+        assert!(variant.pros_cons.contains("并非社区所称「两苍轴/两苍一羽轴」"));
+        assert!(content.contains("测试服V2") && content.contains("非正式服数值"));
+    }
+
+    #[test]
+    fn real_tianzhi_cangcang_weapon_keeps_trigger_duration_and_community_provenance() {
+        let card = rotations().characters.get("秧秧·玄翎").unwrap();
+        let weapon = card.key_moves.iter().find(|m| m.name.starts_with("天之苍苍")).unwrap();
+        assert_eq!(weapon.official, "待确认");
+        for cue in ["社区转录", "谐振一阶", "全属性伤害加成提升12%", "自身为敌人附加【虚湮效应】时",
+            "重击伤害加深36%", "重击伤害无视目标12%防御", "持续8秒", "BRS小鸟游", "作者推荐段观点"] {
+            assert!(weapon.community.contains(cue), "missing {cue}: {}", weapon.community);
+        }
+        for url in ["https://wiki.kurobbs.com/mc/item/1520510765616492544",
+            "https://wiki.biligame.com/wutheringwaves/武器/天之苍苍"] {
+            assert!(card.sources.iter().any(|s| s.kind == "community" && s.url == url));
+        }
+        let content = format_rotation_rag_hit("秧秧·玄翎", card, "天之苍苍武器效果").entry.content;
+        assert!(content.contains("社区资料：【社区转录·谐振一阶】"));
+        assert!(content.contains("自身为敌人附加【虚湮效应】时") && content.contains("持续8秒"));
+        assert!(!card.quick_tips.iter().any(|tip| tip.contains("天之苍苍武器原文")));
     }
 
     #[test]
@@ -3687,7 +3722,7 @@ mod tests {
         let hit = format_rotation_rag_hit("测试角色", card, "轴");
         assert_eq!(hit.score, 10.5);
         let content = &hit.entry.content;
-        assert!(content.contains("招式差异：某招式｜社区实测：待确认：未证实，等一手实测"), "{content}");
+        assert!(content.contains("招式差异：某招式｜社区资料：待确认：未证实，等一手实测"), "{content}");
         assert!(!content.contains("官方："), "{content}");
         assert!(content.contains("取舍：待确认：待确认"), "{content}");
         assert!(content.contains("口径：unknown"), "{content}");
@@ -3700,35 +3735,30 @@ mod tests {
         assert!(parse_rotations("not json").characters.is_empty());
     }
 
-    /// 数据体检：当前 22 人里 21 位有 official 字段但无 kind:official 来源，
-    /// 秧秧·玄翎也缺「两苍轴」。属已知资料缺口，待资料线补齐后去掉 ignore。
-    /// 本测试只读数据，绝不修改 JSON。
+    /// 常规资料体检：社区来源不充当官方依据；没有官方来源可明确留待确认。
     #[test]
-    #[ignore = "待资料线补齐 21 位角色的 kind:official 来源与秧秧·玄翎两苍轴后去掉 ignore"]
     fn rotation_asset_official_fields_have_official_sources_and_core_axis_coverage() {
         let data = rotations();
-        let mut missing_official_source: Vec<&str> = Vec::new();
+        let mut without_official = 0;
         for (name, entry) in &data.characters {
-            let has_official_move = entry
-                .key_moves
-                .iter()
-                .any(|move_| !move_.official.trim().is_empty());
-            let has_official_source = entry
-                .sources
-                .iter()
-                .any(|source| source.kind.trim() == "official");
-            if has_official_move && !has_official_source {
-                missing_official_source.push(name.as_str());
+            let has_official_source = entry.sources.iter()
+                .any(|source| source.kind.trim() == "official" && source.url.starts_with("https://"));
+            for source in &entry.sources {
+                assert!(matches!(source.kind.as_str(), "official" | "community"), "{name}: {}", source.kind);
+                assert!(!source.title.trim().is_empty() && source.url.starts_with("http"), "{name}: missing source");
+            }
+            if !has_official_source {
+                without_official += 1;
+                for move_ in &entry.key_moves {
+                    assert!(matches!(move_.official.trim(), "" | "待确认"),
+                        "{name} 缺 kind:official 来源却声称官方：{}", move_.official);
+                }
+                assert!(entry.rotations.iter().all(|axis| axis.origin != "official"),
+                    "{name} 社区来源不能充当官方排轴依据");
             }
         }
+        assert_eq!(without_official, 21);
         let mut problems: Vec<String> = Vec::new();
-        if !missing_official_source.is_empty() {
-            problems.push(format!(
-                "缺 kind:official 来源：{}",
-                missing_official_source.join("、")
-            ));
-        }
-
         let yy = data
             .characters
             .get("秧秧·玄翎")

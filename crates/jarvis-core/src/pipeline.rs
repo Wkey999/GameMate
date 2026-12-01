@@ -517,7 +517,10 @@ fn fresh_web_snippets(snippets: &[WebEvidenceSnippet], now_ms: u64) -> bool {
         snippet.news_reference.as_ref().is_some_and(|reference| {
             !reference.cached
                 && reference.fetched_at > 0
-                && now_ms.saturating_sub(reference.fetched_at) <= FRESH_WEB_SNIPPET_MS
+                // NewsReference 的持久化时间始终是 Unix 秒；当前管线时钟是毫秒。
+                && reference.fetched_at.checked_mul(1_000)
+                    .and_then(|fetched_ms| now_ms.checked_sub(fetched_ms))
+                    .is_some_and(|age_ms| age_ms <= FRESH_WEB_SNIPPET_MS)
         })
     })
 }
@@ -567,6 +570,46 @@ fn append_lookup_failure(answer: &mut String, sources: &mut Vec<String>, error: 
     }
     answer.push('\n');
     answer.push_str(error.message());
+}
+
+/// 读图与查证是独立结果：任一路失败都不能吞掉另一条路径的结论或真实错误。
+fn review_direct_answer(
+    result: Result<wuthering::ReviewResult, &str>,
+    lookup: Option<Result<VerifiedAnswer, LookupError>>,
+    generic_allowed: bool,
+    sources: &mut Vec<String>,
+    news_references: &mut Vec<NewsReference>,
+) -> String {
+    let (mut answer, needs_lookup) = match result {
+        Ok(result) => {
+            if result.scored {
+                sources.push("鸣潮 · 本地声骸算分".to_owned());
+                news_references.push(community_score_reference("WuWa Tools Echo Scorer", wuthering::SCORE_SOURCE));
+            }
+            if result.character_score {
+                news_references.push(community_score_reference("wuwaechotool 角色积点规则", wuthering::CHARACTER_SOURCE));
+            }
+            if let Some(source) = result.card_source {
+                news_references.push(community_score_reference("鸣潮角色阈值卡", &source));
+            }
+            (result.answer, result.lookup.is_some())
+        }
+        Err(message) => (message.to_owned(), false),
+    };
+    match lookup {
+        Some(Ok(verified)) => append_verified_answer(
+            &mut answer, sources, news_references, verified,
+            "DeepSeek Search & Fetch · 鸣潮配装查证",
+        ),
+        Some(Err(error)) => append_lookup_failure(&mut answer, sources, &error),
+        None if needs_lookup => answer.push_str(if generic_allowed {
+            "本轮没查到能核对的角色配装资料。"
+        } else {
+            "本轮按画面分析，需要时可以说「联网查一下」。"
+        }),
+        None => {}
+    }
+    answer
 }
 
 /// 鸣潮追问常省略角色名（「它不是轴里面有两苍吗」）。看号状态里已有对象时，
@@ -2774,9 +2817,16 @@ impl JarvisRuntime {
         };
 
         let cleaned_question = if voice_input.is_some() {
+            // 失焦后仅在近期看号角色 + 相关战斗追问中继续纠音；读取不会续期。
+            let recent_build_followup = snapshot_before.game_status == GameAttachStatus::NoGame
+                && self.build_state.lock().await.recent_wuwa_context(now_epoch_ms())
+                && !wuthering::mentions_other_game(&cleaned_question)
+                && (wuthering::is_combat_or_build_query(&cleaned_question)
+                    || ["一仓一语", "一仓域", "两仓轴"].iter().any(|cue| cleaned_question.contains(cue)));
             let in_wuthering = matches!(&snapshot_before.game_status, GameAttachStatus::Attached { game_id, display_name, .. }
                 if is_wuthering_waves(game_id) || is_wuthering_waves(display_name))
-                || (snapshot_before.game_status == GameAttachStatus::NoGame && foreground_wuthering_cloud_pid().is_some());
+                || (snapshot_before.game_status == GameAttachStatus::NoGame && foreground_wuthering_cloud_pid().is_some())
+                || recent_build_followup;
             let question = wuthering::normalize_speech(&cleaned_question, in_wuthering);
             normalize_elden_ring_patch_question(&question)
         } else {
@@ -3646,38 +3696,9 @@ impl JarvisRuntime {
             }
             Some(answer)
         } else if let Some(result) = review_result {
-            Some(match result {
-                Ok(result) => {
-                    let mut answer = result.answer;
-                    if result.scored {
-                        sources.push("鸣潮 · 本地声骸算分".to_owned());
-                        news_references.push(community_score_reference("WuWa Tools Echo Scorer", wuthering::SCORE_SOURCE));
-                    }
-                    if result.character_score {
-                        news_references.push(community_score_reference("wuwaechotool 角色积点规则", wuthering::CHARACTER_SOURCE));
-                    }
-                    if let Some(source) = result.card_source {
-                        news_references.push(community_score_reference("鸣潮角色阈值卡", &source));
-                    }
-                    if let Some(Ok(verified)) = general_lookup {
-                        append_verified_answer(
-                            &mut answer,
-                            &mut sources,
-                            &mut news_references,
-                            verified,
-                            "DeepSeek Search & Fetch · 鸣潮配装查证",
-                        );
-                    } else if result.lookup.is_some() {
-                        answer.push_str(if generic_allowed {
-                            "本轮没查到能核对的角色配装资料。"
-                        } else {
-                            "本轮按画面分析，需要时可以说「联网查一下」。"
-                        });
-                    }
-                    answer
-                }
-                Err(message) => message.to_owned(),
-            })
+            Some(review_direct_answer(
+                result, general_lookup, generic_allowed, &mut sources, &mut news_references,
+            ))
         } else { match general_lookup {
             Some(Ok(verified)) => {
                 news_references = verified.sources;
@@ -4886,6 +4907,9 @@ mod tests {
             status.audio_config.earcon_enabled = false;
             status.advanced_settings.save.live_search_whitelist_enabled = whitelist;
             status.advanced_settings.api.tts_provider = "local-sapi".to_string();
+            status.advanced_settings.api.base_url = "http://127.0.0.1:9".to_string();
+            status.persona_config.tone = PersonaTone::PureTool;
+            status.coop_voice_active = false;
             status.game_status = game_status;
         }
         if let Some(name) = character {
@@ -4931,6 +4955,102 @@ mod tests {
         assert_eq!(call.game_context.as_deref(), Some("鸣潮"));
         assert!(record.answer.contains("一苍一羽混合短轴"), "{}", record.answer);
         assert!(record.evidence_sources.iter().any(|s| s.contains("Search & Fetch")), "{:?}", record.evidence_sources);
+    }
+
+    async fn execute_voice_question(runtime: &JarvisRuntime, question: &str) {
+        let generation = runtime.speech_generation.load(Ordering::SeqCst);
+        runtime.execute_qa_pipeline(
+            question.to_owned(), false, None,
+            Some(("ASR 回归注入".to_owned(), 20, generation)), Instant::now(),
+        ).await;
+    }
+
+    #[tokio::test]
+    async fn voice_recent_rotation_followup_normalizes_final_search_call_after_losing_focus() {
+        for question in [
+            "联网验证一下呢，它不是轴里面有两仓或者一仓一语吗？",
+            "联网验证一下一仓域和两仓轴怎么打？",
+        ] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = route_runtime_with_canary(
+                calls.clone(), "查证注入结果", false, GameAttachStatus::NoGame, Some("秧秧·玄翎"),
+            ).await;
+            execute_voice_question(&runtime, question).await;
+            let status = runtime.state.read().await;
+            let record = status.recent_qa.first().expect("语音入口应有可见回答");
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{}", record.answer);
+            let call = &calls[0];
+            for term in ["两苍", "一苍一羽", "秧秧·玄翎"] {
+                assert!(call.question.contains(term), "missing {term}: {}", call.question);
+            }
+            for typo in ["一仓一语", "一仓域", "两仓"] {
+                assert!(!call.question.contains(typo), "{}", call.question);
+            }
+            assert_eq!(call.game_context.as_deref(), Some("鸣潮"));
+            assert!(matches!(call.purpose, crate::brain::web_lookup::LookupPurpose::WutheringWaves));
+            assert!(record.answer.contains("查证注入结果"));
+            assert!(record.evidence_sources.iter().any(|s| s.contains("Search & Fetch")));
+        }
+    }
+
+    #[tokio::test]
+    async fn voice_daily_other_game_missing_and_expired_context_do_not_inherit_wuwa_corrections() {
+        for (question, character, expired) in [
+            ("联网查一下今天上海天气", Some("秧秧·玄翎"), false),
+            ("联网验证一下原神一仓一语和两仓轴", Some("秧秧·玄翎"), false),
+            ("联网验证一下一仓一语和两仓轴", None, false),
+            ("联网验证一下一仓一语和两仓轴", Some("秧秧·玄翎"), true),
+        ] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = route_runtime_with_canary(
+                calls.clone(), "通用查证注入结果", false, GameAttachStatus::NoGame, character,
+            ).await;
+            if expired {
+                runtime.build_state.lock().await.touch_wuwa_context(
+                    now_epoch_ms() - wuthering::WUWA_LOOKUP_CONTEXT_TTL_MS - 1_000,
+                );
+            }
+            execute_voice_question(&runtime, question).await;
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{question}");
+            let call = &calls[0];
+            assert_eq!(call.question, question, "非鸣潮追问不能纠音或注入旧角色");
+            assert_ne!(call.game_context.as_deref(), Some("鸣潮"));
+            assert!(!matches!(call.purpose, crate::brain::web_lookup::LookupPurpose::WutheringWaves));
+            if expired {
+                assert!(!runtime.build_state.lock().await.recent_wuwa_context(now_epoch_ms()),
+                    "语音纠音或闲聊不能续期看号上下文");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn voice_local_answers_and_declines_never_dispatch_search() {
+        for (question, whitelist, game) in [
+            ("上海天气怎么样", false, GameAttachStatus::NoGame),
+            ("忌炎暴击多少", false, GameAttachStatus::Attached {
+                game_id: "wuthering_waves".to_owned(), display_name: "鸣潮".to_owned(), save_tier: String::new(),
+            }),
+            ("别上网，联网验证一下鸣潮一仓一语和两仓轴怎么打", true, GameAttachStatus::NoGame),
+            ("鸣潮一苍一羽什么意思，联网查一下", true, GameAttachStatus::PausedForPvp {
+                process_name: "cs2.exe".to_owned(),
+            }),
+        ] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = route_runtime_with_canary(
+                calls.clone(), "不应被调用", whitelist, game, Some("秧秧·玄翎"),
+            ).await;
+            execute_voice_question(&runtime, question).await;
+            assert!(calls.lock().unwrap().is_empty(), "{question}");
+            let status = runtime.state.read().await;
+            let record = status.recent_qa.first().expect("本地路径应有可见回答");
+            assert!(!record.answer.contains("不应被调用"));
+            assert!(!record.evidence_sources.iter().any(|source| source.contains("原文查证")));
+            if declined_web_lookup(question) {
+                assert!(record.answer.contains(DECLINED_LOOKUP_REPLY), "{}", record.answer);
+            }
+        }
     }
 
     #[tokio::test]
@@ -5064,7 +5184,8 @@ mod tests {
 
     #[test]
     fn stale_or_cached_snippets_do_not_count_as_fresh_evidence() {
-        let now = 1_000_000_000_u64;
+        let now_seconds = 1_796_198_400_u64;
+        let now = now_seconds * 1_000 + 123;
         let snippet = |fetched_at: u64, cached: bool| WebEvidenceSnippet {
             title: "标题".to_owned(),
             snippet: "摘要".to_owned(),
@@ -5075,10 +5196,91 @@ mod tests {
                 ..community_score_reference("标题", "https://example.com")
             }),
         };
-        assert!(fresh_web_snippets(&[snippet(now - 1_000, false)], now));
-        assert!(!fresh_web_snippets(&[snippet(now - FRESH_WEB_SNIPPET_MS - 1, false)], now));
-        assert!(!fresh_web_snippets(&[snippet(now, true)], now), "本地缓存不能冒充实时查证");
+        assert!(fresh_web_snippets(&[snippet(now_seconds - 1, false)], now));
+        assert!(fresh_web_snippets(&[snippet(now_seconds - 600, false)], now_seconds * 1_000));
+        assert!(!fresh_web_snippets(&[snippet(now_seconds - 600, false)], now));
+        assert!(!fresh_web_snippets(&[snippet(now_seconds - 601, false)], now));
+        assert!(!fresh_web_snippets(&[snippet(now_seconds, true)], now), "本地缓存不能冒充实时查证");
+        for invalid in [0, now_seconds + 1, now, u64::MAX] {
+            assert!(!fresh_web_snippets(&[snippet(invalid, false)], now), "invalid fetched_at={invalid}");
+        }
+        let mut no_time = snippet(now_seconds, false);
+        no_time.news_reference = None;
+        assert!(!fresh_web_snippets(&[no_time], now));
         assert!(!fresh_web_snippets(&[], now));
+    }
+
+    // 纯结果组合回归：直接覆盖 UI direct_answer 接线，不调用真实读图或查证服务。
+    #[test]
+    fn review_success_without_lookup_keeps_explicit_search_failures_visible() {
+        for has_lookup in [false, true] {
+            for error in [LookupError::MissingKey, LookupError::TimedOut, LookupError::RateLimit, LookupError::NoEvidence] {
+                let (_, mut result) = manual_echo_result("这个声骸评分");
+                result.answer = "本地画面分析，尚未实时查证。".to_owned();
+                result.scored = false;
+                result.character_score = false;
+                result.card_source = None;
+                result.lookup = has_lookup.then(|| "配装查证".to_owned());
+                let mut sources = Vec::new();
+                let mut references = Vec::new();
+                let expected = error.message();
+                let answer = review_direct_answer(Ok(result), Some(Err(error)), true, &mut sources, &mut references);
+                assert!(answer.contains("本地画面分析") && answer.contains(expected), "{answer}");
+                assert!(!answer.contains("本轮没查到能核对的角色配装资料"), "不能用笼统提示覆盖真实错误");
+                assert_eq!(sources, ["DeepSeek Search & Fetch · 未取得可核实结论"]);
+                assert!(references.is_empty(), "失败不能伪造实时来源");
+            }
+        }
+    }
+
+    #[test]
+    fn failed_review_preserves_simultaneous_verified_answer_and_its_sources() {
+        let reference = community_score_reference("真实查证来源注入", "https://example.com/verified");
+        let mut sources = Vec::new();
+        let mut references = Vec::new();
+        let answer = review_direct_answer(
+            Err("这次识图失败。"),
+            Some(Ok(VerifiedAnswer { answer: "同期查证结果。".to_owned(), sources: vec![reference.clone()] })),
+            true, &mut sources, &mut references,
+        );
+        assert!(answer.contains("这次识图失败") && answer.contains("同期查证结果"), "{answer}");
+        assert_eq!(references, [reference]);
+        assert_eq!(sources, ["DeepSeek Search & Fetch · 鸣潮配装查证"]);
+    }
+
+    #[test]
+    fn failed_review_and_search_keep_both_errors_without_fabricating_sources() {
+        let mut sources = Vec::new();
+        let mut references = Vec::new();
+        let answer = review_direct_answer(Err("这次没抓到鸣潮画面。"), Some(Err(LookupError::TimedOut)), true, &mut sources, &mut references);
+        assert!(answer.contains("没抓到鸣潮画面") && answer.contains(LookupError::TimedOut.message()), "{answer}");
+        assert_eq!(sources, ["DeepSeek Search & Fetch · 未取得可核实结论"]);
+        assert!(references.is_empty());
+    }
+
+    #[test]
+    fn review_without_search_preserves_local_scoring_and_old_lookup_hints() {
+        for generic_allowed in [true, false] {
+            let (_, mut result) = manual_echo_result("这个声骸评分");
+            let original = result.answer.clone();
+            result.lookup = None;
+            let mut sources = Vec::new();
+            let mut references = Vec::new();
+            let answer = review_direct_answer(Ok(result), None, generic_allowed, &mut sources, &mut references);
+            assert_eq!(answer, original);
+            assert!(sources.iter().any(|s| s == "鸣潮 · 本地声骸算分"));
+            assert!(references.iter().any(|r| r.url == wuthering::SCORE_SOURCE));
+            assert!(!sources.iter().any(|s| s.contains("Search & Fetch")));
+
+            let (_, mut result) = manual_echo_result("这个声骸评分");
+            result.lookup = Some("配装查证".to_owned());
+            let answer = review_direct_answer(Ok(result), None, generic_allowed, &mut sources, &mut references);
+            assert!(answer.contains(if generic_allowed { "本轮没查到能核对的角色配装资料" } else { "本轮按画面分析" }));
+        }
+        let mut sources = Vec::new();
+        let mut references = Vec::new();
+        assert_eq!(review_direct_answer(Err("原识图错误"), None, false, &mut sources, &mut references), "原识图错误");
+        assert!(sources.is_empty() && references.is_empty());
     }
 
     #[test]

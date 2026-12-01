@@ -13,6 +13,7 @@ pub struct WebEvidenceSnippet {
     pub title: String,
     pub snippet: String,
     pub domain: String,
+    /// fetched_at 沿用 NewsReference 持久化格式（Unix 秒），消费端须转换其时钟单位。
     pub news_reference: Option<NewsReference>,
 }
 
