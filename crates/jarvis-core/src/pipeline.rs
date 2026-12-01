@@ -5189,8 +5189,12 @@ mod tests {
 
     #[tokio::test]
     async fn lore_network_decline_and_disabled_auto_keep_only_sourced_local_facts() {
-        for (q, auto, local) in [("景燃的背景故事", false, true), ("不要联网，景燃的背景故事", true, true),
-            ("别上网，联网查一下今汐的身世", true, false), ("今汐的背景故事", false, false)] {
+        for (q, auto, expected_official) in [
+            ("景燃的背景故事", false, true),
+            ("不要联网，景燃的背景故事", true, true),
+            ("别上网，联网查一下今汐的身世", true, false),
+            ("今汐的背景故事", false, false),
+        ] {
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
             let runtime = route_runtime_with_canary(calls.clone(), "不应被调用", auto, lore_test_game(), None).await;
             execute_voice_question(&runtime, q).await;
@@ -5198,7 +5202,8 @@ mod tests {
             let status = runtime.state.read().await;
             let record = status.recent_qa.first().unwrap();
             assert!(record.failure.is_none(), "{q}: {}", record.answer);
-            assert_eq!(!record.news_references.is_empty(), local);
+            assert!(!record.news_references.is_empty(), "{q}");
+            assert_eq!(record.news_references.iter().any(|s| s.official), expected_official, "{q}");
             assert!(!record.answer.contains("不应被调用"));
             if declined_web_lookup(q) { assert!(record.answer.contains(DECLINED_LOOKUP_REPLY)); }
             else { assert!(record.answer.contains("自动联网查询已关闭")); }

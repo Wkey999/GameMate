@@ -2309,17 +2309,32 @@ pub(crate) fn lore_facts(name: &str) -> &'static [LoreFact] {
 pub(crate) fn selected_lore_facts(request: &LoreRequest) -> Vec<&'static LoreFact> {
     let Some(name) = request.name else { return Vec::new(); };
     let facts = lore_facts(name);
-    let focused = facts.iter().any(|fact| !fact.official() && fact.topics.iter().any(|topic| request.focus.contains(topic)));
+    let focused = facts.iter().any(|fact| {
+        fact.scope == LoreIntent::Story
+            && !fact.official()
+            && fact.topics.iter().any(|topic| request.focus.contains(topic))
+    });
+    let has_story = facts.iter().any(|fact| fact.scope == LoreIntent::Story);
     let mut selected = Vec::new();
     let mut actions = 0;
     for fact in facts {
         let applies = match request.intent {
             LoreIntent::Identity => fact.scope == LoreIntent::Identity,
             LoreIntent::Background => fact.scope != LoreIntent::Story,
-            LoreIntent::Story => fact.official() || (!focused || fact.topics.iter().any(|topic| request.focus.contains(topic))) && actions < 2,
+            LoreIntent::Story => {
+                if fact.scope != LoreIntent::Story {
+                    fact.official() || !has_story
+                } else {
+                    fact.official()
+                        || (!focused || fact.topics.iter().any(|topic| request.focus.contains(topic)))
+                            && actions < 2
+                }
+            }
         };
         if applies {
-            if !fact.official() { actions += 1; }
+            if fact.scope == LoreIntent::Story && !fact.official() {
+                actions += 1;
+            }
             selected.push(fact);
         }
     }
@@ -3060,6 +3075,50 @@ mod tests {
     }
 
     #[test]
+    fn embedded_lore_asset_covers_all_61_characters_and_story_selection_works() {
+        let entries = lore_entries();
+        assert_eq!(entries.len(), 61);
+        let mut seen = std::collections::HashSet::new();
+        for entry in entries {
+            assert!(seen.insert(entry.name.as_str()), "duplicate lore entry {}", entry.name);
+            assert!(character_card(&entry.name).is_some(), "missing card for {}", entry.name);
+            assert!(!entry.missing.trim().is_empty(), "empty missing note for {}", entry.name);
+            assert!(entry.facts.iter().any(|f| f.scope == LoreIntent::Identity), "missing identity for {}", entry.name);
+            assert!(entry.facts.iter().any(|f| f.scope == LoreIntent::Background), "missing background for {}", entry.name);
+            for fact in &entry.facts {
+                assert!(!fact.text.trim().is_empty(), "empty text for {}", entry.name);
+                assert!(!fact.sources.is_empty(), "empty sources for {}", entry.name);
+                for source in &fact.sources {
+                    assert!(
+                        source.url.starts_with("http://") || source.url.starts_with("https://"),
+                        "invalid url {} for {}",
+                        source.url,
+                        entry.name
+                    );
+                }
+            }
+        }
+
+        let jinxi_bg = resolve_lore_request("今汐的背景故事", &[], true).unwrap();
+        let jinxi_bg_ans = local_lore_answer(&jinxi_bg);
+        assert!(!jinxi_bg_ans.contains("【剧透】"), "{jinxi_bg_ans}");
+
+        let jinxi_story = resolve_lore_request("今汐在剧情里做了什么", &[], true).unwrap();
+        let jinxi_story_ans = local_lore_answer(&jinxi_story);
+        assert!(
+            jinxi_story_ans.contains("【剧透】") && jinxi_story_ans.contains("社区转述，任务原文待核"),
+            "{jinxi_story_ans}"
+        );
+
+        let baizhi_story = resolve_lore_request("白芷在剧情里做了什么", &[], true).unwrap();
+        let baizhi_story_ans = local_lore_answer(&baizhi_story);
+        assert!(
+            baizhi_story_ans.contains("华胥研究员") && baizhi_story_ans.contains("本地资料边界："),
+            "{baizhi_story_ans}"
+        );
+    }
+
+    #[test]
     fn lore_resolution_tracks_users_and_respects_subject_boundaries() {
         let recent = ["鸣潮这个叫做景燃的人。", "他在剧情里担任了什么角色？"];
         for q in ["背景故事。", "他的身世", "来历呢", "那他的剧情里面他扮演了什么角色？", "对呀，你帮我联网搜搜看呢。"] {
@@ -3111,7 +3170,7 @@ mod tests {
         assert_eq!(story.len(), 5);
         assert!(story.iter().any(|hit| hit.entry.source_tag.contains("官方公告梗概") && hit.entry.content.contains("幽客销残声")));
         assert_eq!(story.iter().filter(|hit| hit.entry.source_tag.contains("社区转述")).count(), 2);
-        assert!(context_rag_hits("鸣潮今汐的背景故事", &[], &BuildState::default(), 0).is_empty());
+        assert!(!context_rag_hits("鸣潮今汐的背景故事", &[], &BuildState::default(), 0).is_empty());
         assert!(!lore_detail("景燃来自梦州，是寻幽客，3.6版本实装。"));
         assert!(lore_detail("官方任务梗概描述寻幽客归来并与漂泊者会面。"));
     }

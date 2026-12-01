@@ -1,5 +1,1936 @@
 [
   {
+    "name": "忌炎",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "忌炎：瑝珑夜归军的领军者，心藏正义，雷厉风行，具有将风场化为青龙的异能力，一人之力可抵万军。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/忌炎 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/忌炎",
+            "quote": "瑝珑夜归军的领军者，心藏正义，雷厉风行，具有将风场化为青龙的异能力，一人之力可抵万军。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "瑝珑夜归军领军者，气动属性、长刃武器，共鸣能力凌风逐野。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/忌炎 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/忌炎",
+            "quote": "瑝珑夜归军领军者，气动属性、长刃武器，共鸣能力凌风逐野。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "瑝珑夜归军的领军者，心藏正义、雷厉风行，具有将风场化为青龙的异能力，一人之力可抵万军。具体领军剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "夜归军",
+          "领军者",
+          "正义",
+          "青龙",
+          "风场"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/忌炎 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/忌炎",
+            "quote": "瑝珑夜归军的领军者，心藏正义、雷厉风行，具有将风场化为青龙的异能力，一人之力可抵万军。具体领军剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "吟霖",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "吟霖：吟霖是天生的共鸣者，也曾是治安署的优秀巡尉。但现在却因为一起案件被消去了夜归身份，只能在暗处独自调查着潜藏的罪恶。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/吟霖 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/吟霖",
+            "quote": "吟霖是天生的共鸣者，也曾是治安署的优秀巡尉。但现在却因为一起案件被消去了夜归身份，只能在暗处独自调查着潜藏的罪恶。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "原瑝珑治安署巡尉，因案件被消去夜归身份，转入暗处追查罪恶。导电属性、音感仪武器，共鸣能力诛恶傀儡。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/吟霖 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/吟霖",
+            "quote": "吟霖是天生的共鸣者，也曾是治安署的优秀巡尉。但现在却因为一起案件被消去了夜归身份，只能在暗处独自调查着潜藏的罪恶。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "今汐",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "今汐：今令尹今汐，万丈天光被她化作点点辉芒，温柔地照亮人们的愿望。命运向她指明神灵的方向，但她脚下的道路，仍然通向人类的未来。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/今汐 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/今汐",
+            "quote": "今令尹今汐，万丈天光被她化作点点辉芒，温柔地照亮人们的愿望。命运向她指明神灵的方向，但她脚下的道路，仍然通向人类的未来。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "今令尹，属瑝珑，衍射属性、长刃武器，共鸣能力寒尽觉春生；幼年即现觉醒征兆、能与岁主「角」感应。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/今汐 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/今汐",
+            "quote": "今令尹，属瑝珑，衍射属性、长刃武器，共鸣能力寒尽觉春生；幼年即现觉醒征兆、能与岁主「角」感应。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "今令尹，把万丈天光化作点点辉芒，温柔照亮人们的愿望；命运向她指明神灵的方向，但她脚下的道路仍通向人类的未来。其频谱检验报告显示幼年即现觉醒征兆、能与岁主「角」互相感应，共鸣能力具有罕见的成长性。",
+        "spoiler": true,
+        "topics": [
+          "今令尹",
+          "岁主",
+          "角",
+          "天光",
+          "愿望"
+        ],
+        "sources": [
+          {
+            "title": "百度百科 · 今汐 角色经历（社区转述）",
+            "url": "https://baike.baidu.com/item/今汐",
+            "quote": "今令尹，把万丈天光化作点点辉芒，温柔照亮人们的愿望；命运向她指明神灵的方向，但她脚下的道路仍通向人类的未来。其频谱检验报告显示幼年即现觉醒征兆、能与岁主「角」互相感应，共鸣能力具有罕见的成长性。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "长离",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "长离：今州令尹参事，前明庭中政省长史。终生浴火，总有一日会将己身燃烧殆尽的策士。为达成心中夙愿，她将自己置于棋盘之上，尽可能地算得更远。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/长离 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/长离",
+            "quote": "今州令尹参事，前明庭中政省长史。终生浴火，总有一日会将己身燃烧殆尽的策士。为达成心中夙愿，她将自己置于棋盘之上，尽可能地算得更远。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "今州令尹参事、前明庭中政省长史，浴火策士。属瑝珑，热熔属性、迅刀武器，共鸣能力丹煌离火。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/长离 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/长离",
+            "quote": "今州令尹参事、前明庭中政省长史，浴火策士。属瑝珑，热熔属性、迅刀武器，共鸣能力丹煌离火。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "今州令尹参事、前明庭中政省长史；终生浴火，总有一日会将己身燃烧殆尽的策士，为达成心中夙愿将自己置于棋盘之上，尽可能地算得更远。具体朝堂剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "令尹参事",
+          "明庭",
+          "长史",
+          "策士",
+          "夙愿"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/长离 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/长离",
+            "quote": "今州令尹参事、前明庭中政省长史；终生浴火，总有一日会将己身燃烧殆尽的策士，为达成心中夙愿将自己置于棋盘之上，尽可能地算得更远。具体朝堂剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "折枝",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "折枝：鬻画维生的委托画师，忧思敏感，不善言辞，所思所想皆寄寓于画，笔下万物可幻化而出，惟妙惟肖。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/折枝 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/折枝",
+            "quote": "鬻画维生的委托画师，忧思敏感，不善言辞，所思所想皆寄寓于画，笔下万物可幻化而出，惟妙惟肖。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "以鬻画为生的委托画师，忧思敏感、寄情于画，笔下万物可化出。冷凝属性、音感仪武器，共鸣能力笔落春风，属瑝珑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/折枝 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/折枝",
+            "quote": "鬻画维生的委托画师，忧思敏感，不善言辞，所思所想皆寄寓于画，笔下万物可幻化而出，惟妙惟肖。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "相里要",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "相里要：今州华胥研究院首席研究员，最年轻的全科学者。为人温和明理，对机关术研究有独特的见解与执着的追求。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/相里要 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/相里要",
+            "quote": "今州华胥研究院首席研究员，最年轻的全科学者。为人温和明理，对机关术研究有独特的见解与执着的追求。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "今州华胥研究院首席研究员、最年轻全科学者，属瑝珑，导电属性、臂铠武器，共鸣能力万象解明。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/相里要 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/相里要",
+            "quote": "今州华胥研究院首席研究员、最年轻全科学者，属瑝珑，导电属性、臂铠武器，共鸣能力万象解明。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "今州华胥研究院首席研究员、最年轻的全科学者，为人温和明理，对机关术研究有独特见解与执着追求。具体研究院剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "华胥研究院",
+          "首席研究员",
+          "全科学者",
+          "机关术",
+          "今州"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/相里要 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/相里要",
+            "quote": "今州华胥研究院首席研究员、最年轻的全科学者，为人温和明理，对机关术研究有独特见解与执着追求。具体研究院剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "守岸人",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "守岸人：守岸人，黑海岸的守护者，这种程度的说明对她便已足够。至于渴望、羁绊、情感……除职责外她所拥有的一切，都丰满于与你相遇之后。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/守岸人 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/守岸人",
+            "quote": "守岸人，黑海岸的守护者，这种程度的说明对她便已足够。至于渴望、羁绊、情感……除职责外她所拥有的一切，都丰满于与你相遇之后。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "黑海岸的守护者，属黑海岸，衍射属性、音感仪武器，共鸣能力叙响织构。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/守岸人 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/守岸人",
+            "quote": "黑海岸的守护者，属黑海岸，衍射属性、音感仪武器，共鸣能力叙响织构。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "黑海岸的守护者，这一程度的说明对她便已足够；至于渴望、羁绊、情感，除职责外她所拥有的一切，都在与你相遇之后才丰满起来。具体守护经历待一手核。",
+        "spoiler": true,
+        "topics": [
+          "黑海岸",
+          "守护者",
+          "职责",
+          "羁绊",
+          "相遇"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/守岸人 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/守岸人",
+            "quote": "黑海岸的守护者，这一程度的说明对她便已足够；至于渴望、羁绊、情感，除职责外她所拥有的一切，都在与你相遇之后才丰满起来。具体守护经历待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "椿",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "椿：黑海岸的执花，自由随性、危险迷人的育种者。正在为黑海岸在索拉里斯各地旅行，寻找有潜力的人才。忠于自我，不遥望过去未来，只专注享受此时此刻的快乐。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/椿 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/椿",
+            "quote": "黑海岸的执花，自由随性、危险迷人的育种者。正在为黑海岸在索拉里斯各地旅行，寻找有潜力的人才。忠于自我，不遥望过去未来，只专注享受此时此刻的快乐。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "黑海岸执花与育种者，出游索拉里斯寻找人才。湮灭属性、迅刀武器，共鸣能力红椿盛放。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/椿 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/椿",
+            "quote": "黑海岸执花与育种者，出游索拉里斯寻找人才。湮灭属性、迅刀武器，共鸣能力红椿盛放。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "黑海岸的执花、自由随性且危险迷人的育种者，正为黑海岸在索拉里斯各地旅行寻找有潜力的人才；忠于自我，不遥望过去未来，只专注享受此时此刻的快乐。具体旅行经历待一手核。",
+        "spoiler": true,
+        "topics": [
+          "黑海岸",
+          "执花",
+          "育种者",
+          "旅行",
+          "人才"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/椿 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/椿",
+            "quote": "黑海岸的执花、自由随性且危险迷人的育种者，正为黑海岸在索拉里斯各地旅行寻找有潜力的人才；忠于自我，不遥望过去未来，只专注享受此时此刻的快乐。具体旅行经历待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "维里奈",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "维里奈：具有丰富植物知识储备的育种员维里奈，总是微笑，始终温柔，用她的治愈之力呵护每一个朋友，希望所有的花朵都拥有生命的奇迹。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/维里奈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/维里奈",
+            "quote": "具有丰富植物知识储备的育种员维里奈，总是微笑，始终温柔，用她的治愈之力呵护每一个朋友，希望所有的花朵都拥有生命的奇迹。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "新联邦的育种员，以治愈之力呵护朋友。衍射属性、音感仪武器，共鸣能力自然聆律，。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/维里奈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/维里奈",
+            "quote": "具有丰富植物知识储备的育种员维里奈，总是微笑，始终温柔，用她的治愈之力呵护每一个朋友，希望所有的花朵都拥有生命的奇迹。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "安可",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "安可：与黑白羊咩玩偶为伴的小女孩，黑海岸客卿安可，渴望用糖果、童话和幻想创造有着幸福结局的故事。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/安可 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/安可",
+            "quote": "与黑白羊咩玩偶为伴的小女孩，黑海岸客卿安可，渴望用糖果、童话和幻想创造有着幸福结局的故事。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "黑海岸客卿，与羊咩玩偶为伴，以糖果与幻想创造幸福故事。热熔属性、音感仪武器，共鸣能力数羊游戏。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/安可 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/安可",
+            "quote": "与黑白羊咩玩偶为伴的小女孩，黑海岸客卿安可，渴望用糖果、童话和幻想创造有着幸福结局的故事。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "卡卡罗",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "卡卡罗：跨国独立雇佣兵组织“幽灵猎犬”的团长，心狠手辣，睚眦必报。拥有召唤特殊残象进行协同攻击的手段。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/卡卡罗 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/卡卡罗",
+            "quote": "跨国独立雇佣兵组织“幽灵猎犬”的团长，心狠手辣，睚眦必报。拥有召唤特殊残象进行协同攻击的手段。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "「幽灵猎犬」雇佣兵团长，心狠手辣、能召唤特殊残象协同作战。导电属性、长刃武器，共鸣能力幻影猎兵，属新联邦。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/卡卡罗 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/卡卡罗",
+            "quote": "跨国独立雇佣兵组织“幽灵猎犬”的团长，心狠手辣，睚眦必报。拥有召唤特殊残象进行协同攻击的手段。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "凌阳",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "凌阳：今州瑞狮团成员，善良灵性的异族来客。热情开朗，勇敢正直，对人类抱有强烈的兴趣。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/凌阳 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/凌阳",
+            "quote": "今州瑞狮团成员，善良灵性的异族来客。热情开朗，勇敢正直，对人类抱有强烈的兴趣。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "今州瑞狮团成员、异族来客，热情勇敢、对人类抱有兴趣。冷凝属性、臂铠武器，共鸣能力凛冽斗气，属瑝珑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/凌阳 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/凌阳",
+            "quote": "今州瑞狮团成员，善良灵性的异族来客。热情开朗，勇敢正直，对人类抱有强烈的兴趣。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "鉴心",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "鉴心：一生只追求武术极致的道士，实力莫测、抱朴守一的风仪拳传人。拥有将周围环境气韵化为内在，形成涤净力场的能力。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/鉴心 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/鉴心",
+            "quote": "一生只追求武术极致的道士，实力莫测、抱朴守一的风仪拳传人。拥有将周围环境气韵化为内在，形成涤净力场的能力。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "追求武术极致的风仪拳传人，抱朴守一，能化环境气韵为涤净力场。气动属性、臂铠武器，共鸣能力涤除玄鉴，属瑝珑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/鉴心 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/鉴心",
+            "quote": "一生只追求武术极致的道士，实力莫测、抱朴守一的风仪拳传人。拥有将周围环境气韵化为内在，形成涤净力场的能力。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "白芷",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "白芷：白芷，主攻回音生态的华胥研究员。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/白芷 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/白芷",
+            "quote": "白芷，主攻回音生态的华胥研究员。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "华胥研究员，主攻回音生态；未能实现的愿望赋予她疗愈生命的能力，也是其毕生研究课题，。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/白芷 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/白芷",
+            "quote": "白芷，主攻回音生态的华胥研究员。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "珂莱塔",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "珂莱塔：莫塔里家族的二小姐，不被教条限制的艺术投资人。明面上，珂莱塔游走在交际与交易中，暗地里，她则为家族处理着不可明说的“麻烦”。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/珂莱塔 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/珂莱塔",
+            "quote": "莫塔里家族的二小姐，不被教条限制的艺术投资人。明面上，珂莱塔游走在交际与交易中，暗地里，她则为家族处理着不可明说的“麻烦”。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "莫塔里家族二小姐与艺术投资人，明面经营交际交易、暗中处理家族事务。冷凝属性、佩枪武器，共鸣能力向度重塑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/珂莱塔 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/珂莱塔",
+            "quote": "莫塔里家族二小姐与艺术投资人，明面经营交际交易、暗中处理家族事务。冷凝属性、佩枪武器，共鸣能力向度重塑。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "莫塔里家族二小姐与不被教条限制的艺术投资人；明面上游走于交际与交易，暗地里为家族处理不可明说的事务。她以自我为名，给予现实另一向度的重塑。具体家族剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "莫塔里家族",
+          "二小姐",
+          "艺术投资人",
+          "家族事务",
+          "重塑"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/珂莱塔 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/珂莱塔",
+            "quote": "莫塔里家族二小姐与不被教条限制的艺术投资人；明面上游走于交际与交易，暗地里为家族处理不可明说的事务。她以自我为名，给予现实另一向度的重塑。具体家族剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "洛可可",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "洛可可：愚人剧团副手、万能道具师兼即兴喜剧演员洛可可将剧团打理得井井有条。她随身携带的珍奇箱似乎装有整个世界。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/洛可可 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/洛可可",
+            "quote": "愚人剧团副手、万能道具师兼即兴喜剧演员洛可可将剧团打理得井井有条。她随身携带的珍奇箱似乎装有整个世界。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "愚人剧团副手、道具师与即兴演员，打理剧团、随身珍奇箱。湮灭属性、臂铠武器，共鸣能力箱中舞台。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/洛可可 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/洛可可",
+            "quote": "愚人剧团副手、万能道具师兼即兴喜剧演员洛可可将剧团打理得井井有条。她随身携带的珍奇箱似乎装有整个世界。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "菲比",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "菲比：隐海修会的教士菲比，友善而虔诚的圣职者少女，以纯粹之心修习，认真践行着身为教士的一切职责。她的祈祷恰如她手中的光芒，柔和明亮，为人们带来温暖与安宁。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/菲比 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/菲比",
+            "quote": "隐海修会的教士菲比，友善而虔诚的圣职者少女，以纯粹之心修习，认真践行着身为教士的一切职责。她的祈祷恰如她手中的光芒，柔和明亮，为人们带来温暖与安宁。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "属黎那汐塔隐海修会，友善虔诚的教士，以纯粹之心践行职责。衍射属性、音感仪武器，共鸣能力圣祈凝辉。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/菲比 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/菲比",
+            "quote": "属黎那汐塔隐海修会，友善虔诚的教士，以纯粹之心践行职责。衍射属性、音感仪武器，共鸣能力圣祈凝辉。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "隐海修会的教士，友善而虔诚的圣职者少女，以纯粹之心修习、认真践行教士职责；她的祈祷如手中光芒，柔和明亮，为人们带来温暖与安宁。具体教会剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "隐海修会",
+          "教士",
+          "虔诚",
+          "祈祷",
+          "圣职者"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/菲比 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/菲比",
+            "quote": "隐海修会的教士，友善而虔诚的圣职者少女，以纯粹之心修习、认真践行教士职责；她的祈祷如手中光芒，柔和明亮，为人们带来温暖与安宁。具体教会剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "布兰特",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "布兰特：黎那汐塔愚人剧团的剧团长布兰特，为人浪漫洒脱，多变生动。是剧团的主心骨和领袖。舞台之上，他为故事更换面具，为戏剧调整表情。但在舞台之下，他待人只凭一颗真心。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/布兰特 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/布兰特",
+            "quote": "黎那汐塔愚人剧团的剧团长布兰特，为人浪漫洒脱，多变生动。是剧团的主心骨和领袖。舞台之上，他为故事更换面具，为戏剧调整表情。但在舞台之下，他待人只凭一颗真心。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "黎那汐塔愚人剧团剧团长，浪漫洒脱、剧团主心骨。热熔属性、迅刀武器，共鸣能力戏焰领航。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/布兰特 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/布兰特",
+            "quote": "黎那汐塔愚人剧团剧团长，浪漫洒脱、剧团主心骨。热熔属性、迅刀武器，共鸣能力戏焰领航。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "黎那汐塔愚人剧团的剧团长，浪漫洒脱、多变生动，是剧团的主心骨与领袖；舞台上他为故事更换面具、调整表情，舞台下待人只凭一颗真心。具体剧团剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "愚人剧团",
+          "剧团长",
+          "浪漫",
+          "面具",
+          "真心"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/布兰特 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/布兰特",
+            "quote": "黎那汐塔愚人剧团的剧团长，浪漫洒脱、多变生动，是剧团的主心骨与领袖；舞台上他为故事更换面具、调整表情，舞台下待人只凭一颗真心。具体剧团剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "坎特蕾拉",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "坎特蕾拉：翡萨烈现任家主，「毒药」坎特蕾拉。神秘、高贵、美艳、剧毒……她居于山巅的冠冕，而山崖间流淌着的，都是由她编织的幻梦。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/坎特蕾拉 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/坎特蕾拉",
+            "quote": "翡萨烈现任家主，「毒药」坎特蕾拉。神秘、高贵、美艳、剧毒……她居于山巅的冠冕，而山崖间流淌着的，都是由她编织的幻梦。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "翡萨烈现任家主，人称「毒药」，神秘高贵剧毒。属黎那汐塔翡萨烈家族，湮灭属性、音感仪武器，共鸣能力海中梦。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/坎特蕾拉 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/坎特蕾拉",
+            "quote": "翡萨烈现任家主，人称「毒药」，神秘高贵剧毒。属黎那汐塔翡萨烈家族，湮灭属性、音感仪武器，共鸣能力海中梦。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "翡萨烈现任家主，人称「毒药」；神秘、高贵、美艳、剧毒，居于山巅的冠冕，而山崖间流淌的都是由她编织的幻梦。具体家族剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "翡萨烈",
+          "家主",
+          "毒药",
+          "幻梦",
+          "山巅"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/坎特蕾拉 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/坎特蕾拉",
+            "quote": "翡萨烈现任家主，人称「毒药」；神秘、高贵、美艳、剧毒，居于山巅的冠冕，而山崖间流淌的都是由她编织的幻梦。具体家族剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "赞妮",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "赞妮：埃弗拉德金库防卫科雇员，最佳员工称号的常年保持者。她为自己的业余时间做了无数种计划和安排，但事到如今，还是先想办法准时下班吧。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/赞妮 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/赞妮",
+            "quote": "埃弗拉德金库防卫科雇员，最佳员工称号的常年保持者。她为自己的业余时间做了无数种计划和安排，但事到如今，还是先想办法准时下班吧。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出生于黎那汐塔，属莫塔里家族，任埃弗拉德金库防卫科雇员。衍射属性、臂铠武器，共鸣能力光耀灼痕。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/赞妮 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/赞妮",
+            "quote": "出生于黎那汐塔，属莫塔里家族，任埃弗拉德金库防卫科雇员。衍射属性、臂铠武器，共鸣能力光耀灼痕。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "埃弗拉德金库防卫科雇员、常年保持最佳员工称号。据其员工档案自述，数年前曾遭遇一场蓄意袭击并身受重伤，在觉醒共鸣能力后击退袭击者；她为业余时间做了无数计划，但眼下最想的是准时下班。",
+        "spoiler": true,
+        "topics": [
+          "埃弗拉德金库",
+          "最佳员工",
+          "蓄意袭击",
+          "觉醒",
+          "准时下班"
+        ],
+        "sources": [
+          {
+            "title": "百度百科 · 赞妮 角色经历（社区转述）",
+            "url": "https://baike.baidu.com/item/赞妮",
+            "quote": "埃弗拉德金库防卫科雇员、常年保持最佳员工称号。据其员工档案自述，数年前曾遭遇一场蓄意袭击并身受重伤，在觉醒共鸣能力后击退袭击者；她为业余时间做了无数计划，但眼下最想的是准时下班。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "夏空",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "夏空：黎那汐塔的吟游诗人——夏空。她为神明而歌，也为平凡的人类而歌。她于旅途中记录着故事，传唱着故事。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/夏空 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/夏空",
+            "quote": "黎那汐塔的吟游诗人——夏空。她为神明而歌，也为平凡的人类而歌。她于旅途中记录着故事，传唱着故事。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "黎那汐塔吟游诗人，为神明与凡人歌唱、旅途记录传唱故事。气动属性、佩枪武器，共鸣能力律绘之诗，属拉古那。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/夏空 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/夏空",
+            "quote": "黎那汐塔的吟游诗人——夏空。她为神明而歌，也为平凡的人类而歌。她于旅途中记录着故事，传唱着故事。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "卡提希娅",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "卡提希娅：于黎那汐塔四处旅行的流浪骑士卡提希娅。她是曾经的圣女，是神之容器，是风潮之王。她曾被唤作芙露德莉斯，但现在，她只是一介自由自在的流浪骑士。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/卡提希娅 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/卡提希娅",
+            "quote": "于黎那汐塔四处旅行的流浪骑士卡提希娅。她是曾经的圣女，是神之容器，是风潮之王。她曾被唤作芙露德莉斯，但现在，她只是一介自由自在的流浪骑士。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出生于黎那汐塔，属拉古那，曾为圣女与神之容器芙露德莉斯，现为流浪骑士。气动属性、迅刀武器，共鸣能力暴风雨。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/卡提希娅 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/卡提希娅",
+            "quote": "出生于黎那汐塔，属拉古那，曾为圣女与神之容器芙露德莉斯，现为流浪骑士。气动属性、迅刀武器，共鸣能力暴风雨。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "在黎那汐塔四处旅行的流浪骑士，曾是圣女、神之容器与风潮之王，亦被唤作芙露德莉斯；如今她只是一介自由自在的流浪骑士。上述为其剧情身份与来历，具体主线行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "圣女",
+          "芙露德莉斯",
+          "风潮之王",
+          "流浪骑士",
+          "黎那汐塔"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/卡提希娅 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/卡提希娅",
+            "quote": "在黎那汐塔四处旅行的流浪骑士，曾是圣女、神之容器与风潮之王，亦被唤作芙露德莉斯；如今她只是一介自由自在的流浪骑士。上述为其剧情身份与来历，具体主线行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "露帕",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "露帕：七丘的角斗士，万众瞩目的明星选手。热情率直，如孤狼般具有野性的少女。若是能够一直享受竞技纯粹的快乐，露帕无畏在这赛场燃烧殆尽。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/露帕 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/露帕",
+            "quote": "七丘的角斗士，万众瞩目的明星选手。热情率直，如孤狼般具有野性的少女。若是能够一直享受竞技纯粹的快乐，露帕无畏在这赛场燃烧殆尽。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "七丘角斗士与明星选手，热情率直、野性如孤狼。热熔属性、长刃武器，共鸣能力噬火凶啸，属七丘。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/露帕 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/露帕",
+            "quote": "七丘的角斗士，万众瞩目的明星选手。热情率直，如孤狼般具有野性的少女。若是能够一直享受竞技纯粹的快乐，露帕无畏在这赛场燃烧",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "弗洛洛",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "弗洛洛：游走于生死之间的残星会会监，神秘而危险的指挥家……她沉默地挥舞指挥棒，手中调律频率演奏出的“灵魂”旋律，既可塑造美好的世界，也可唤来千军万马。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/弗洛洛 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/弗洛洛",
+            "quote": "游走于生死之间的残星会会监，神秘而危险的指挥家……她沉默地挥舞指挥棒，手中调律频率演奏出的“灵魂”旋律，既可塑造美好的世界，也可唤来千军万马。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "残星会会监，以指挥棒调律频率，神秘危险。湮灭属性、音感仪武器，共鸣能力重世的交响乐。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/弗洛洛 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/弗洛洛",
+            "quote": "残星会会监，以指挥棒调律频率，神秘危险。湮灭属性、音感仪武器，共鸣能力重世的交响乐。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "残星会会监，神秘而危险的指挥家，沉默地挥舞指挥棒，以调律频率演奏出的「灵魂」旋律，既可塑造美好的世界，也可唤来千军万马。上述为剧情身份与能力设定，具体任务行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "残星会",
+          "会监",
+          "指挥家",
+          "灵魂旋律",
+          "调律"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/弗洛洛 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/弗洛洛",
+            "quote": "残星会会监，神秘而危险的指挥家，沉默地挥舞指挥棒，以调律频率演奏出的「灵魂」旋律，既可塑造美好的世界，也可唤来千军万马。上述为剧情身份与能力设定，具体任务行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "奥古斯塔",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "奥古斯塔：七丘的现任总督。长照不灭的烈阳，所向披靡的旗帜。她来，她见，她征服。她高擎锋刃，等待着下一个挑战者，抑或是无可抗拒的命运。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/奥古斯塔 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/奥古斯塔",
+            "quote": "七丘的现任总督。长照不灭的烈阳，所向披靡的旗帜。她来，她见，她征服。她高擎锋刃，等待着下一个挑战者，抑或是无可抗拒的命运。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "七丘现任总督，导电属性、长刃武器，共鸣能力未曜的磁律；出生于黎那汐塔，属七丘。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/奥古斯塔 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/奥古斯塔",
+            "quote": "七丘现任总督，导电属性、长刃武器，共鸣能力未曜的磁律；出生于黎那汐塔，属七丘。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "七丘现任总督，如长照不灭的烈阳、所向披靡的旗帜；她来，她见，她征服，高擎锋刃等待下一个挑战者或无可抗拒的命运。具体主线行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "七丘",
+          "总督",
+          "烈阳",
+          "旗帜",
+          "挑战者"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/奥古斯塔 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/奥古斯塔",
+            "quote": "七丘现任总督，如长照不灭的烈阳、所向披靡的旗帜；她来，她见，她征服，高擎锋刃等待下一个挑战者或无可抗拒的命运。具体主线行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "尤诺",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "尤诺：她被命运以怎样的名义青睐，就被命运以怎样的方式裹挟。但她从未被打败，也不肯罢休。所以，看吧……看忤逆的谕女，因何不再回望，看万千因果之间，她如何以自己为唯一的解。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/尤诺 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/尤诺",
+            "quote": "她被命运以怎样的名义青睐，就被命运以怎样的方式裹挟。但她从未被打败，也不肯罢休。所以，看吧……看忤逆的谕女，因何不再回望，看万千因果之间，她如何以自己为唯一的解。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "属七丘的谕女，气动属性、臂铠武器，共鸣能力静滞、回环与更迭；出生于黎那汐塔。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/尤诺 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/尤诺",
+            "quote": "属七丘的谕女，气动属性、臂铠武器，共鸣能力静滞、回环与更迭；出生于黎那汐塔。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "七丘的谕女，被命运以怎样的名义青睐，就被命运以怎样的方式裹挟；但她从未被打败，也不肯罢休，最终不再回望，以自己为万千因果之间唯一的解。具体主线行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "谕女",
+          "七丘",
+          "命运",
+          "回环",
+          "更迭"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/尤诺 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/尤诺",
+            "quote": "七丘的谕女，被命运以怎样的名义青睐，就被命运以怎样的方式裹挟；但她从未被打败，也不肯罢休，最终不再回望，以自己为万千因果之间唯一的解。具体主线行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "嘉贝莉娜",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "嘉贝莉娜：外表冷峻，杀伐果断，于索拉里斯四处游猎的“猎魔人”，亦是人们口中“永火的恶魔”。如今正作为黑海岸的客卿活跃于世界各地。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/嘉贝莉娜 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/嘉贝莉娜",
+            "quote": "外表冷峻，杀伐果断，于索拉里斯四处游猎的“猎魔人”，亦是人们口中“永火的恶魔”。如今正作为黑海岸的客卿活跃于世界各地。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "四处游猎的「猎魔人」，人称「永火的恶魔」，现为黑海岸客卿。热熔属性、佩枪武器，共鸣能力炼狱。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/嘉贝莉娜 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/嘉贝莉娜",
+            "quote": "四处游猎的「猎魔人」，人称「永火的恶魔」，现为黑海岸客卿。热熔属性、佩枪武器，共鸣能力炼狱。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "外表冷峻、杀伐果断，在索拉里斯四处游猎的「猎魔人」，亦是人们口中的「永火的恶魔」，如今作为黑海岸的客卿活跃于世界各地。具体游猎经历待一手核。",
+        "spoiler": true,
+        "topics": [
+          "猎魔人",
+          "永火的恶魔",
+          "黑海岸",
+          "客卿",
+          "游猎"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/嘉贝莉娜 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/嘉贝莉娜",
+            "quote": "外表冷峻、杀伐果断，在索拉里斯四处游猎的「猎魔人」，亦是人们口中的「永火的恶魔」，如今作为黑海岸的客卿活跃于世界各地。具体游猎经历待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；背景以社区维基简介转述，剧情行动为社区转述并标待核；版本与倍率不作为官方事实。"
+  },
+  {
+    "name": "仇远",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "仇远：前明庭镇抚司千户，双眼失明的独行剑客。少时仇人无算，长时办差拿人，谁料蒙冤下狱，如今浪迹天涯。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/仇远 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/仇远",
+            "quote": "前明庭镇抚司千户，双眼失明的独行剑客。少时仇人无算，长时办差拿人，谁料蒙冤下狱，如今浪迹天涯。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "前明庭镇抚司千户、失明独行剑客，蒙冤下狱后浪迹天涯。气动属性、迅刀武器，共鸣能力藏锋于竹，属明庭。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/仇远 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/仇远",
+            "quote": "前明庭镇抚司千户，双眼失明的独行剑客。少时仇人无算，长时办差拿人，谁料蒙冤下狱，如今浪迹天涯。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "朽叶千咲",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "朽叶千咲：朽叶千咲，游戏《鸣潮》中的角色。该角色为湮灭属性长刃使用者，首次登场于2.8版本，所属阵营为星炬学院。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "百度百科 · 朽叶千咲（社区转述）",
+            "url": "https://baike.baidu.com/item/朽叶千咲",
+            "quote": "朽叶千咲，游戏《鸣潮》中的角色。该角色为湮灭属性长刃使用者，首次登场于2.8版本，所属阵营为星炬学院。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出生于苇原新穗波市，为星炬学院工学部学员、结构解析学优等生；湮灭属性、长刃武器，异能力解弦之眼。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "百度百科 · 朽叶千咲（社区转述）",
+            "url": "https://baike.baidu.com/item/朽叶千咲",
+            "quote": "朽叶千咲，游戏《鸣潮》中的角色。该角色为湮灭属性长刃使用者，首次登场于2.8版本，所属阵营为星炬学院。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "社区百科转述其15岁觉醒共鸣后遭遇歧视、16岁入星炬学院、18岁被困旧穗波市索诺拉时间循环，后与漂泊者破解虹音塔；详细任务稿待核。",
+        "spoiler": true,
+        "sources": [
+          {
+            "title": "百度百科 · 朽叶千咲（社区转述）",
+            "url": "https://baike.baidu.com/item/朽叶千咲",
+            "quote": "社区百科转述其15岁觉醒共鸣后遭遇歧视、16岁入星炬学院、18岁被困旧穗波市索诺拉时间循环，后与漂泊者破解虹音塔；详细任务稿待核。",
+            "quote_kind": "pack_summary"
+          }
+        ],
+        "topics": [
+          "星炬学院",
+          "索诺拉",
+          "穗波市",
+          "解弦之眼",
+          "时间循环"
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "琳奈",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "琳奈：星炬学院的预科学生，个性张扬的外表下充满活力与力量。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/琳奈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/琳奈",
+            "quote": "星炬学院的预科学生，个性张扬的外表下充满活力与力量。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "星炬学院预科学生，张扬外表下充满活力力量，天生对可见光敏感。衍射属性、佩枪武器，共鸣能力折光溢彩，属新联邦。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/琳奈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/琳奈",
+            "quote": "星炬学院的预科学生，个性张扬的外表下充满活力与力量。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "莫宁",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "莫宁：深空联合研究院的工程师莫宁，同时在星炬学院隧者工学部担任教授。使用人造的双腿踏足大地，而心中是璀璨群星。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/莫宁 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/莫宁",
+            "quote": "深空联合研究院的工程师莫宁，同时在星炬学院隧者工学部担任教授。使用人造的双腿踏足大地，而心中是璀璨群星。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "深空联合研究院工程师、星炬学院隧者工学部教授，以义肢行走、心向群星。热熔属性、长刃武器，共鸣能力星枢演构。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/莫宁 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/莫宁",
+            "quote": "深空联合研究院的工程师莫宁，同时在星炬学院隧者工学部担任教授。使用人造的双腿踏足大地，而心中是璀璨群星。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "爱弥斯",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "爱弥斯：星炬学院拉贝尔学部的隧者适格者，如今已成为在星海轻歌的电子幽灵。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/爱弥斯 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/爱弥斯",
+            "quote": "星炬学院拉贝尔学部的隧者适格者，如今已成为在星海轻歌的电子幽灵。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出生于拉海洛，属星炬学院，为隧者适格者；曾身为人类的记录已成电子幽灵。热熔属性、迅刀武器，共鸣能力长航的星辉。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/爱弥斯 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/爱弥斯",
+            "quote": "出生于拉海洛，属星炬学院，为隧者适格者；曾身为人类的记录已成电子幽灵。热熔属性、迅刀武器，共鸣能力长航的星辉。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "星炬学院隧者适格者，別名「飞行雪绒」，曾以歌声开歌友会，西格莉卡很喜欢她的歌。3.1「赠予雪中的你」中作为新角色登场；社区剧情解读称她为救漂泊者也完成自救而献祭，此后成为无人可见的电子幽灵，陆·赫斯评价她执拗地像在与命运较劲。",
+        "spoiler": true,
+        "topics": [
+          "隧者",
+          "飞行雪绒",
+          "献祭",
+          "电子幽灵",
+          "歌友会"
+        ],
+        "sources": [
+          {
+            "title": "百度百科 · 爱弥斯 角色经历（社区转述）",
+            "url": "https://baike.baidu.com/item/爱弥斯",
+            "quote": "星炬学院隧者适格者，別名「飞行雪绒」，曾以歌声开歌友会，西格莉卡很喜欢她的歌。3.1「赠予雪中的你」中作为新角色登场；社区剧情解读称她为救漂泊者也完成自救而献祭，此后成为无人可见的电子幽灵，陆·赫斯评价她执拗地像在与命运较劲。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "陆·赫斯",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "陆·赫斯：星炬学院共鸣医疗科的主执校医。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/陆·赫斯 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/陆·赫斯",
+            "quote": "星炬学院共鸣医疗科的主执校医。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出生于新联邦，属星炬学院，任共鸣医疗科主执校医。衍射属性、臂铠武器，共鸣能力相态转化。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/陆·赫斯 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/陆·赫斯",
+            "quote": "出生于新联邦，属星炬学院，任共鸣医疗科主执校医。衍射属性、臂铠武器，共鸣能力相态转化。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "星炬学院校医兼心理医生，温和阳光，常被称为「会发光的校医」。3.1 主线中扮演「调节剂」般的角色；幕间「日光落处」里，冰原之旅后漂泊者为推进隧者计划到校医室详谈，他向漂泊者揭示了残星会的相关信息。他幼年留下无法愈合的伤口，曾被当作医疗实验品，仍选择剖开暗面、直面真相。",
+        "spoiler": true,
+        "topics": [
+          "校医",
+          "心理医生",
+          "日光落处",
+          "残星会",
+          "真相"
+        ],
+        "sources": [
+          {
+            "title": "百度百科 · 陆·赫斯 角色经历（社区转述）",
+            "url": "https://baike.baidu.com/item/陆·赫斯",
+            "quote": "星炬学院校医兼心理医生，温和阳光，常被称为「会发光的校医」。3.1 主线中扮演「调节剂」般的角色；幕间「日光落处」里，冰原之旅后漂泊者为推进隧者计划到校医室详谈，他向漂泊者揭示了残星会的相关信息。他幼年留下无法愈合的伤口，曾被当作医疗实验品，仍选择剖开暗面、直面真相。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "西格莉卡",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "西格莉卡：星炬学院的学生西格莉卡，罗伊符文的共鸣者。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/西格莉卡 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/西格莉卡",
+            "quote": "星炬学院的学生西格莉卡，罗伊符文的共鸣者。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出生于拉海洛，属罗伊族，为星炬学院学生与罗伊符文共鸣者。气动属性、臂铠武器，共鸣能力语义解现。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/西格莉卡 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/西格莉卡",
+            "quote": "出生于拉海洛，属罗伊族，为星炬学院学生与罗伊符文共鸣者。气动属性、臂铠武器，共鸣能力语义解现。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "3.1 初登场时，漂泊者目睹她与电子幽灵「小爱」对话，并在陆·赫斯的医务室遇见做完心理咨询后蹦跳离开的她。3.2 因卜卜发布的谜题与自身对符文解读的焦虑，她与漂泊者进入由学院师生共鸣力形成的特殊空间「暗面」调查，经历演算失误与旁人议论后仍自我鼓励，最终接受自身不完美、坚定继续做秘日六席候选人。",
+        "spoiler": true,
+        "topics": [
+          "暗面",
+          "昭日者",
+          "秘日六席",
+          "心理咨询",
+          "小爱"
+        ],
+        "sources": [
+          {
+            "title": "百度百科 · 西格莉卡 角色经历（社区转述）",
+            "url": "https://baike.baidu.com/item/西格莉卡",
+            "quote": "3.1 初登场时，漂泊者目睹她与电子幽灵「小爱」对话，并在陆·赫斯的医务室遇见做完心理咨询后蹦跳离开的她。3.2 因卜卜发布的谜题与自身对符文解读的焦虑，她与漂泊者进入由学院师生共鸣力形成的特殊空间「暗面」调查，经历演算失误与旁人议论后仍自我鼓励，最终接受自身不完美、坚定继续做秘日六席候选人。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "绯雪",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "绯雪：来自苇原的灼樱巫女，现今以特别对策组唯一成员的身份在拉海洛停留。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/绯雪 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/绯雪",
+            "quote": "来自苇原的灼樱巫女，现今以特别对策组唯一成员的身份在拉海洛停留。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出生于苇原，为灼樱巫女，现以特别对策组唯一成员身份停留拉海洛。冷凝属性、迅刀武器，共鸣能力预求身。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/绯雪 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/绯雪",
+            "quote": "出生于苇原，为灼樱巫女，现以特别对策组唯一成员身份停留拉海洛。冷凝属性、迅刀武器，共鸣能力预求身。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "来自苇原的灼樱巫女，现今以特别对策组唯一成员的身份在拉海洛停留；其共鸣能力名为「预求身」。社区资料未见其具体主线行动，仅能确认上述来历与所属。",
+        "spoiler": true,
+        "topics": [
+          "苇原",
+          "灼樱巫女",
+          "特别对策组",
+          "拉海洛"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/绯雪 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/绯雪",
+            "quote": "来自苇原的灼樱巫女，现今以特别对策组唯一成员的身份在拉海洛停留；其共鸣能力名为「预求身」。社区资料未见其具体主线行动，仅能确认上述来历与所属。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "达妮娅",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "达妮娅：星炬学院虚质科学部学生，终日懒散摸鱼打瞌睡。出席过绝大多数学生活动，常用“温柔”的笑容面对大家。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/达妮娅 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/达妮娅",
+            "quote": "星炬学院虚质科学部学生，终日懒散摸鱼打瞌睡。出席过绝大多数学生活动，常用“温柔”的笑容面对大家。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "星炬学院虚质科学部学生，懒散打瞌睡却常出席活动、以温柔笑容待人。热熔属性、音感仪武器，共鸣能力泡影视阈，属残星会。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/达妮娅 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/达妮娅",
+            "quote": "星炬学院虚质科学部学生，终日懒散摸鱼打瞌睡。出席过绝大多数学生活动，常用“温柔”的笑容面对大家。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "洛瑟菈",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "洛瑟菈：星炬学院的校长洛瑟菈，脚踏实地的理想主义者，默默守护学生，见证他们挑战天空。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/洛瑟菈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/洛瑟菈",
+            "quote": "星炬学院的校长洛瑟菈，脚踏实地的理想主义者，默默守护学生，见证他们挑战天空。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "星炬学院校长、脚踏实地的理想主义者，守护学生、见证其挑战天空。冷凝属性、音感仪武器，共鸣能力记忆宫殿，属新联邦。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/洛瑟菈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/洛瑟菈",
+            "quote": "星炬学院的校长洛瑟菈，脚踏实地的理想主义者，默默守护学生，见证他们挑战天空。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "露西",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "露西：来自夜之城的边缘行者，在团队中承担着黑客的职能。心怀秘密的她不愿与他人深交，即使是与她同行的人也鲜少知道她的过去。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/露西 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/露西",
+            "quote": "来自夜之城的边缘行者，在团队中承担着黑客的职能。心怀秘密的她不愿与他人深交，即使是与她同行的人也鲜少知道她的过去。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "来自夜之城的边缘行者，在团队中担任黑客，出身与所属未公开。衍射属性、佩枪武器，共鸣能力异域骇入。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/露西 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/露西",
+            "quote": "来自夜之城的边缘行者，在团队中担任黑客，出身与所属未公开。衍射属性、佩枪武器，共鸣能力异域骇入。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "来自夜之城的边缘行者，在团队中承担黑客职能，心怀秘密、不愿与他人深交，同行者也鲜少知道她的过去。与露西同为边缘行者的丽贝卡行事风格与之截然相反；二人构成赛博联动的搭档关系。具体联动剧情行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "夜之城",
+          "边缘行者",
+          "黑客",
+          "丽贝卡",
+          "秘密"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/露西 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/露西",
+            "quote": "来自夜之城的边缘行者，在团队中承担黑客职能，心怀秘密、不愿与他人深交，同行者也鲜少知道她的过去。与露西同为边缘行者的丽贝卡行事风格与之截然相反；二人构成赛博联动的搭档关系。具体联动剧情行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "丽贝卡",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "丽贝卡：与露西同为边缘行者，但在行事风格上二人却截然不同。情绪反复无常的她乐意用手中的霰弹枪帮你解决任何麻烦。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/丽贝卡 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/丽贝卡",
+            "quote": "与露西同为边缘行者，但在行事风格上二人却截然不同。情绪反复无常的她乐意用手中的霰弹枪帮你解决任何麻烦。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "与露西同为边缘行者，行事风格迥异，情绪反复、以霰弹枪解决麻烦。导电属性、佩枪武器，共鸣能力怒枪破魇。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/丽贝卡 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/丽贝卡",
+            "quote": "与露西同为边缘行者，但在行事风格上二人却截然不同。情绪反复无常的她乐意用手中的霰弹枪帮你解决任何麻烦。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "秧秧·玄翎",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "秧秧·玄翎：明庭出身的音乐世家二小姐，温柔坚强、纯粹浪漫，仗剑行义。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/秧秧·玄翎 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/秧秧·玄翎",
+            "quote": "明庭出身的音乐世家二小姐，温柔坚强、纯粹浪漫，仗剑行义。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "出身明庭音乐世家，为能与流息沟通的「祀声之人」；原今州夜归踏白，现暂代玄方城后玄骑使。湮灭属性、迅刀武器，共鸣能力苍翎响远音。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/秧秧·玄翎 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/秧秧·玄翎",
+            "quote": "出身明庭音乐世家，为能与流息沟通的「祀声之人」；原今州夜归踏白，现暂代玄方城后玄骑使。湮灭属性、迅刀武器，共鸣能力苍翎响",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "剧情上是四星秧秧历经玄方城危机后的成长形态；3.5 主线围绕其身份与使命展开，社区转述其共鸣能力在危机中完成质变。",
+        "spoiler": true,
+        "sources": [
+          {
+            "title": "百度百科 · 秧秧·玄翎（社区转述）",
+            "url": "https://baike.baidu.com/item/秧秧·玄翎",
+            "quote": "剧情上是四星秧秧历经玄方城危机后的成长形态；3.5 主线围绕其身份与使命展开，社区转述其共鸣能力在危机中完成质变。",
+            "quote_kind": "pack_summary"
+          }
+        ],
+        "topics": [
+          "成长",
+          "蜕变",
+          "玄方城",
+          "祀声之人",
+          "玄翎"
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "穗穗",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "穗穗：出身明庭的世家大小姐，昭明商会的年轻理事。以水扇牵丝，以商道成锦，手中无刀剑，亦能织就人间太平。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/穗穗 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/穗穗",
+            "quote": "出身明庭的世家大小姐，昭明商会的年轻理事。以水扇牵丝，以商道成锦，手中无刀剑，亦能织就人间太平。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "明庭世家大小姐、昭明商会年轻理事，以水扇与商道织就太平，是秧秧的姐姐。冷凝属性、音感仪武器，共鸣能力宴江山，属瑝珑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/穗穗 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/穗穗",
+            "quote": "出身明庭的世家大小姐，昭明商会的年轻理事。以水扇牵丝，以商道成锦，手中无刀剑，亦能织就人间太平。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "清宵",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "清宵：隐世剑修，挂名玄方城镇玄司骑，为人清冷疏离，淡漠无情，琴剑双绝。她亦是世人口中的“剑仙”，执剑护佑一方山河，岁月悠长，寒芒如初。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/清宵 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/清宵",
+            "quote": "隐世剑修，挂名玄方城镇玄司骑，为人清冷疏离，淡漠无情，琴剑双绝。她亦是世人口中的“剑仙”，执剑护佑一方山河，岁月悠长，寒芒如初。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "隐世剑修，挂名玄方城镇玄司骑，世称「剑仙」；出生于瑝珑，属军策府。气动属性、迅刀武器，共鸣能力天地弦心剑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/清宵 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/清宵",
+            "quote": "隐世剑修，挂名玄方城镇玄司骑，世称「剑仙」；出生于瑝珑，属军策府。气动属性、迅刀武器，共鸣能力天地弦心剑。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "官方3.6主线第四章第三幕「烟云幽远心剑鸣」以其为核心；社区转述她数百年守护玄方地界，并与景燃师父相识、曾为其算卦。",
+        "spoiler": true,
+        "sources": [
+          {
+            "title": "百度百科 · 清宵（社区转述）",
+            "url": "https://baike.baidu.com/item/清宵",
+            "quote": "官方3.6主线第四章第三幕「烟云幽远心剑鸣」以其为核心；社区转述她数百年守护玄方地界，并与景燃师父相识、曾为其算卦。",
+            "quote_kind": "pack_summary"
+          }
+        ],
+        "topics": [
+          "剑仙",
+          "玄司骑",
+          "守护",
+          "清宵",
+          "玄方"
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
     "name": "景燃",
     "facts": [
       {
@@ -133,5 +2064,638 @@
       }
     ],
     "missing": "尚未取得完整任务正文；已收录行动中的社区转述不等于官方逐字任务稿，详细身世、准确物件名称与时间线仍待核对。"
+  },
+  {
+    "name": "心",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "心：岁主「心」，梦州文明的引导者。情感丰沛，好尘世喜乐，于百工熙攘、万象流转之中，长守人间烟火不息。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/心 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/心",
+            "quote": "岁主「心」，梦州文明的引导者。情感丰沛，好尘世喜乐，于百工熙攘、万象流转之中，长守人间烟火不息。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "梦州的岁主与文明引导者，属梦州边庭；导电属性、音感仪武器，共鸣能力万相分形。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/心 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/心",
+            "quote": "梦州的岁主与文明引导者，属梦州边庭；导电属性、音感仪武器，共鸣能力万相分形。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "story",
+        "kind": "community_retelling",
+        "text": "梦州的岁主与文明引导者，社区常称「心月狐」；情感丰沛、好尘世喜乐，于百工熙攘与万象流转中长守人间烟火。同奏与电磁双模态为其剧情设定中的能力面向，具体任务行动待一手核。",
+        "spoiler": true,
+        "topics": [
+          "岁主",
+          "梦州",
+          "心月狐",
+          "文明引导者",
+          "人间烟火"
+        ],
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/心 简介与角色故事（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/心",
+            "quote": "梦州的岁主与文明引导者，社区常称「心月狐」；情感丰沛、好尘世喜乐，于百工熙攘与万象流转中长守人间烟火。同奏与电磁双模态为其剧情设定中的能力面向，具体任务行动待一手核。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字任务稿未收录；仅以社区维基/百科对简介与背景作转述，剧情行动为社区转述并标待核。精确倍率、时间线与版本口径不作为官方事实。"
+  },
+  {
+    "name": "锁暝",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "锁暝：梦州华亭人。为解故乡「恶瘴」之厄，身为契主，创立禁锁十契；后奉「岁主」之命，任职州监，执掌谛天鉴，护佑梦州。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/锁暝 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/锁暝",
+            "quote": "梦州华亭人。为解故乡「恶瘴」之厄，身为契主，创立禁锁十契；后奉「岁主」之命，任职州监，执掌谛天鉴，护佑梦州。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "梦州华亭人，为解恶瘴之厄创立禁锁十契，后奉岁主之命任州监执掌谛天鉴。导电属性、迅刀武器，共鸣能力十重契。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/锁暝 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/锁暝",
+            "quote": "梦州华亭人。为解故乡「恶瘴」之厄，身为契主，创立禁锁十契；后奉「岁主」之命，任职州监，执掌谛天鉴，护佑梦州。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "莉莉",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "莉莉：被卷进联邦城共鸣者战争的调香师少女，因特殊的共鸣能力，在战争中成为了一名心理疗愈师。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/莉莉 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/莉莉",
+            "quote": "被卷进联邦城共鸣者战争的调香师少女，因特殊的共鸣能力，在战争中成为了一名心理疗愈师。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "联邦城共鸣者战争中的调香师少女，以特殊能力成为心理疗愈师、尽力拯救眼前之人。衍射属性、佩枪武器，共鸣能力绮梦织香，属克洛瑞德医师联盟。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/莉莉 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/莉莉",
+            "quote": "被卷进联邦城共鸣者战争的调香师少女，因特殊的共鸣能力，在战争中成为了一名心理疗愈师。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "漂泊者·衍射",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "漂泊者·衍射：漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "衍射形态对应其早期觉醒的迅刀共鸣，与在今州及荒野的旅途相关；社区资料将其归入与光噪相关的频率感知脉络，具体觉醒节点待一手核。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "漂泊者·湮灭",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "漂泊者·湮灭：漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "湮灭形态对应其在今州对抗残象与暗流相关事件后的共鸣深化，社区资料称其由此获得另一种迅刀形态；具体任务节点待一手核。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "漂泊者·气动",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "漂泊者·气动：漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "气动形态与其在今州及荒野的旅途相关，社区资料将其与风蚀及治疗性的频率调和联系起来；具体觉醒节点待一手核。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "漂泊者·导电",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "漂泊者·导电：漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "导电形态于3.5版本第四章第二幕「玄翎振壑定澜音」后解锁，社区资料称其可把已掌握的衍射、湮灭、气动属性融合运用；具体章程待一手核。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/漂泊者（社区转述，主角身世底稿）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/漂泊者",
+            "quote": "漂泊者是《鸣潮》的主角，因「悲鸣」失去记忆后在索拉里斯苏醒，踏上寻找身世与共鸣真相的旅途。",
+            "quote_kind": "pack_summary"
+          }
+        ]
+      }
+    ],
+    "missing": "官方逐字角色档案未逐条核对，背景以社区维基简介转述；仅作轻量身份与来历，不展开长主线。精确细节与版本口径待核。"
+  },
+  {
+    "name": "秋水",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "秋水：秋水，如大雾一般令人捉摸不透。在雾的一面，他是笑脸相迎的情报商人，而另一面又与黑海岸有千丝万缕的联系。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/秋水 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/秋水",
+            "quote": "秋水，如大雾一般令人捉摸不透。在雾的一面，他是笑脸相迎的情报商人，而另一面又与黑海岸有千丝万缕的联系。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "情报商人，笑脸迎人却令人捉摸不透，与黑海岸有千丝万缕联系，只要出价合适便能买到情报。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/秋水 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/秋水",
+            "quote": "秋水，如大雾一般令人捉摸不透。在雾的一面，他是笑脸相迎的情报商人，而另一面又与黑海岸有千丝万缕的联系",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "莫特斐",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "莫特斐：华胥研究院安全科成员，黑石应用领域专家，拥有将积压的情绪凝聚成火焰的能力。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/莫特斐 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/莫特斐",
+            "quote": "华胥研究院安全科成员，黑石应用领域专家，拥有将积压的情绪凝聚成火焰的能力。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "华胥研究院安全科成员、黑石应用专家，能把积压情绪凝成火焰，属瑝珑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/莫特斐 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/莫特斐",
+            "quote": "华胥研究院安全科成员，黑石应用领域专家，拥有将积压的情绪凝聚成火焰的能力。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "丹瑾",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "丹瑾：游侠丹瑾，能将自身血液凝结成绯色的复仇之刃。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/丹瑾 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/丹瑾",
+            "quote": "游侠丹瑾，能将自身血液凝结成绯色的复仇之刃。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "游侠，能凝结血液为绯色复仇之刃，执刃明是非、灭贼寇、走天涯。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/丹瑾 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/丹瑾",
+            "quote": "游侠丹瑾，能将自身血液凝结成绯色的复仇之刃。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "炽霞",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "炽霞：今巡尉炽霞，她的热情就像燃不尽的炽火，永远活力满满地跃动在今州的大街小巷。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/炽霞 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/炽霞",
+            "quote": "今巡尉炽霞，她的热情就像燃不尽的炽火，永远活力满满地跃动在今州的大街小巷。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "今州巡尉，永远活力满满，能把热情化作子弹倾泻而出，属瑝珑。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/炽霞 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/炽霞",
+            "quote": "今巡尉炽霞，她的热情就像燃不尽的炽火，永远活力满满地跃动在今州的大街小巷。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "散华",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "散华：隶属于今州边庭的令尹近卫，散华。曾是带来灾难、可洞穿世间万物的修罗，如今将肆虐风雪化为守护的力量。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/散华 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/散华",
+            "quote": "隶属于今州边庭的令尹近卫，散华。曾是带来灾难、可洞穿世间万物的修罗，如今将肆虐风雪化为守护的力量。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "今州边庭令尹近卫，曾是带来灾难的修罗，如今把风雪化为守护之力，寡言的守护者。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/散华 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/散华",
+            "quote": "隶属于今州边庭的令尹近卫，散华。曾是带来灾难、可洞穿世间万物的修罗，如今将肆虐风雪化为守护的力量。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "渊武",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "渊武：拳馆老板，举止谦和有礼，行事松弛自如。既精通雷煌拳术，又深谙养生之道。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/渊武 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/渊武",
+            "quote": "拳馆老板，举止谦和有礼，行事松弛自如。既精通雷煌拳术，又深谙养生之道。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "拳馆老板，谦和松弛，精通雷煌拳术与养生之道，儒雅随和中有恰到好处的力量感。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/渊武 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/渊武",
+            "quote": "拳馆老板，举止谦和有礼，行事松弛自如。既精通雷煌拳术，又深谙养生之道。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "秧秧",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "秧秧：夜归下设临时调查员，秧秧。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/秧秧 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/秧秧",
+            "quote": "夜归下设临时调查员，秧秧。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "今州夜归临时调查员，受家境庇护成长的少女，如今努力成为保护他人的力量；能与飞鸟沟通，是四星秧秧，与五星秧秧·玄翎为同一人不同成长阶段。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/秧秧 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/秧秧",
+            "quote": "夜归下设临时调查员，秧秧。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "桃祈",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "桃祈：天工边防事务的负责人，平时慵懒的她，却总能可靠地解决问题。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/桃祈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/桃祈",
+            "quote": "天工边防事务的负责人，平时慵懒的她，却总能可靠地解决问题。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "天工边防事务负责人，平时慵懒却可靠，守护他人的愿望汇聚为屏障、屹立今州城前。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/桃祈 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/桃祈",
+            "quote": "天工边防事务的负责人，平时慵懒的她，却总能可靠地解决问题。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "釉瑚",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "釉瑚：伶牙俐齿、古灵精怪的鉴宝师。能随口作出打油诗，把鉴宝结论说得妙趣横生、头头是道。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/釉瑚 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/釉瑚",
+            "quote": "伶牙俐齿、古灵精怪的鉴宝师。能随口作出打油诗，把鉴宝结论说得妙趣横生、头头是道。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "古灵精怪的鉴宝师，能随口作打油诗、妙趣横生地说鉴宝结论，在街头摆摊让古物流向珍爱之人。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/釉瑚 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/釉瑚",
+            "quote": "伶牙俐齿、古灵精怪的鉴宝师。能随口作出打油诗，把鉴宝结论说得妙趣横生、头头是道。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "灯灯",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "灯灯：呜呜物流的领航员，运输队的小组长。出身越州的山中村落，真诚热情，如小太阳般照耀着他人的质朴少女。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/灯灯 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/灯灯",
+            "quote": "呜呜物流的领航员，运输队的小组长。出身越州的山中村落，真诚热情，如小太阳般照耀着他人的质朴少女。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "呜呜物流领航员、运输队小组长，出身越州山中村落，真诚热情如小太阳。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/灯灯 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/灯灯",
+            "quote": "呜呜物流的领航员，运输队的小组长。出身越州的山中村落，真诚热情，如小太阳般照耀着他人的质朴少女。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
+  },
+  {
+    "name": "卜灵",
+    "facts": [
+      {
+        "scope": "identity",
+        "kind": "community_retelling",
+        "text": "卜灵：瑝珑梦州方士，黑海岸客卿，风水大师，论坛冲浪高手。豁达开朗，云游四方，卜卦算命，万事皆灵。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/卜灵 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/卜灵",
+            "quote": "瑝珑梦州方士，黑海岸客卿，风水大师，论坛冲浪高手。豁达开朗，云游四方，卜卦算命，万事皆灵。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      },
+      {
+        "scope": "background",
+        "kind": "community_retelling",
+        "text": "瑝珑梦州方士、黑海岸客卿与风水大师，豁达开朗、云游四方、卜卦算命，属黑海岸。",
+        "spoiler": false,
+        "sources": [
+          {
+            "title": "BWIKI 共鸣者/卜灵 简介（社区转述）",
+            "url": "https://wiki.biligame.com/wutheringwaves/共鸣者/卜灵",
+            "quote": "瑝珑梦州方士，黑海岸客卿，风水大师，论坛冲浪高手。豁达开朗，云游四方，卜卦算命，万事皆灵。",
+            "quote_kind": "verbatim"
+          }
+        ]
+      }
+    ],
+    "missing": "四星极简档，仅身份与职责，官方逐字档案未逐条核对；简介为社区维基转述，细节待核。"
   }
 ]
