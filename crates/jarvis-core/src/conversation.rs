@@ -110,11 +110,16 @@ impl ConversationMemory {
     }
 
     pub(crate) fn history(&self, scope: &ConversationScope) -> Vec<ChatTurn> {
+        self.history_since(scope, 0)
+    }
+
+    /// Narrative pronouns must not revive a named character from an old saved conversation.
+    pub(crate) fn history_since(&self, scope: &ConversationScope, since_ms: u64) -> Vec<ChatTurn> {
         let mut context: Vec<_> = self
             .turns
             .iter()
             .rev()
-            .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope))
+            .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope) && turn.timestamp_ms >= since_ms)
             .take(CONTEXT_TURNS)
             .map(|turn| ChatTurn {
                 user: turn.question.clone(),
@@ -131,6 +136,17 @@ impl ConversationMemory {
             .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope))
             .take(CONTEXT_TURNS)
             .count()
+    }
+
+    /// Only scoped, recent turns with attached citations can supply reusable factual evidence.
+    pub(crate) fn sourced_history_since(&self, scope: &ConversationScope, since_ms: u64) -> Vec<(ChatTurn, Vec<NewsReference>)> {
+        let mut turns: Vec<_> = self.turns.iter().rev()
+            .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope) && turn.timestamp_ms >= since_ms)
+            .take(CONTEXT_TURNS)
+            .map(|turn| (ChatTurn { user: turn.question.clone(), assistant: turn.answer.clone() }, turn.news_references.clone()))
+            .collect();
+        turns.reverse();
+        turns
     }
 
     pub(crate) fn restored_records(&self) -> Vec<QaEvidenceRecord> {

@@ -632,6 +632,30 @@ fn wuwa_search_question_with_character(
     format!("鸣潮「{name}」，{base}")
 }
 
+/// Keep a previous specific web conclusion when a later lookup returns only an identity stub.
+/// Reuse only our marked, cited narrative supplement, with the same user-resolved entity and TTL.
+fn previous_lore_evidence(
+    request: &wuthering::LoreRequest,
+    history: &[(crate::brain::ChatTurn, Vec<NewsReference>)],
+) -> Option<VerifiedAnswer> {
+    let name = request.name?;
+    let users: Vec<_> = history.iter().map(|(turn, _)| turn.user.as_str()).collect();
+    for (i, (turn, references)) in history.iter().enumerate().rev() {
+        let Some(previous) = wuthering::resolve_lore_request(&turn.user, &users[..i], true) else { continue; };
+        if previous.name != Some(name) || previous.intent == wuthering::LoreIntent::Identity { continue; }
+        let Some((_, text)) = turn.assistant.rsplit_once("补充查证：") else { continue; };
+        // A repeated cached supplement must not extend its lifetime by being cited again.
+        if text.contains("此前对话查证") || !wuthering::lore_detail(text) { continue; }
+        let now_ms = now_epoch_ms();
+        let sources: Vec<_> = references.iter().filter(|source| !source.cached && source.fetched_at > 0
+            && source.fetched_at.checked_mul(1_000).and_then(|at| now_ms.checked_sub(at))
+                .is_some_and(|age| age <= wuthering::WUWA_LOOKUP_CONTEXT_TTL_MS))
+            .cloned().map(|mut source| { source.cached = true; source }).collect();
+        if !sources.is_empty() { return Some(VerifiedAnswer { answer: format!("此前对话查证（非本轮联网）：{text}"), sources }); }
+    }
+    None
+}
+
 fn image_lookup_is_out_of_scope(question: &str) -> bool {
     ["帮我写", "编个", "假设", "抄下来", "只读图", "只看图", "念一下", "读出来"]
         .iter().any(|cue| question.contains(cue))
@@ -2993,12 +3017,14 @@ impl JarvisRuntime {
             self.prune_spatial_history_on_region_change().await;
         }
 
-        let history = {
+        let (history, recent_lore_history, sourced_lore_history) = {
             let memory = self.conversation.lock().await;
             if memory.revision() != conversation_revision {
                 return;
             }
-            memory.history(&conversation_scope)
+            let since_ms = now_epoch_ms().saturating_sub(wuthering::WUWA_LOOKUP_CONTEXT_TTL_MS);
+            (memory.history(&conversation_scope), memory.history_since(&conversation_scope, since_ms),
+                memory.sourced_history_since(&conversation_scope, since_ms))
         };
         let previous_news_question = history.iter().rev()
             .find(|turn| !is_news_lookup_followup(&turn.user)).map(|turn| turn.user.as_str());
@@ -3010,6 +3036,13 @@ impl JarvisRuntime {
             None
         };
         let wuthering_context_id = attached_game_id.or(cloud_pid.map(|_| "wuthering_waves"));
+        let lore_users: Vec<_> = recent_lore_history.iter().map(|turn| turn.user.as_str()).collect();
+        let lore_game_allowed = !matches!(snapshot_before.game_status, GameAttachStatus::PausedForPvp { .. })
+            && (no_game || wuthering_context_id.is_some_and(is_wuthering_waves) || is_wuthering_waves(&cleaned_question));
+        let lore_request = (attached_image.is_none() && !image_lookup_is_out_of_scope(&cleaned_question)
+            && !["画面", "屏幕", "图里", "截图", "截屏", "看图"].iter().any(|cue| cleaned_question.contains(cue)))
+            .then(|| wuthering::resolve_lore_request(&cleaned_question, &lore_users, lore_game_allowed)).flatten();
+        let lore_question = lore_request.as_ref().map(|request| request.question(&cleaned_question));
         let chain_followup = history.last().and_then(|turn| {
             (detect_explicit_game_id_from_query(&cleaned_question).is_none()
                 && detect_explicit_game_id_from_query(&turn.user).is_none()
@@ -3031,18 +3064,18 @@ impl JarvisRuntime {
             })
             .flatten()
         });
-        let wuthering_input = chain_followup.as_deref().unwrap_or(&cleaned_question);
+        let wuthering_input = lore_question.as_deref().or(chain_followup.as_deref()).unwrap_or(&cleaned_question);
         let wuthering_context = wuthering_question_context(
             wuthering_input, wuthering_context_id, &active_game_name, attached_image.is_some(),
         );
         let wuthering_question = wuthering::expand_glossary(wuthering_input, wuthering_context);
-        let glossary_reply = if wuthering_context && attached_image.is_none() {
+        let glossary_reply = if lore_request.is_none() && wuthering_context && attached_image.is_none() {
             wuthering::glossary_definition(&cleaned_question)
         } else {
             None
         };
         // 问「某角色某项门槛是多少」时不放给模型自由发挥，直接查角色卡。
-        let threshold_reply = if wuthering_context && attached_image.is_none() {
+        let threshold_reply = if lore_request.is_none() && wuthering_context && attached_image.is_none() {
             let recent: Vec<&str> = history.iter().rev().take(3).map(|turn| turn.user.as_str()).collect();
             wuthering::threshold_answer(&wuthering_question, &recent, state_character.as_deref())
         } else {
@@ -3155,7 +3188,7 @@ impl JarvisRuntime {
             declined_lookup,
             recent_wuwa_context,
         );
-        let use_wuwa_lookup = wuthering_lookup || wuwa_recent_lookup == WuwaRecentLookup::Continue;
+        let use_wuwa_lookup = lore_request.is_some() || wuthering_lookup || wuwa_recent_lookup == WuwaRecentLookup::Continue;
         let news_lookup_allowed = !declined_lookup
             && (snapshot_before.advanced_settings.save.live_search_whitelist_enabled
                 || explicit_lookup
@@ -3328,9 +3361,9 @@ impl JarvisRuntime {
             && cleaned_question.chars().count() <= 28
             && ["呢", "吗", "？", "?"].iter().any(|cue| cleaned_question.contains(cue))
             && previous_news_question.is_some_and(needs_web_evidence);
-        let external_fact = wuthering_lookup || image_context_lookup || generic_guide || patch_check || explicit_lookup || needs_web_evidence(&cleaned_question)
+        let external_fact = lore_request.is_some() || wuthering_lookup || image_context_lookup || generic_guide || patch_check || explicit_lookup || needs_web_evidence(&cleaned_question)
             || asks_for_unverified_game_fact(&cleaned_question) || lookup_followup;
-        let attach_screenshot = !verified_unchanged && game_context_requested && attached_image.is_none() && news_topic.is_none() && npc_question.is_none()
+        let attach_screenshot = lore_request.is_none() && !verified_unchanged && game_context_requested && attached_image.is_none() && news_topic.is_none() && npc_question.is_none()
             && (wuthering_capture || (cloud_pid.is_none() && !is_generic_game && !patch_check
                 && (!external_fact || has_visual_cue(&cleaned_question))
                 && should_attach_screenshot(&cleaned_question, &snapshot_before.game_status, include_screenshot)));
@@ -3533,12 +3566,16 @@ impl JarvisRuntime {
             && (explicit_lookup || snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
         let must_lookup = npc_lookup || external_fact || news_topic.is_some()
             || (attached_image.is_some() && may_need_web_evidence(&cleaned_question));
-        let review_gate_open = review_result.as_ref().map_or(
+        let review_gate_open = lore_request.as_ref().is_none_or(|request| request.name.is_some()) && review_result.as_ref().map_or(
             must_lookup || (no_game && may_need_web_evidence(&cleaned_question)),
             |_| review_lookup.is_some(),
         );
         // 缓存命中不吞掉显式查证：只有 10 分钟内真实抓取的结果才可免于重复通用调用。
-        let lookup_gap = generic_gap || (explicit_lookup && !fresh_web_snippets(&web_snippets, now_ms));
+        // Sourced local identity needs no automatic search. Narrative entries are partial: fill the
+        // documented task-text gap under the existing automatic/explicit lookup permission.
+        let lore_needs_lookup = lore_request.as_ref().is_none_or(|request| request.intent != wuthering::LoreIntent::Identity
+            || request.name.is_none_or(|name| wuthering::lore_facts(name).is_empty()));
+        let lookup_gap = (generic_gap && lore_needs_lookup) || (explicit_lookup && !fresh_web_snippets(&web_snippets, now_ms));
         let general_lookup = if general_lookup_entry_allowed(
             explicit_lookup,
             generic_allowed,
@@ -3616,6 +3653,7 @@ impl JarvisRuntime {
                     None
                 };
                 let search_question = match &npc_question {
+                    _ if lore_question.is_some() => lore_question.clone().unwrap_or_default(),
                     Some(NpcQuestion::Search(query)) => query.clone(),
                     Some(NpcQuestion::IdentifyImage) => format!(
                         "《艾尔登法环》NPC 攻略查证：{cleaned_question}。使用图中明确可读的角色名查证，不凭形象推测身份或掉落。"),
@@ -3665,7 +3703,50 @@ impl JarvisRuntime {
             None
         };
         let official_reference = news_references.iter().find(|reference| reference.official);
-        let direct_answer = if let Some(definition) = glossary_reply {
+        let direct_answer = if let Some(request) = &lore_request {
+            let mut answer = wuthering::local_lore_answer(request);
+            let previous_evidence = previous_lore_evidence(request, &sourced_lore_history);
+            if let Some(name) = request.name {
+                for fact in wuthering::lore_facts(name).iter()
+                    .filter(|fact| request.intent != wuthering::LoreIntent::Identity || fact.scope == wuthering::LoreIntent::Identity) {
+                    if !news_references.iter().any(|source| source.url == fact.url && source.title == fact.title) {
+                        news_references.push(NewsReference {
+                            title: fact.title.clone(), url: fact.url.clone(), source: "鸣潮官方 · 本地剧情摘录".to_owned(),
+                            published_date: String::new(), official: true, cached: true, fetched_at: 0,
+                        });
+                    }
+                }
+                if !wuthering::lore_facts(name).is_empty() {
+                    sources.push("鸣潮 · 官方剧情资料（本地摘录）".to_owned());
+                }
+                match general_lookup {
+                    Some(Ok(verified)) if request.intent == wuthering::LoreIntent::Identity || wuthering::lore_detail(&verified.answer) => {
+                        let supplement = VerifiedAnswer { answer: format!("补充查证：{}", verified.answer), sources: verified.sources };
+                        append_verified_answer(&mut answer, &mut sources, &mut news_references, supplement,
+                            "DeepSeek Search & Fetch · 鸣潮剧情查证");
+                    }
+                    result => {
+                        if let Some(verified) = previous_evidence {
+                            append_verified_answer(&mut answer, &mut sources, &mut news_references, verified,
+                                "鸣潮 · 此前对话剧情查证（缓存）");
+                        }
+                        match result {
+                            Some(Ok(_)) => answer.push_str("\n这次检索只补到身份或上线信息，仍不足以回答所问剧情，先保留上述有出处的资料。"),
+                            Some(Err(LookupError::Clarify | LookupError::ClarifyGameGuide)) => {
+                                sources.push("DeepSeek Search & Fetch · 未取得可核实结论".to_owned());
+                                answer.push_str(&format!("\n已确定你问的是「{name}」的角色资料；这次检索没有返回可核对的档案或任务正文，剧情行动与人物关系仍待确认。"));
+                            }
+                            Some(Err(error)) => append_lookup_failure(&mut answer, &mut sources, &error),
+                            None if declined_lookup => answer.push_str(&format!("\n{DECLINED_LOOKUP_REPLY}。")),
+                            None if !generic_allowed && lore_needs_lookup => answer.push_str("\n自动联网查询已关闭；需要补核任务正文时，可以说「联网查一下」。"),
+                            None if lore_needs_lookup => answer.push_str("\n这次未取得可核对的任务正文，暂不补写尚未证实的剧情。"),
+                            None => {}
+                        }
+                    }
+                }
+            }
+            Some(answer)
+        } else if let Some(definition) = glossary_reply {
             sources.push("鸣潮 · 玩家用语词典".to_owned());
             let mut answer = definition;
             match general_lookup {
@@ -4929,6 +5010,184 @@ mod tests {
             })
         }));
         runtime
+    }
+
+    fn lore_test_game() -> GameAttachStatus {
+        GameAttachStatus::Attached { game_id: "wuthering_waves".to_owned(), display_name: "鸣潮".to_owned(), save_tier: String::new() }
+    }
+
+    async fn seed_lore_history(runtime: &JarvisRuntime, questions: &[&str], at_ms: u64) {
+        let status = runtime.state.read().await;
+        let scope = ConversationScope::new(&status.persona_config.tone, &status.game_status);
+        drop(status);
+        for (i, question) in questions.iter().enumerate() {
+            runtime.conversation.lock().await.record(scope.clone(), &QaEvidenceRecord {
+                id: format!("lore-fixture-{i}"), timestamp_ms: at_ms, question: (*question).to_owned(),
+                // Deliberately different: an assistant guess must never become the user's subject.
+                answer: "助手旧猜测：今汐。".to_owned(), screenshot_thumb_path: None,
+                evidence_sources: Vec::new(), first_token_ms: 0, refused: false, failure: None,
+                news_references: Vec::new(), persona_tone: Some(PersonaTone::PureTool), latency: None,
+            }, false).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn lore_original_multiturn_sequence_keeps_subject_goal_and_visible_sources() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut runtime = route_runtime_with_canary(calls.clone(), "unused", false, lore_test_game(), Some("今汐")).await;
+        let recorded = calls.clone();
+        runtime.search_dispatch = Some(Arc::new(move |call| {
+            recorded.lock().unwrap().push(call);
+            Box::pin(async { Ok(Some(VerifiedAnswer {
+                answer: "剧情事件核对样例（仅注入测试）：主角与伙伴会面。".to_owned(),
+                sources: vec![NewsReference { title: "剧情注入测试来源".to_owned(), source: "离线测试夹具".to_owned(),
+                    published_date: String::new(), url: "https://example.org/wuwa-lore-fixture".to_owned(), official: false,
+                    cached: false, fetched_at: now_epoch_ms() / 1_000 }],
+            })) })
+        }));
+        for (i, q) in ["这个叫做景燃的人。", "他在剧情里担任了什么角色？", "对呀，你帮我联网搜搜看呢。",
+            "那他的剧情里面他扮演了什么角色？", "背景故事。"].iter().enumerate() {
+            execute_voice_question(&runtime, q).await;
+            let status = runtime.state.read().await;
+            let record = status.recent_qa.first().expect(q);
+            assert!(record.failure.is_none(), "{q}: {}", record.answer);
+            assert!(!record.answer.contains("主C") && !record.answer.contains("背景还是版本"), "{}", record.answer);
+            assert!(record.answer.contains("梦州"), "{q}: {}", record.answer);
+            assert!(record.news_references.iter().any(|source| source.official && source.cached
+                && source.url == "https://www.taptap.cn/moment/845355542976136988"));
+            if i > 0 {
+                assert!(record.answer.contains("幽客销残声"), "{}", record.answer);
+                assert!(record.answer.contains("完整任务正文"), "{}", record.answer);
+                assert!(record.news_references.iter().any(|source| source.url.ends_with("839214754839921356")));
+            }
+            if i == 2 {
+                assert!(record.answer.contains("注入测试"));
+                assert!(record.news_references.iter().any(|source| source.url == "https://example.org/wuwa-lore-fixture"));
+            }
+            if i > 2 {
+                assert!(record.answer.contains("此前对话查证（非本轮联网）"), "{}", record.answer);
+                assert!(record.news_references.iter().any(|source| source.url == "https://example.org/wuwa-lore-fixture" && source.cached));
+            }
+        }
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "自动搜索关闭，只应显式查证一次");
+        let call = &calls[0];
+        assert!(call.question.contains("景燃") && call.question.contains("剧情"), "{}", call.question);
+        assert!(!call.question.contains("今汐"), "看号状态不能覆盖对话指代");
+        assert_eq!(call.game_context.as_deref(), Some("鸣潮"));
+        assert!(matches!(call.purpose, crate::brain::web_lookup::LookupPurpose::WutheringWaves));
+    }
+
+    #[tokio::test]
+    async fn lore_auto_search_and_explicit_switch_work_for_characters_without_local_story() {
+        for (q, expected, auto) in [("背景故事。", "今汐", true), ("联网查一下忌炎的身世", "忌炎", false),
+            ("秧秧玄翎的背景故事", "秧秧·玄翎", true), ("四星秧秧的背景故事", "秧秧", true)] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = route_runtime_with_canary(calls.clone(), "剧情事件核对样例（仅注入测试）", auto, lore_test_game(), Some("景燃")).await;
+            seed_lore_history(&runtime, &["景燃是谁", "今汐是谁"], now_epoch_ms()).await;
+            execute_voice_question(&runtime, q).await;
+            let status = runtime.state.read().await;
+            let record = status.recent_qa.first().unwrap();
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{q}: {}", record.answer);
+            assert!(calls[0].question.contains(expected), "{}", calls[0].question);
+            assert!(!calls[0].question.contains("景燃"));
+            if expected == "秧秧" { assert!(!calls[0].question.contains("玄翎")); }
+            assert!(record.answer.contains("注入测试"));
+            assert!(record.evidence_sources.iter().any(|source| source.contains("剧情查证")));
+        }
+    }
+
+    #[tokio::test]
+    async fn lore_network_decline_and_disabled_auto_keep_only_sourced_local_facts() {
+        for (q, auto, local) in [("景燃的背景故事", false, true), ("不要联网，景燃的背景故事", true, true),
+            ("别上网，联网查一下今汐的身世", true, false), ("今汐的背景故事", false, false)] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = route_runtime_with_canary(calls.clone(), "不应被调用", auto, lore_test_game(), None).await;
+            execute_voice_question(&runtime, q).await;
+            assert!(calls.lock().unwrap().is_empty(), "{q}");
+            let status = runtime.state.read().await;
+            let record = status.recent_qa.first().unwrap();
+            assert!(record.failure.is_none(), "{q}: {}", record.answer);
+            assert_eq!(!record.news_references.is_empty(), local);
+            assert!(!record.answer.contains("不应被调用"));
+            if declined_web_lookup(q) { assert!(record.answer.contains(DECLINED_LOOKUP_REPLY)); }
+            else { assert!(record.answer.contains("自动联网查询已关闭")); }
+        }
+    }
+
+    #[tokio::test]
+    async fn lore_expired_ambiguous_and_exited_topics_clarify_without_search() {
+        for (history, old) in [(vec!["景燃是谁"], true), (vec!["景燃和今汐是谁"], false),
+            (vec!["景燃是谁", "换个话题"], false), (vec!["景燃是谁", "原神钟离背景故事"], false)] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = route_runtime_with_canary(calls.clone(), "不应被调用", true, lore_test_game(), Some("景燃")).await;
+            let at = if old { now_epoch_ms() - wuthering::WUWA_LOOKUP_CONTEXT_TTL_MS - 1_000 } else { now_epoch_ms() };
+            seed_lore_history(&runtime, &history, at).await;
+            execute_voice_question(&runtime, "他在剧情里扮演什么角色？").await;
+            assert!(calls.lock().unwrap().is_empty(), "{history:?}");
+            let status = runtime.state.read().await;
+            let record = status.recent_qa.first().unwrap();
+            assert!(record.answer.contains("哪位鸣潮角色"), "{}", record.answer);
+            assert!(record.news_references.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn lore_lookup_errors_keep_known_subject_and_local_provenance() {
+        for error in [LookupError::Clarify, LookupError::ClarifyGameGuide, LookupError::NoEvidence] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut runtime = route_runtime_with_canary(calls.clone(), "unused", false, lore_test_game(), None).await;
+            let error = Arc::new(std::sync::Mutex::new(Some(error)));
+            runtime.search_dispatch = Some(Arc::new(move |call| {
+                calls.lock().unwrap().push(call);
+                let result = Err(error.lock().unwrap().take().unwrap());
+                Box::pin(async move { result })
+            }));
+            seed_lore_history(&runtime, &["景燃是谁", "他在剧情里担任了什么角色"], now_epoch_ms()).await;
+            execute_voice_question(&runtime, "对呀，你帮我联网搜搜看呢。").await;
+            let status = runtime.state.read().await;
+            let record = status.recent_qa.first().unwrap();
+            assert!(record.answer.contains("景燃") && record.answer.contains("幽客销残声"), "{}", record.answer);
+            assert!(!record.answer.contains("补一个名字") && !record.answer.contains("告诉我任务"));
+            assert_eq!(record.news_references.len(), 2);
+            assert!(record.evidence_sources.iter().any(|source| source.contains("未取得可核实结论")));
+        }
+    }
+
+    #[tokio::test]
+    async fn lore_low_information_search_does_not_replace_more_specific_local_evidence() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(calls.clone(), "景燃来自梦州，是寻幽客，3.6实装。", true, lore_test_game(), None).await;
+        execute_voice_question(&runtime, "景燃的背景故事").await;
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        let status = runtime.state.read().await;
+        let record = status.recent_qa.first().unwrap();
+        assert!(record.answer.contains("幽客销残声"));
+        assert!(record.answer.contains("仍不足以回答所问剧情"));
+        assert!(!record.answer.contains("3.6实装"));
+        assert_eq!(record.news_references.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn lore_does_not_change_other_game_build_and_pvp_dispatch_boundaries() {
+        for (q, game, wuwa, expected_calls) in [
+            ("联网查一下原神钟离的背景故事", lore_test_game(), false, 1),
+            ("联网查一下今汐的武器怎么选", lore_test_game(), true, 1),
+            ("联网查一下景燃的背景故事", GameAttachStatus::PausedForPvp { process_name: "cs2.exe".to_owned() }, false, 0),
+        ] {
+            let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let runtime = route_runtime_with_canary(calls.clone(), "普通路由注入测试", true, game, Some("景燃")).await;
+            seed_lore_history(&runtime, &["景燃的背景故事"], now_epoch_ms()).await;
+            execute_voice_question(&runtime, q).await;
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), expected_calls, "{q}");
+            if let Some(call) = calls.first() {
+                assert_eq!(call.game_context.as_deref() == Some("鸣潮"), wuwa);
+                assert_eq!(matches!(call.purpose, crate::brain::web_lookup::LookupPurpose::WutheringWaves), wuwa);
+                assert_eq!(call.question, q, "非剧情路径不应改写为剧情目标");
+            }
+        }
     }
 
     #[tokio::test]
