@@ -21,13 +21,13 @@ use crate::brain::gate::{evaluate_casual_utterance, evaluate_utterance, mic_chec
 use crate::brain::http::parse_http_url;
 use crate::brain::rag::{LocalKnowledgeIndex, RagHit, RagSearchResult};
 use crate::brain::elden_ring_npc::{self, NpcQuestion};
-use crate::brain::search::{NewsTopic, asks_for_unverified_game_fact, esports_fact_reply, explicit_news_lookup, game_news_topic, is_news_lookup_followup, lynn_vision_results_reply, normalize_elden_ring_patch_question, normalize_lvg_lookup, official_gta_release_reply, official_patch_reply, resolve_esports_fact, search_recent_game_news, search_whitelisted_guides};
+use crate::brain::search::{NewsTopic, asks_for_unverified_game_fact, declined_web_lookup, esports_fact_reply, explicit_news_lookup, game_news_topic, is_news_lookup_followup, lynn_vision_results_reply, normalize_elden_ring_patch_question, normalize_lvg_lookup, official_gta_release_reply, official_patch_reply, resolve_esports_fact, search_recent_game_news, search_whitelisted_guides};
 use crate::brain::tease::{
     collect_prewarm_lines, format_boss_victory_line, format_grace_discovered_line,
     format_proactive_threat_alert, pick_sample_line, TeaseEngine,
 };
 use crate::brain::{QaRequestError, image_mime, model_likely_text_only, read_image_search_subject, run_multimodal_qa_streaming};
-use crate::brain::web_lookup::{LookupError, may_need_web_evidence, needs_web_evidence, recent_patch_change_request, search_deepseek};
+use crate::brain::web_lookup::{LookupError, VerifiedAnswer, may_need_web_evidence, needs_web_evidence, recent_patch_change_request, search_deepseek};
 use crate::brain::wuthering::{self, Review};
 use crate::conversation::{ConversationMemory, ConversationScope};
 use crate::memory_suggestion::{self, PREFERENCE_LIMIT};
@@ -484,6 +484,48 @@ fn wuwa_recent_lookup_decision(
     } else {
         WuwaRecentLookup::DeflectDaily
     }
+}
+
+/// 近期看号语境下的「日常转题」只在用户没显式要求联网时挡住查证。
+fn deflect_daily_blocks_lookup(wuwa_recent_lookup: WuwaRecentLookup, explicit_lookup: bool) -> bool {
+    wuwa_recent_lookup == WuwaRecentLookup::DeflectDaily && !explicit_lookup
+}
+
+/// 显式查证时，词典命中与「读图结果未给出 lookup」都不再阻断联网。
+fn general_lookup_entry_allowed(
+    explicit_lookup: bool,
+    generic_allowed: bool,
+    generic_gap: bool,
+    glossary_hit: bool,
+    review_gate_open: bool,
+) -> bool {
+    generic_allowed
+        && generic_gap
+        && (explicit_lookup || !glossary_hit)
+        && (explicit_lookup || review_gate_open)
+}
+
+/// 拒绝联网时的统一口径，资讯/攻略/通用/鸣潮各入口保持一致。
+const DECLINED_LOOKUP_REPLY: &str = "这次按你的要求只看本地资料";
+
+fn declined_lookup_reply(detail: &str) -> String {
+    format!("{DECLINED_LOOKUP_REPLY}，{detail}")
+}
+
+/// 本地直答后追加查证结果：回答不覆盖，来源标签不重复。
+fn append_verified_answer(
+    answer: &mut String,
+    sources: &mut Vec<String>,
+    news_references: &mut Vec<NewsReference>,
+    verified: VerifiedAnswer,
+    source_label: &str,
+) {
+    news_references.extend(verified.sources);
+    if !sources.iter().any(|source| source == source_label) {
+        sources.push(source_label.to_owned());
+    }
+    answer.push('\n');
+    answer.push_str(&verified.answer);
 }
 
 /// 鸣潮追问常省略角色名（「它不是轴里面有两苍吗」）。看号状态里已有对象时，
@@ -3013,9 +3055,8 @@ impl JarvisRuntime {
                     if topic.is_available_while_playing() || (topic.is_elden_ring_announcement() && game_id == "elden_ring")
             ));
         let explicit_lookup = explicit_news_lookup(&cleaned_question);
-        let declined_lookup = ["不要联网", "不联网", "别联网", "不用联网", "别查", "不用查", "不要查"]
-            .iter()
-            .any(|cue| cleaned_question.contains(cue));
+        // 否定词表统一由 search.rs 提供，资讯/攻略/通用/鸣潮各入口共用同一份判断。
+        let declined_lookup = declined_web_lookup(&cleaned_question);
         let wuwa_recent_lookup = wuwa_recent_lookup_decision(
             &cleaned_question,
             explicit_lookup,
@@ -3394,15 +3435,23 @@ impl JarvisRuntime {
             || matches!(news_topic, Some(NewsTopic::Esports(crate::brain::search::EsportsFact::Champion(_))))
                 && web_snippets.iter().any(|item| item.snippet.contains("无法确认冠军"));
         let generic_allowed = !declined_lookup
-            && wuwa_recent_lookup != WuwaRecentLookup::DeflectDaily
+            && !deflect_daily_blocks_lookup(wuwa_recent_lookup, explicit_lookup)
             && (!attach_screenshot || wuthering_lookup || explicit_lookup)
             && !matches!(snapshot_before.game_status, GameAttachStatus::PausedForPvp { .. })
             && (explicit_lookup || snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
         let must_lookup = npc_lookup || external_fact || news_topic.is_some()
             || (attached_image.is_some() && may_need_web_evidence(&cleaned_question));
-        let general_lookup = if glossary_reply.is_none() && generic_allowed && generic_gap
-            && review_result.as_ref().map_or(must_lookup || (no_game && may_need_web_evidence(&cleaned_question)), |_| review_lookup.is_some())
-        {
+        let review_gate_open = review_result.as_ref().map_or(
+            must_lookup || (no_game && may_need_web_evidence(&cleaned_question)),
+            |_| review_lookup.is_some(),
+        );
+        let general_lookup = if general_lookup_entry_allowed(
+            explicit_lookup,
+            generic_allowed,
+            generic_gap,
+            glossary_reply.is_some(),
+            review_gate_open,
+        ) {
             let mut context: Vec<_> = history.iter().rev().take(if npc_lookup { 0 } else { 4 })
                 .map(|turn| turn.user.chars().take(160).collect::<String>())
                 .collect();
@@ -3510,9 +3559,29 @@ impl JarvisRuntime {
         let official_reference = news_references.iter().find(|reference| reference.official);
         let direct_answer = if let Some(definition) = glossary_reply {
             sources.push("鸣潮 · 玩家用语词典".to_owned());
-            Some(definition)
+            let mut answer = definition;
+            if let Some(Ok(verified)) = general_lookup {
+                append_verified_answer(
+                    &mut answer,
+                    &mut sources,
+                    &mut news_references,
+                    verified,
+                    "DeepSeek Search & Fetch · 鸣潮词典查证",
+                );
+            }
+            Some(answer)
         } else if let Some(answer) = threshold_reply {
             sources.push("鸣潮 · 角色卡（养成与配队手册）".to_owned());
+            let mut answer = answer;
+            if let Some(Ok(verified)) = general_lookup {
+                append_verified_answer(
+                    &mut answer,
+                    &mut sources,
+                    &mut news_references,
+                    verified,
+                    "DeepSeek Search & Fetch · 鸣潮阈值查证",
+                );
+            }
             Some(answer)
         } else if let Some(result) = review_result {
             Some(match result {
@@ -3529,10 +3598,13 @@ impl JarvisRuntime {
                         news_references.push(community_score_reference("鸣潮角色阈值卡", &source));
                     }
                     if let Some(Ok(verified)) = general_lookup {
-                        news_references.extend(verified.sources);
-                        sources.push("DeepSeek Search & Fetch · 鸣潮配装查证".to_string());
-                        answer.push('\n');
-                        answer.push_str(&verified.answer);
+                        append_verified_answer(
+                            &mut answer,
+                            &mut sources,
+                            &mut news_references,
+                            verified,
+                            "DeepSeek Search & Fetch · 鸣潮配装查证",
+                        );
                     } else if result.lookup.is_some() {
                         answer.push_str(if generic_allowed {
                             "本轮没查到能核对的角色配装资料。"
@@ -3597,7 +3669,7 @@ impl JarvisRuntime {
                 "手头没有可以确认这件事的资料。你可以说「联网查一下」。".to_string()
             }),
             None if generic_guide && !generic_allowed => Some(if declined_lookup {
-                "这次按你的要求不用联网，手头没有可核对的攻略。".to_string()
+                declined_lookup_reply("手头没有可核对的攻略。")
             } else {
                 "自动查询已关闭。要查这条攻略，可以说「联网查一下」。".to_string()
             }),
@@ -3605,7 +3677,7 @@ impl JarvisRuntime {
                 "你想查什么？可以直接告诉我游戏、战队或要查的消息。".to_string()
             } else {
                 if declined_lookup {
-                    "按你的要求，这次没有联网。手头没有能确认这个问题的资料。".to_string()
+                    declined_lookup_reply("手头没有能确认这个问题的资料。")
                 } else {
                     "自动联网查询已关闭。本次没有能确认的本地资料，可以开启自动查询，或明确说「联网查一下」。".to_string()
                 }
@@ -4736,6 +4808,79 @@ mod tests {
                 "{daily}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_lookup_bypasses_recent_context_deflect_daily_gate() {
+        let question = "联网验证一下呢，它不是轴里面有两苍或者一仓一语吗？";
+        assert!(explicit_news_lookup(question), "{question}");
+        assert!(
+            !deflect_daily_blocks_lookup(WuwaRecentLookup::DeflectDaily, true),
+            "显式联网不能被近期看号语境的日常转题门禁挡住"
+        );
+        // 非显式请求时门禁照旧：日常闲聊仍不自动联网。
+        assert!(deflect_daily_blocks_lookup(WuwaRecentLookup::DeflectDaily, false));
+        assert!(!deflect_daily_blocks_lookup(WuwaRecentLookup::Continue, false));
+        assert!(!explicit_news_lookup("今天天气怎么样"));
+        assert!(!explicit_news_lookup("这段代码怎么写"));
+    }
+
+    #[test]
+    fn explicit_lookup_bypasses_glossary_and_empty_review_lookup_gates() {
+        // 词典命中 + 显式查证：放行。
+        assert!(general_lookup_entry_allowed(true, true, true, true, false));
+        // 读图结果 lookup 为空 + 显式查证：放行。
+        assert!(general_lookup_entry_allowed(true, true, true, false, false));
+        // 非显式请求维持原有门禁强度。
+        assert!(!general_lookup_entry_allowed(false, true, true, true, false));
+        assert!(!general_lookup_entry_allowed(false, true, true, false, false));
+        assert!(general_lookup_entry_allowed(false, true, true, false, true));
+    }
+
+    #[test]
+    fn local_direct_answers_keep_verified_results_and_dedupe_sources() {
+        let mut answer = "在鸣潮玩家用语里，「一苍一羽」通常指两种剑式各一次。".to_owned();
+        let mut sources = vec!["鸣潮 · 玩家用语词典".to_owned()];
+        let mut references = Vec::new();
+        append_verified_answer(
+            &mut answer,
+            &mut sources,
+            &mut references,
+            VerifiedAnswer {
+                answer: "联网查证：V2正式服以一苍一羽混合短轴为主推。".to_owned(),
+                sources: vec![community_score_reference("社区攻略", "https://example.com")],
+            },
+            "DeepSeek Search & Fetch · 鸣潮词典查证",
+        );
+        assert!(answer.contains("通常指") && answer.contains("联网查证"), "{answer}");
+        assert_eq!(sources.iter().filter(|s| s.contains("鸣潮词典查证")).count(), 1);
+        assert_eq!(references.len(), 1);
+
+        // 阈值直答同样追加，且重复来源标签不会再产生第二份。
+        append_verified_answer(
+            &mut answer,
+            &mut sources,
+            &mut references,
+            VerifiedAnswer {
+                answer: "联网查证：暴击门槛 63.5%。".to_owned(),
+                sources: vec![community_score_reference("阈值卡", "https://example.org")],
+            },
+            "DeepSeek Search & Fetch · 鸣潮阈值查证",
+        );
+        assert!(answer.contains("暴击门槛 63.5%"), "{answer}");
+        assert_eq!(sources.iter().filter(|s| s.contains("DeepSeek Search & Fetch")).count(), 2);
+        assert_eq!(references.len(), 2);
+    }
+
+    #[test]
+    fn declined_lookup_reply_keeps_one_consistent_local_only_wording() {
+        for cue in ["别上网", "不用上网", "不要上网"] {
+            assert!(declined_web_lookup(cue), "{cue}");
+            assert!(!explicit_news_lookup(cue), "{cue}");
+        }
+        let reply = declined_lookup_reply("手头没有可核对的攻略。");
+        assert!(reply.starts_with(DECLINED_LOOKUP_REPLY), "{reply}");
+        assert!(reply.contains("手头没有可核对的攻略。"), "{reply}");
     }
 
     fn manual_echo_result(question: &str) -> (Option<String>, wuthering::ReviewResult) {

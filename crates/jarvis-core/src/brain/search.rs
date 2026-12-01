@@ -271,12 +271,9 @@ fn epoch_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-pub fn explicit_news_lookup(question: &str) -> bool {
-    let text = question
-        .trim()
-        .trim_end_matches(['。', '！', '!', '？', '?']);
-    // 明确拒绝查证时一律不查；「联网」是强信号，出现即视为要求查证。
-    let declined = [
+/// 所有联网门禁共用的否定词表：pipeline 必须调用这里，勿再复制一份，避免再次漂移。
+pub(crate) fn declined_web_lookup(question: &str) -> bool {
+    [
         "不要联网",
         "不联网",
         "别联网",
@@ -284,10 +281,22 @@ pub fn explicit_news_lookup(question: &str) -> bool {
         "别上网",
         "不用上网",
         "不要上网",
+        "别查",
+        "不用查",
+        "不要查",
+        "别搜",
+        "不用搜",
     ]
     .iter()
-    .any(|cue| text.contains(cue));
-    if declined {
+    .any(|cue| question.contains(cue))
+}
+
+pub fn explicit_news_lookup(question: &str) -> bool {
+    let text = question
+        .trim()
+        .trim_end_matches(['。', '！', '!', '？', '?']);
+    // 明确拒绝查证时一律不查；「联网」是强信号，出现即视为要求查证。
+    if declined_web_lookup(text) {
         return false;
     }
     if text.contains("联网") {
@@ -1673,6 +1682,18 @@ pub fn search_whitelisted_guides(game_name: &str, query: &str) -> Vec<WebEvidenc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declined_web_lookup_is_the_single_shared_gate_word_list() {
+        for cue in [
+            "不要联网", "不联网", "别联网", "不用联网", "别上网", "不用上网", "不要上网",
+            "别查", "不用查", "不要查", "别搜", "不用搜",
+        ] {
+            assert!(declined_web_lookup(cue), "{cue}");
+            assert!(!explicit_news_lookup(cue), "{cue}");
+        }
+        assert!(!declined_web_lookup("联网验证一下"));
+    }
 
     #[test]
     fn explicit_lookup_accepts_wuwa_verification_and_rejects_declines() {

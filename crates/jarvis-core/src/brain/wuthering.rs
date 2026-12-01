@@ -3699,4 +3699,47 @@ mod tests {
         assert!(hit.entry.content.contains("暂无招式排轴资料"));
         assert!(parse_rotations("not json").characters.is_empty());
     }
+
+    /// 数据体检：当前 22 人里 21 位有 official 字段但无 kind:official 来源，
+    /// 秧秧·玄翎也缺「两苍轴」。属已知资料缺口，待资料线补齐后去掉 ignore。
+    /// 本测试只读数据，绝不修改 JSON。
+    #[test]
+    #[ignore = "待资料线补齐 21 位角色的 kind:official 来源与秧秧·玄翎两苍轴后去掉 ignore"]
+    fn rotation_asset_official_fields_have_official_sources_and_core_axis_coverage() {
+        let data = rotations();
+        let mut missing_official_source: Vec<&str> = Vec::new();
+        for (name, entry) in &data.characters {
+            let has_official_move = entry
+                .key_moves
+                .iter()
+                .any(|move_| !move_.official.trim().is_empty());
+            let has_official_source = entry
+                .sources
+                .iter()
+                .any(|source| source.kind.trim() == "official");
+            if has_official_move && !has_official_source {
+                missing_official_source.push(name.as_str());
+            }
+        }
+        let mut problems: Vec<String> = Vec::new();
+        if !missing_official_source.is_empty() {
+            problems.push(format!(
+                "缺 kind:official 来源：{}",
+                missing_official_source.join("、")
+            ));
+        }
+
+        let yy = data
+            .characters
+            .get("秧秧·玄翎")
+            .expect("秧秧·玄翎 应在排轴表里");
+        let axes: Vec<&str> = yy.rotations.iter().map(|r| r.name.as_str()).collect();
+        if !axes.iter().any(|name| name.contains("两苍")) {
+            problems.push(format!("秧秧·玄翎缺两苍轴：{axes:?}"));
+        }
+        if !axes.iter().any(|name| name.contains("一苍一羽")) {
+            problems.push(format!("秧秧·玄翎缺一苍一羽轴：{axes:?}"));
+        }
+        assert!(problems.is_empty(), "{}", problems.join("；"));
+    }
 }
