@@ -1,5 +1,301 @@
 use super::*;
 
+pub(super) const WEB_LOOKUP_NOTICE: &str = "正在联网查证，请稍候…";
+const LORE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const LORE_CACHE_CAPACITY: usize = 32;
+
+#[derive(Default)]
+struct LookupMemory {
+    notice_owner: u64,
+    lore: std::collections::VecDeque<(String, Instant, VerifiedAnswer)>,
+}
+
+type SharedLookupMemory = Arc<std::sync::Mutex<LookupMemory>>;
+type LookupRegistry = Vec<(std::sync::Weak<RwLock<SnapshotStatus>>, SharedLookupMemory)>;
+
+// Keep auxiliary state scoped to the core runtime (including its clones), without host/protocol
+// changes. Dead runtimes are pruned; each live runtime retains at most 32 short-lived answers.
+fn lookup_memory(runtime: &JarvisRuntime) -> SharedLookupMemory {
+    static REGISTRY: OnceLock<std::sync::Mutex<LookupRegistry>> = OnceLock::new();
+    let mut registry = REGISTRY.get_or_init(Default::default).lock().unwrap();
+    registry.retain(|(state, _)| state.strong_count() != 0);
+    let weak = Arc::downgrade(&runtime.state);
+    if let Some((_, memory)) = registry.iter().find(|(state, _)| state.ptr_eq(&weak)) {
+        return Arc::clone(memory);
+    }
+    let memory = Arc::new(std::sync::Mutex::new(LookupMemory::default()));
+    registry.push((weak, Arc::clone(&memory)));
+    memory
+}
+
+impl LookupMemory {
+    fn cached(&mut self, key: &str, now: Instant) -> Option<VerifiedAnswer> {
+        self.lore
+            .retain(|(_, at, _)| now.saturating_duration_since(*at) < LORE_CACHE_TTL);
+        let mut answer = self.lore.iter().find(|(k, _, _)| k == key)?.2.clone();
+        for source in &mut answer.sources {
+            source.cached = true;
+        }
+        Some(answer)
+    }
+
+    fn remember(&mut self, key: String, answer: &VerifiedAnswer, now: Instant) {
+        // A claim without a visible citation is never a reusable verified result.
+        if answer.sources.is_empty() {
+            return;
+        }
+        self.lore
+            .retain(|(k, at, _)| k != &key && now.saturating_duration_since(*at) < LORE_CACHE_TTL);
+        while self.lore.len() >= LORE_CACHE_CAPACITY {
+            self.lore.pop_front();
+        }
+        self.lore.push_back((key, now, answer.clone()));
+    }
+}
+
+fn refresh_lore_lookup(question: &str) -> bool {
+    [
+        "最新",
+        "新闻",
+        "补丁",
+        "重新搜",
+        "重新查",
+        "再搜",
+        "再查",
+        "重搜",
+        "重查",
+        "刷新",
+        "再联网",
+    ]
+    .iter()
+    .any(|cue| question.contains(cue))
+}
+
+fn lore_cache_key(request: &wuthering::LoreRequest, game: Option<&str>) -> Option<String> {
+    let name = request.name?;
+    let mut focus = request.focus.replace(['他', '她'], name);
+    for cue in [
+        "重新", "再搜一下", "再查一下", "再搜一次", "再查一次", "刷新一下",
+        "你",
+        "帮我",
+        "请",
+        "联网",
+        "上网",
+        "搜一下",
+        "查一下",
+        "搜一搜",
+        "查一查",
+        "搜搜看",
+        "搜索",
+        "鸣潮",
+        "呢",
+        "呀",
+    ] {
+        focus = focus.replace(cue, "");
+    }
+    let focus: String = focus.chars().filter(|ch| ch.is_alphanumeric()).collect();
+    Some(format!(
+        "{}|{name}|{:?}|{focus}",
+        game.unwrap_or_default(),
+        request.intent
+    ))
+}
+
+struct LookupNoticeGuard {
+    runtime: JarvisRuntime,
+    memory: SharedLookupMemory,
+    owner: u64,
+    armed: bool,
+}
+
+impl LookupNoticeGuard {
+    fn new(runtime: &JarvisRuntime, memory: SharedLookupMemory) -> Self {
+        let owner = {
+            let mut memory = memory.lock().unwrap();
+            memory.notice_owner = memory.notice_owner.wrapping_add(1);
+            memory.notice_owner
+        };
+        Self {
+            runtime: runtime.clone(),
+            memory,
+            owner,
+            armed: true,
+        }
+    }
+
+    fn clear_locked(&self, status: &mut SnapshotStatus) {
+        // Both ownership and text must still match: an older deferred cleanup cannot erase a
+        // newer lookup notice or a TTS error, audition message, or another system notice.
+        if self.memory.lock().unwrap().notice_owner == self.owner
+            && status.last_tts_notice.as_deref() == Some(WEB_LOOKUP_NOTICE)
+        {
+            status.last_tts_notice = None;
+            self.runtime.emit_diagnostics(status);
+        }
+    }
+
+    async fn finish(&mut self) {
+        let mut status = self.runtime.state.write().await;
+        self.clear_locked(&mut status);
+        self.armed = false;
+    }
+}
+
+impl Drop for LookupNoticeGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut status) = self.runtime.state.try_write() {
+            self.clear_locked(&mut status);
+        } else {
+            // Never wait for a state lock in the F9/voice interruption path.
+            let mut cleanup = Self {
+                runtime: self.runtime.clone(),
+                memory: Arc::clone(&self.memory),
+                owner: self.owner,
+                armed: false,
+            };
+            tokio::spawn(async move {
+                cleanup.finish().await;
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    fn cited_answer() -> VerifiedAnswer {
+        VerifiedAnswer {
+            answer: "剧情夹具".into(),
+            sources: vec![NewsReference {
+                title: "夹具".into(),
+                source: "离线".into(),
+                published_date: String::new(),
+                url: "https://example.org/lore".into(),
+                official: false,
+                cached: false,
+                fetched_at: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn lore_cache_expires_at_ttl_and_bounds_storage() {
+        let mut memory = LookupMemory::default();
+        let now = Instant::now();
+        memory.remember("old".into(), &cited_answer(), now);
+        assert!(
+            memory
+                .cached("old", now + LORE_CACHE_TTL - Duration::from_millis(1))
+                .is_some()
+        );
+        assert!(memory.cached("old", now + LORE_CACHE_TTL).is_none());
+        for i in 0..40 {
+            memory.remember(i.to_string(), &cited_answer(), now);
+        }
+        assert_eq!(memory.lore.len(), LORE_CACHE_CAPACITY);
+        assert!(memory.cached("0", now).is_none());
+        assert!(memory.cached("39", now).is_some());
+    }
+
+    #[test]
+    fn lore_cache_keys_keep_subject_intent_focus_and_game_and_refresh_bypasses() {
+        let request = |name, intent, focus: &str| wuthering::LoreRequest {
+            name,
+            intent,
+            focus: focus.into(),
+        };
+        let a = request(
+            Some("景燃"),
+            wuthering::LoreIntent::Background,
+            "景燃的背景故事",
+        );
+        let b = request(
+            Some("景燃"),
+            wuthering::LoreIntent::Background,
+            "帮我联网搜一下他的背景故事？",
+        );
+        assert_eq!(
+            lore_cache_key(&a, Some("鸣潮")),
+            lore_cache_key(&b, Some("鸣潮"))
+        );
+        let refreshed = request(a.name, a.intent, "重新搜一下景燃的背景故事");
+        assert_eq!(lore_cache_key(&a, Some("鸣潮")), lore_cache_key(&refreshed, Some("鸣潮")));
+        assert_ne!(
+            lore_cache_key(&a, Some("鸣潮")),
+            lore_cache_key(&a, Some("其他游戏"))
+        );
+        assert_ne!(
+            lore_cache_key(&a, Some("鸣潮")),
+            lore_cache_key(&request(Some("今汐"), a.intent, &a.focus), Some("鸣潮"))
+        );
+        assert_ne!(
+            lore_cache_key(&a, Some("鸣潮")),
+            lore_cache_key(
+                &request(a.name, wuthering::LoreIntent::Story, &a.focus),
+                Some("鸣潮")
+            )
+        );
+        assert_ne!(
+            lore_cache_key(&a, Some("鸣潮")),
+            lore_cache_key(&request(a.name, a.intent, "景燃的师父是谁"), Some("鸣潮"))
+        );
+        for q in [
+            "最新新闻",
+            "最新补丁",
+            "重新搜一下",
+            "再查一次",
+            "刷新一下",
+            "再联网查",
+        ] {
+            assert!(refresh_lore_lookup(q), "{q}");
+        }
+        assert!(!refresh_lore_lookup("帮我联网搜搜看景燃的背景故事"));
+    }
+
+    #[tokio::test]
+    async fn deferred_lookup_cleanup_does_not_wait_or_erase_a_new_owner() {
+        let runtime = JarvisRuntime::new();
+        let memory = lookup_memory(&runtime);
+        let old = LookupNoticeGuard::new(&runtime, memory.clone());
+        runtime.set_tts_notice(Some(WEB_LOOKUP_NOTICE.into())).await;
+        let held = runtime.state.write().await;
+        let before = Instant::now();
+        drop(old);
+        assert!(before.elapsed() < Duration::from_millis(100));
+        let mut new = LookupNoticeGuard::new(&runtime, memory);
+        drop(held);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            runtime.state.read().await.last_tts_notice.as_deref(),
+            Some(WEB_LOOKUP_NOTICE)
+        );
+        new.finish().await;
+        assert!(runtime.state.read().await.last_tts_notice.is_none());
+    }
+
+    #[tokio::test]
+    async fn deferred_cancel_cleanup_clears_its_notice_after_state_lock_is_released() {
+        let runtime = JarvisRuntime::new();
+        let guard = LookupNoticeGuard::new(&runtime, lookup_memory(&runtime));
+        runtime.set_tts_notice(Some(WEB_LOOKUP_NOTICE.into())).await;
+        let held = runtime.state.write().await;
+        drop(guard);
+        tokio::task::yield_now().await;
+        drop(held);
+        tokio::time::timeout(Duration::from_millis(250), async {
+            while runtime.state.read().await.last_tts_notice.is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
 pub(super) fn detect_explicit_game_id_from_query(query: &str) -> Option<&'static str> {
     let lower = query.to_ascii_lowercase();
     if [
@@ -947,6 +1243,46 @@ pub(super) fn refine_wuwa_review_route(
 }
 
 impl JarvisRuntime {
+    pub(super) async fn lookup_with_progress(
+        &self,
+        call: SearchCall,
+        cache_key: Option<String>,
+        refresh: bool,
+    ) -> Result<Option<VerifiedAnswer>, LookupError> {
+        let memory = lookup_memory(self);
+        if !refresh
+            && let Some(key) = &cache_key
+            && let Some(answer) = memory.lock().unwrap().cached(key, Instant::now())
+        {
+            tracing::debug!("reusing verified lore lookup cache");
+            return Ok(Some(answer));
+        }
+        let mut notice = LookupNoticeGuard::new(self, Arc::clone(&memory));
+        self.set_tts_notice(Some(WEB_LOOKUP_NOTICE.to_string()))
+            .await;
+        let mut observation = crate::brain::web_lookup::LookupObservation::default();
+        let result = if let Some(dispatch) = &self.search_dispatch {
+            dispatch(call).await
+        } else {
+            search_deepseek(
+                call.question,
+                call.context,
+                call.event_terms,
+                call.image_subject,
+                call.game_context,
+                call.purpose,
+                call.base_url,
+            )
+            .await
+        };
+        observation.finish(&result);
+        if let (Some(key), Ok(Some(answer))) = (cache_key, &result) {
+            memory.lock().unwrap().remember(key, answer, Instant::now());
+        }
+        notice.finish().await;
+        result
+    }
+
     pub(super) fn update_conversation_count(
         &self,
         status: &mut SnapshotStatus,
@@ -2483,12 +2819,9 @@ impl JarvisRuntime {
                     purpose,
                     base_url: api.base_url.clone(),
                 };
-                if let Some(dispatch) = &self.search_dispatch {
-                    dispatch(call).await
-                } else {
-                    search_deepseek(call.question, call.context, call.event_terms, call.image_subject,
-                        call.game_context, call.purpose, call.base_url).await
-                }
+                let cache_key = lore_request.as_ref()
+                    .and_then(|request| lore_cache_key(request, call.game_context.as_deref()));
+                self.lookup_with_progress(call, cache_key, refresh_lore_lookup(&cleaned_question)).await
             }.await;
             match lookup {
                 Ok(None) => None,

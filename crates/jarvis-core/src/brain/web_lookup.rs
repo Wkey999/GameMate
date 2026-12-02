@@ -53,7 +53,7 @@ impl LookupError {
             Self::Service => "这次未能连接 DeepSeek 查证服务，暂时无法确认。",
             Self::NoResults => "查过了，没找到与这轮问题对应的资料。",
             Self::NoReadablePages => "搜到了相关页面，但原文暂时读不到，无法确认结论。",
-            Self::NoEvidence => "已经检索并阅读了原文，但手头的资料不足以确认这个问题。",
+            Self::NoEvidence => "搜了一圈，暂时没找到能直接佐证这个问题的原文。",
             Self::Clarify => "你指的是哪个游戏、战队或赛事？补一个名字，我就能继续查。",
             Self::ClarifyGameGuide => "已经识别到当前游戏。告诉我任务、地点或道具的名称，或者发张截图，我就能接着查。",
             Self::ImageSubject => "这次没能从图片确认要查的对象。可以换张清晰的图，或直接用名称提问。",
@@ -61,10 +61,39 @@ impl LookupError {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct VerifiedAnswer {
     pub answer: String,
     pub sources: Vec<NewsReference>,
+}
+
+/// Observes the future's lifetime too: interruption drops it before it can return an error.
+#[derive(Default)]
+pub(crate) struct LookupObservation(bool);
+
+impl LookupObservation {
+    pub(crate) fn finish(&mut self, result: &Result<Option<VerifiedAnswer>, LookupError>) {
+        self.0 = true;
+        let outcome = match result {
+            Ok(Some(answer)) if !answer.sources.is_empty() => "verified_with_citations",
+            Ok(Some(_)) => "no_evidence",
+            Ok(None) => "skipped",
+            Err(LookupError::NoResults) => "no_results",
+            Err(LookupError::NoReadablePages) => "no_readable_pages",
+            Err(LookupError::NoEvidence) => "no_evidence",
+            Err(LookupError::TimedOut) => "timed_out",
+            Err(_) => "lookup_error",
+        };
+        tracing::info!(lookup_outcome = outcome, "web lookup finished");
+    }
+}
+
+impl Drop for LookupObservation {
+    fn drop(&mut self) {
+        if !self.0 {
+            tracing::debug!(lookup_outcome = "cancelled", "web lookup dropped");
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
