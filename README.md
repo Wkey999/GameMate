@@ -8,7 +8,7 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- `GameMate-Setup-1.4.0.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
+- `GameMate-Setup-1.5.0.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
@@ -44,6 +44,7 @@ GameMate 支持在 `%LOCALAPPDATA%\GameMate\songs\`（或通过环境变量 `GAM
 
 - 支持口语点歌（如「放一下某首歌」「来首歌」轮播）、隐藏暗号触发、法环连死被动曲目；
 - 支持「0.001 秒故事暗号 / 新宿决战」彩蛋朗诵与 `rain_love` 双轨背景 BGM 同步播放（未配置音频时自动回退为纯朗诵，按 F9 或插话同时打断人声与 BGM）。
+- 在设置页「模型与语音」内置本地歌单工作台，支持调节背景音音量滑块、平滑淡入淡出、一键打开歌单目录、检视已加载曲目/暗号、缺省生成 `songs.json` 模板与单曲试听。
 
 最小 `songs.json` 配置示例：
 
@@ -94,6 +95,8 @@ crates/jarvis-tauri     桌面外壳（Tauri 2 + React 19 + Astryx）
 mod                     法环实时遥测 Mod（独立工程）
 packaging               本地识别 sidecar 打包工具链与安装器素材
 docs/design-history.md  历史设计与性能验收方案
+tools/measure_overhead.ps1        零侵入只读进程性能采样与对比脚本
+docs/performance-acceptance.md    三阶段性能验收指南与法环映射盘点
 ```
 
 ## 素材与授权
@@ -109,4 +112,4 @@ docs/design-history.md  历史设计与性能验收方案
 
 ## 当前状态
 
-当前版本为 1.4.0。较 GitHub 上一公开版本（1.2.7）新增 Fish Audio 流式配音、鸣潮 61 位共鸣者本地面板与剧情索引、声骸连续看号、本地歌单彩蛋引擎、双轨 BGM 故事暗号与更稳健的口语防误触逻辑。法环本体与 DLC 进档遥测、游戏内帧率损耗与长时间运行稳定性仍需持续实机验收。
+当前版本为 1.5.0。较 1.4.0 新增端内本地歌单工作台、双轨 BGM 平滑淡入淡出与音量滑块、GitHub Release 只读更新检查、搭档大厅置顶、独立「关于」页与零侵入只读游戏开销采样工具；核心功能与实机长稳性能仍需结合游戏场景持续验收。
