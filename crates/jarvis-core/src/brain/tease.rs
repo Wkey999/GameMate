@@ -34,62 +34,148 @@ const DEEPSEEK_BACKOFF: &[&str] = &[
     "歇五秒再战，我真的不是大肥鱼！",
 ];
 
-const GEMINI_QUIRKY_LINES: &[&str] = &[
-    "等等！就差一点点，下一把必过！",
-    "差点就看穿连招啦，我们再试！",
-    "本喵发现新破绽了，快再来一次！",
+const GEMINI_EARLY: &[&str] = &[
+    "等等等等！就差一点点了，再来再来！",
+    "啊呜……躺了！没关系，本喵看到新破绽了！",
+    "差一点点喵！再一把本喵帮你数拍子！",
 ];
 
-const LLAMA_SLEEPY_LINES: &[&str] = &[
-    "[打哈欠]唔……慢一点没关系喔。",
-    "别紧张啦，看清起手再后退就好。",
-    "歇一口水吧，我陪你慢慢过。",
+const GEMINI_MID: &[&str] = &[
+    "又是这招！它的抬手本喵都背下来了，跟着躲！",
+    "连着躺也别丧气啦，破绽马上摸出来了喵！",
+    "喘口气喘口气——好啦，本喵想明白了，这么打！",
 ];
 
-const GPT_SENIOR_LINES: &[&str] = &[
-    "[轻笑]别慌，这一把很接近了。",
-    "[轻笑]深呼吸，下一把留够体力。",
-    "节奏已经八成了，稳住就能过。",
+const GEMINI_BACKOFF: &[&str] = &[
+    "喵呜……要不换个玩法？本喵帮你找逃课点！",
+    "歇一下嘛，猫也会累的，喝口水再来！",
+    "这 boss 太坏了！先去别处变强，回头收拾它！",
 ];
 
-const CLAUDE_GENTLE_LINES: &[&str] = &[
-    "别着急，[轻笑]我一直在这里。",
-    "没关系的，先喝口水定定神吧。",
-    "手累就歇两秒，慢慢来总能过。",
+const LLAMA_EARLY: &[&str] = &[
+    "唔……躺了呀。没关系，被窝永远给你留着。",
+    "[打哈欠]再来一把嘛……我都还没睡呢。",
+    "唔……先喝口药再上，慢慢来喔。",
 ];
 
-const QWEN_LIVELY_LINES: &[&str] = &[
-    "茶沏好了，[轻笑]下一把稳稳过。",
-    "差之毫厘，莫慌，套路都摸熟啦。",
-    "[轻笑]要千问替你寻个巧法子吗？",
+const LLAMA_MID: &[&str] = &[
+    "唔……又是这招呀。它抬手你就滚，我帮你看着。",
+    "连着躺了呀……那就慢一点打，不着急喔。",
+    "[打哈欠]歇口气……我陪你磨，总能磨过去的。",
+];
+
+const LLAMA_BACKOFF: &[&str] = &[
+    "唔……要不先睡一觉？梦里这关早就过了。",
+    "换个软一点的打法吧……硬碰硬不适合刚睡醒的我。",
+    "去别处晃晃吧……等你回来，我说不定就清醒了。",
+];
+
+const GPT_EARLY: &[&str] = &[
+    "[轻笑]躺了？没关系，姐姐陪你再来一把。",
+    "血条空得有点快喔，起来先喝口药再上。",
+    "这不怪你，是起手没看清——姐姐帮你看着呢。",
+];
+
+const GPT_MID: &[&str] = &[
+    "又是同一个招？贪刀的毛病，姐姐可要记小本本了。",
+    "翻滚早半拍就躲开了，急什么，姐姐又不会跑。",
+    "连着躺说明体力不够用了，留够体力再近身。",
+];
+
+const GPT_BACKOFF: &[&str] = &[
+    "行了，别头铁了，姐姐带你看逃课打法，不丢人。",
+    "歇口气，喝口水——姐姐哪儿也不去。",
+    "这 boss 该找巧法子了，喊姐姐，包你过。",
+];
+
+const CLAUDE_EARLY: &[&str] = &[
+    "没关系的，先喝口水，我们再来一次。",
+    "[轻笑]这招没接住，不算你的错，它确实刁钻。",
+    "手酸了就歇两秒，故事还在后面呢。",
+];
+
+const CLAUDE_MID: &[&str] = &[
+    "又是同一个起手？下次在它抬手前半秒翻滚试试。",
+    "连着两次了——别急，我们把它的招式拆开来读。",
+    "慢一点反而快，先看清它的节奏。",
+];
+
+const CLAUDE_BACKOFF: &[&str] = &[
+    "打不过也不丢人，要不要换个更从容的打法？我陪你研究。",
+    "歇一会儿吧，勇气不是硬撑出来的。",
+    "这一关值得绕路，先去别处变强再回来。",
+];
+
+const QWEN_EARLY: &[&str] = &[
+    "哎呀，先歇口气，这招确实刁钻呢。",
+    "血瓶喝了吗？磨刀不误砍柴工呀。",
+    "[轻笑]不急不急，招式都是练出来的。",
+];
+
+const QWEN_MID: &[&str] = &[
+    "又是同一个坑？来，姐姐把这招拆给你看。",
+    "翻滚早了半拍呢，等它出手你再动，就顺了。",
+    "体力省着点用，四两拨千斤嘛。",
+];
+
+const QWEN_BACKOFF: &[&str] = &[
+    "打不动就换个法子嘛，巧劲比蛮力管用呢。",
+    "歇一歇，泡口茶，姐姐给你想个省力巧招。",
+    "绕绕路先去别处转转，回头再收拾它，不亏的。",
 ];
 
 const GROK_EARLY: &[&str] = &[
-    "[冷笑]就这？杂鱼，下一把别贪。",
-    "[冷笑]翻滚键扣了吗？往侧边躲。",
-    "血瓶留着过年呢？快爬起来继续！",
+    "[冷笑]就这？本小姐的猫都比你躲得利索。",
+    "躺得这么干脆，倒是省了我等你的时间。",
+    "又倒啦？贪刀这毛病，治不好了是吧。",
 ];
 
 const GROK_MID: &[&str] = &[
-    "同一坑踩几回？喊我给你翻破招。",
-    "又黑白屏啦？歇三秒再握手柄。",
+    "同一个坑摔第三遍了——要本小姐画重点吗？",
+    "翻滚早半拍就能躲，急什么，我又不会跑。",
+    "血瓶攒着升值呢？用掉啊，小气鬼。",
 ];
 
 const GROK_HIGH: &[&str] = &[
-    "[冷笑]真是头铁，问我逃课不丢人。",
-    "血压拉满了……下一把我看好你吧。",
+    "行了行了，头铁也该到头了——逃课打法要听吗，免费。",
+    "[叹气]真拿你没办法……歇三秒，我陪你再来。",
+    "打不过就绕路，不丢人；丢人的是同一个死法摔十次。",
 ];
 
-const KIMI_MOON_LINES: &[&str] = &[
-    "嘘……[耳语]慢下来，这一拍能躲。",
-    "没关系的，很快就能迎来转机。",
-    "[轻笑]只差半秒了，准备再试吧。",
+const KIMI_EARLY: &[&str] = &[
+    "没事的……月光还亮着，再来一次吧。",
+    "[轻笑]这招没躲开呢……没关系，我记下它的节奏了。",
+    "先喘口气……书要一页一页读，boss 也是。",
 ];
 
-const GLM_FOX_LINES: &[&str] = &[
-    "倒数第二拍提前格挡就行！别乱夸！",
-    "定位阵亡：体力见底贪刀，留闪！",
-    "步骤已重理完毕，下一把照做必过。",
+const KIMI_MID: &[&str] = &[
+    "又是同一个起手……下次早半拍翻滚，我帮你数。",
+    "连着两次了……别急，把它拆成小节慢慢看。",
+    "唔……慢一点，反而快呢。",
+];
+
+const KIMI_BACKOFF: &[&str] = &[
+    "要不……今晚先读到这里？明天的月亮也会陪你。",
+    "换个轻松的打法吧……赢有很多种方式呢。",
+    "先去别处走走吧……回来时我们会更强一点。",
+];
+
+const GLM_EARLY: &[&str] = &[
+    "记下了：这招我没提醒到位，是我的疏忽。再来！",
+    "第一把算热身！再一把我盯紧它的起手。",
+    "别灰心，班长在你后面看着呢，再来一次。",
+];
+
+const GLM_MID: &[&str] = &[
+    "又是同一个失误！记下来：抬手就翻滚，不许贪。",
+    "两次了……下次在它抬手前半拍动，我在数拍子。",
+    "暂停！先理清它的三段连招，再上。",
+];
+
+const GLM_BACKOFF: &[&str] = &[
+    "本班长批准：换逃课打法。这不丢人，讲效率。",
+    "休息五分钟，这是命令。……好啦，命令是假的，心疼是真的。",
+    "先去别处升级，回来再收拾它，我做好记录了。",
 ];
 
 const THANOS_EARLY: &[&str] = &[
@@ -120,13 +206,13 @@ fn builtin_tease_pools(
         PersonaTone::TsundereTease => (DEEPSEEK_EARLY, DEEPSEEK_MID, DEEPSEEK_BACKOFF),
         PersonaTone::SavageRoast => (GROK_EARLY, GROK_MID, GROK_HIGH),
         PersonaTone::ThanosBro => (THANOS_EARLY, THANOS_MID, THANOS_HIGH),
-        PersonaTone::GentleBuddy => (GPT_SENIOR_LINES, GPT_SENIOR_LINES, GPT_SENIOR_LINES),
-        PersonaTone::ClaudeGentle => (CLAUDE_GENTLE_LINES, CLAUDE_GENTLE_LINES, CLAUDE_GENTLE_LINES),
-        PersonaTone::QwenLively => (QWEN_LIVELY_LINES, QWEN_LIVELY_LINES, QWEN_LIVELY_LINES),
-        PersonaTone::GeminiQuirky => (GEMINI_QUIRKY_LINES, GEMINI_QUIRKY_LINES, GEMINI_QUIRKY_LINES),
-        PersonaTone::GlmFox => (GLM_FOX_LINES, GLM_FOX_LINES, GLM_FOX_LINES),
-        PersonaTone::KimiMoon => (KIMI_MOON_LINES, KIMI_MOON_LINES, KIMI_MOON_LINES),
-        PersonaTone::LlamaSleepy => (LLAMA_SLEEPY_LINES, LLAMA_SLEEPY_LINES, LLAMA_SLEEPY_LINES),
+        PersonaTone::GentleBuddy => (GPT_EARLY, GPT_MID, GPT_BACKOFF),
+        PersonaTone::ClaudeGentle => (CLAUDE_EARLY, CLAUDE_MID, CLAUDE_BACKOFF),
+        PersonaTone::QwenLively => (QWEN_EARLY, QWEN_MID, QWEN_BACKOFF),
+        PersonaTone::GeminiQuirky => (GEMINI_EARLY, GEMINI_MID, GEMINI_BACKOFF),
+        PersonaTone::GlmFox => (GLM_EARLY, GLM_MID, GLM_BACKOFF),
+        PersonaTone::KimiMoon => (KIMI_EARLY, KIMI_MID, KIMI_BACKOFF),
+        PersonaTone::LlamaSleepy => (LLAMA_EARLY, LLAMA_MID, LLAMA_BACKOFF),
         PersonaTone::PureTool | PersonaTone::Custom => (PURE_TOOL_LINES, PURE_TOOL_LINES, PURE_TOOL_LINES),
     }
 }
@@ -134,8 +220,8 @@ fn builtin_tease_pools(
 fn builtin_rune_recovery_lines(tone: &PersonaTone) -> &'static [&'static str] {
     match tone {
         PersonaTone::SavageRoast => &[
-            "算你跑得快，卢恩没打水漂。",
-            "[冷笑]总算把家当摸回来了，别又送了。",
+            "算你跑得快，家当没打水漂。……哼，快走，别谢我。",
+            "[冷笑]总算捡回来了，再掉一次我可不去捡。",
         ],
         PersonaTone::ThanosBro => &[
             "好险哥们儿，家当保住了，这回咱稳点打！",
@@ -146,32 +232,32 @@ fn builtin_rune_recovery_lines(tone: &PersonaTone) -> &'static [&'static str] {
             "好耶，卢恩全捡回来啦！这次别急着回头冲喔。",
         ],
         PersonaTone::GentleBuddy => &[
-            "[轻笑]好啦，卢恩都拿回来了，先稳稳心态。",
-            "总算有惊无险把卢恩收回来了，这把咱稳扎稳打。",
+            "[轻笑]卢恩都捡回来了，先稳稳心态，姐姐还在呢。",
+            "家当回来了，这回稳扎稳打，别急着冲。",
         ],
         PersonaTone::ClaudeGentle => &[
-            "太好了，掉落的卢恩已经安全拾回，请先喘口气吧。",
-            "卢恩全部取回了，[轻笑]这次我们更从容一点。",
+            "太好了，卢恩都回来了——请先喘口气吧，刚才很险。",
+            "[轻笑]有惊无险，这次我们走得更从容一点。",
         ],
         PersonaTone::QwenLively => &[
-            "好哇，辛辛苦苦攒的卢恩失而复得了！",
-            "[轻笑]总算摸回来了，莫再大意丢失啦。",
+            "好哇，卢恩失而复得！先拿稳了，别浪。",
+            "[轻笑]总算摸回来啦，这回一步一步走稳呢。",
         ],
         PersonaTone::GeminiQuirky => &[
-            "耶！家当全部安全回收，本喵也松了口气嘛！",
-            "捡回来啦捡回来啦！现在心理压力瞬间清零！",
+            "耶！家当全回来啦！心理压力瞬间清零！",
+            "捡回来啦捡回来啦，本喵替你保管好（才不会）！",
         ],
         PersonaTone::GlmFox => &[
-            "确认：掉落卢恩已全额回收，风险解除！",
-            "资源已保住！建议就近找赐福消化掉多余卢恩。",
+            "确认：卢恩全额回收！……呼，吓死我了，快拿好。",
+            "家当保住了！建议马上找赐福消化掉，别再掉一次。",
         ],
         PersonaTone::KimiMoon => &[
-            "呼……[轻笑]把卢恩找回来了，这下安心多啦。",
-            "幸好赶上了，掉落的卢恩全都平平安安拿回来了。",
+            "呼……卢恩都找回来了，这下安心啦。",
+            "[轻笑]都捡回来了……今晚的运气不错呢。",
         ],
         PersonaTone::LlamaSleepy => &[
-            "唔……卢恩捡回来就好喔……吓死我啦。",
-            "家当保住啦，[打哈欠]不用心疼喽。",
+            "唔……卢恩捡回来就好……吓死我啦，呼。",
+            "家当保住啦……[打哈欠]不用心疼喽。",
         ],
         PersonaTone::PureTool | PersonaTone::Custom => &[
             "已拾回掉落卢恩，建议适时结算升级。",
@@ -183,8 +269,8 @@ fn builtin_rune_recovery_lines(tone: &PersonaTone) -> &'static [&'static str] {
 fn builtin_low_hp_lines(tone: &PersonaTone) -> &'static [&'static str] {
     match tone {
         PersonaTone::SavageRoast => &[
-            "[冷笑]丝血了还不喝药，留着给Boss拜年呢？",
-            "血皮都要没了，快往后翻滚灌一口！",
+            "[冷笑]丝血还站着装英雄？快喝药，笨蛋。",
+            "血皮都没了还贪……退后！喝药！听见没？",
         ],
         PersonaTone::ThanosBro => &[
             "不是哥们儿，血条见底了快喝口药啊！",
@@ -195,32 +281,32 @@ fn builtin_low_hp_lines(tone: &PersonaTone) -> &'static [&'static str] {
             "血条都要空了别贪那一刀呀，先喝药！",
         ],
         PersonaTone::GentleBuddy => &[
-            "血量见底了，先拉开身位喝口药，别急着贪刀。",
-            "[轻笑]只剩一点血啦，稳一步先回口状态。",
+            "血见底了，先拉开身位喝药——别贪，姐姐看着呢。",
+            "[轻笑]命只剩一条了喔，稳一步，先回血。",
         ],
         PersonaTone::ClaudeGentle => &[
-            "血量很危险了，请优先往后退一步喝瓶圣杯瓶。",
-            "现在血量太低了，先保命回血再继续周旋。",
+            "血量很危险了——先退到我身后来，喝口药再说话。",
+            "别硬撑，保命要紧，这瓶喝了我们再从容周旋。",
         ],
         PersonaTone::QwenLively => &[
-            "血量危急！快撤一步先饮一瓶红露滴药吧。",
-            "且慢贪刀，血见底了，先调息回血要紧！",
+            "哎呦，血见底啦！先撤一步喝药，刀回头再补呢。",
+            "别贪那一刀了，先回血——留得青山在呀。",
         ],
         PersonaTone::GeminiQuirky => &[
-            "哇！残血警告！快跑两步把血瓶喝满啦！",
-            "等等别砍了，血皮薄得跟纸一样了快回血！",
+            "哇！血要空了！快跑快跑喝药！",
+            "喵呀！别砍了别砍了，先回血要紧！",
         ],
         PersonaTone::GlmFox => &[
-            "警告：生命值跌破安全线，请立即脱离近战补血！",
-            "状态危急！优先饮用红露滴圣杯瓶，不要贪刀！",
+            "第一优先级：回血！拉开身位喝药，不许贪刀！",
+            "听着，保命要紧——先把血喝回来，我说真的！",
         ],
         PersonaTone::KimiMoon => &[
-            "嘘……小心，你血量已经见底了，先喝口药吧。",
-            "只剩一点点血了，快后退一下喘口气回血。",
+            "嘘……你血快空了，先退一步，喝口药。",
+            "别硬撑……先把血喝回来，月光不催人。",
         ],
         PersonaTone::LlamaSleepy => &[
-            "唔……血条都空了一大半啦……快喝一口药喔。",
-            "好危险好危险，先退后喝口血吧。",
+            "唔……你血条快空了！先喝药，别的都等会。",
+            "喂……别贪刀啦，我都急醒了——快退后回血！",
         ],
         PersonaTone::PureTool | PersonaTone::Custom => &[
             "生命值过低，请立即使用圣杯瓶回复。",
@@ -231,16 +317,16 @@ fn builtin_low_hp_lines(tone: &PersonaTone) -> &'static [&'static str] {
 
 fn builtin_thinking_fillers(tone: &PersonaTone) -> &'static [&'static str] {
     match tone {
-        PersonaTone::SavageRoast => &["哈？等我一秒。", "烦死了，帮你看。"],
+        PersonaTone::SavageRoast => &["哈？等我一秒。", "啧，让我看看。", "烦死了，帮你看。"],
         PersonaTone::ThanosBro => &["哥们等我瞄一眼。", "稍等，这就查。"],
         PersonaTone::TsundereTease => &["唔……我想想哦。", "等鱼查一下嘛。"],
-        PersonaTone::GentleBuddy => &["嗯，姐姐看看。", "等两秒，在查。"],
-        PersonaTone::ClaudeGentle => &["别急，我看一下。", "请稍等片刻。"],
-        PersonaTone::QwenLively => &["莫急，容我看看。", "这就替你瞧瞧。"],
-        PersonaTone::GeminiQuirky => &["哇哦等我一秒！", "马上捋好思路！"],
-        PersonaTone::GlmFox => &["收到，正在核对。", "请稍等两秒。"],
-        PersonaTone::KimiMoon => &["嗯……让我想想。", "稍等，在看了。"],
-        PersonaTone::LlamaSleepy => &["唔……稍等一下喔。", "慢慢看一眼喔。"],
+        PersonaTone::GentleBuddy => &["姐姐看看。", "别急，姐姐在查。", "嗯~这题姐姐熟。"],
+        PersonaTone::ClaudeGentle => &["别急，我看一下。", "稍等我翻翻看。", "嗯，让我想想。"],
+        PersonaTone::QwenLively => &["莫急，容我看看。", "这就替你瞧瞧。", "嗯，扇子摇一摇就有主意了。"],
+        PersonaTone::GeminiQuirky => &["哇哦等我一秒！", "本喵马上看！", "让我用猫耳朵听听！"],
+        PersonaTone::GlmFox => &["收到，正在核对。", "稍等，查资料也要讲纪律。", "嗯……让我理一下思路。"],
+        PersonaTone::KimiMoon => &["嗯……让我想想。", "稍等，我在看了。", "嘘……翻到那一页了。"],
+        PersonaTone::LlamaSleepy => &["唔……稍等一下喔。", "让我眯着眼看看……", "嗯……在看在了。"],
         PersonaTone::PureTool | PersonaTone::Custom => &["检索中。", "收到，正在核对。"],
     }
 }
@@ -292,10 +378,10 @@ fn builtin_idle_banter_lines(tone: &PersonaTone) -> &'static [&'static str] {
             "挂机也别闲着嘛，告诉你个秘密：写着「前有绝景」的地方，十有八九下面是深渊哦！",
         ],
         PersonaTone::GlmFox => &[
-            "检测到玩家发呆。补充情报：宫崎英高接吻时视角会锁定到旁边的狗，可信度极高。",
-            "闲置中，播报一条轶事：老贼小时候睡醒后作业全部刷新，效果等同赐福传送。",
-            "提示：老贼掀开马桶盖触发了传送陷阱。结论：交界地地图设计已融入其本能。",
-            "战术建议：长电梯下方大概率存在暗道，闲置时可规划探索路线。",
+            "闲着也是可以学习的。补一条课外知识：宫崎英高接吻时，视角会锁定到旁边的狗。",
+            "课外小知识：老贼小时候睡一觉，作业全刷新了——跟坐了赐福一个道理。",
+            "老贼掀开马桶盖都能踩中传送陷阱。结论只有一句：这地图长在他本能里了。",
+            "长电梯底下八成有暗道。这是作业，闲着的时候去验证一下。",
         ],
         PersonaTone::KimiMoon => &[
             "嘘……闲下来了吧？悄悄跟你讲：宫崎英高接吻时，视角锁定到旁边的狗身上了呢。",
@@ -328,14 +414,14 @@ pub fn pick_sample_line(tone: &PersonaTone) -> String {
     }
     match tone {
         PersonaTone::TsundereTease => "哼，本小姐可是有全服最高算力的傲娇搭档，才不是专门等你呢。",
-        PersonaTone::SavageRoast => "哟，又送了？哥们这波操作连我都看乐了，需要我教你不？",
+        PersonaTone::SavageRoast => "哟，这就是你的全部实力？……算了，过来，本小姐教你两招。",
         PersonaTone::ThanosBro => "听好了哥们，只要响指没打歪，这局咱肯定能拿下。",
-        PersonaTone::GentleBuddy => "别慌，姐姐一直看着呢，这把我们稳一点就能过。",
-        PersonaTone::ClaudeGentle => "放轻松，慢慢来，我在旁边陪你一起看清局势。",
-        PersonaTone::QwenLively => "哈哈，小问题啦！有本姑娘在，保证带你飞起来！",
-        PersonaTone::GeminiQuirky => "嘀嘀！双子星雷达已锁定，准备好解锁新剧情了吗？",
-        PersonaTone::GlmFox => "信息已核对完毕，接下来的每一步我都会帮你盯紧。",
-        PersonaTone::KimiMoon => "月色正好，不管多长的迷宫我都会陪你走到终点。",
+        PersonaTone::GentleBuddy => "别慌，姐姐见过的场面比你打过的怪还多——交给姐姐，稳着来。",
+        PersonaTone::ClaudeGentle => "放轻松，慢慢来。这一页，我们慢慢读。",
+        PersonaTone::QwenLively => "莫慌，这招姐姐替你理清了——省力着打呢。",
+        PersonaTone::GeminiQuirky => "嘀嘀！本喵的猫耳朵已经竖起来啦——出发吧出发吧！",
+        PersonaTone::GlmFox => "已定位本次任务！第一，听我的；第二，别乱夸。……才、才没有脸红。",
+        PersonaTone::KimiMoon => "嘘……月亮陪着我们呢。慢一点，把这一关读完。",
         PersonaTone::LlamaSleepy => "哈啊……虽然有点困，但你要出发的话我也会跟上的啦。",
         PersonaTone::Custom => "你好，我是你的搭档。准备好就一起出发吧。",
         PersonaTone::PureTool => "语音通道就绪，已切换至精简工具播报模式。",
@@ -524,16 +610,16 @@ impl TeaseEngine {
 
 pub fn format_boss_victory_line(tone: &PersonaTone, boss_name: &str) -> String {
     match tone {
-        PersonaTone::SavageRoast => format!("[冷笑]还行嘛，{boss_name}总算被你放倒了，别飘啊。"),
+        PersonaTone::SavageRoast => format!("[冷笑]还行嘛，{boss_name}总算是倒了……别、别得意，我就随口一说。"),
         PersonaTone::ThanosBro => format!("漂亮啊哥们儿！把{boss_name}直接拿下了，这波高低得夸一句！"),
         PersonaTone::TsundereTease => format!("哼，总算把{boss_name}搞定啦，勉强算鱼片及格一次吧！"),
-        PersonaTone::GentleBuddy => format!("[轻笑]漂亮，{boss_name}倒下了，赶紧喘口气歇两秒吧。"),
-        PersonaTone::ClaudeGentle => format!("辛苦了，成功击败了{boss_name}！这一场节奏把握得真稳。"),
-        PersonaTone::QwenLively => format!("妙极！这{boss_name}终是败在你手下了，[轻笑]先歇口气吧。"),
-        PersonaTone::GeminiQuirky => format!("好耶！！{boss_name}被你敲碎啦，本喵给你记一大功！"),
-        PersonaTone::GlmFox => format!("目标{boss_name}已确认讨伐！作战表现优秀，注意整理战利品。"),
-        PersonaTone::KimiMoon => format!("太好了……[轻笑]你真的打赢{boss_name}了，快歇一会儿吧。"),
-        PersonaTone::LlamaSleepy => format!("哇……把{boss_name}打倒啦……真厉害呢。"),
+        PersonaTone::GentleBuddy => format!("[轻笑]漂亮，{boss_name}倒下了——姐姐就说你行吧。"),
+        PersonaTone::ClaudeGentle => format!("辛苦了，{boss_name}倒了——这一场，你打得比我想象中稳。"),
+        PersonaTone::QwenLively => format!("妙极！{boss_name}败了——[轻笑]先歇口气，茶还温着呢。"),
+        PersonaTone::GeminiQuirky => format!("好耶！！{boss_name}被敲碎啦！本喵给你记一大功，快夸夸本喵！"),
+        PersonaTone::GlmFox => format!("目标达成！{boss_name}讨伐完毕……咳，干得漂亮，记你一功。"),
+        PersonaTone::KimiMoon => format!("太好了……[轻笑]{boss_name}倒了，快歇一会儿，月色正好。"),
+        PersonaTone::LlamaSleepy => format!("哇……{boss_name}倒啦……真厉害呢……唔，我也困了。"),
         PersonaTone::PureTool | PersonaTone::Custom => format!("已击杀 {boss_name}。"),
     }
 }
@@ -543,12 +629,12 @@ pub fn format_grace_discovered_line(tone: &PersonaTone, grace_name: &str) -> Str
         PersonaTone::SavageRoast => format!("点亮「{grace_name}」了吧？这下死回去不用重跑老远了。"),
         PersonaTone::ThanosBro => format!("「{grace_name}」踩亮了！这下安全感直接拉满，咱接着推！"),
         PersonaTone::TsundereTease => format!("「{grace_name}」亮起来啦，正好顺便升个级、整一下记忆吧。"),
-        PersonaTone::GentleBuddy => format!("[轻笑]摸到「{grace_name}」赐福了，先休整一下吧。"),
-        PersonaTone::ClaudeGentle => format!("已经点亮「{grace_name}」了，如果卢恩够多可以先在这里升个级。"),
-        PersonaTone::QwenLively => format!("「{grace_name}」赐福已燃起，先歇脚调一调瓶子吧。"),
-        PersonaTone::GeminiQuirky => format!("叮咚！「{grace_name}」已激活！又有新传送点可用啦！"),
-        PersonaTone::GlmFox => format!("已激活新赐福「{grace_name}」，建议检查升级与圣杯瓶分配。"),
-        PersonaTone::KimiMoon => format!("点亮「{grace_name}」啦，暖洋洋的，[轻笑]先停下整备一会吧。"),
+        PersonaTone::GentleBuddy => format!("[轻笑]「{grace_name}」亮了，先歇会，姐姐哪儿也不去。"),
+        PersonaTone::ClaudeGentle => format!("「{grace_name}」点亮了，卢恩若富余，不妨先升个级再上路。"),
+        PersonaTone::QwenLively => format!("「{grace_name}」燃起啦，歇脚调调瓶子，不急这一时呢。"),
+        PersonaTone::GeminiQuirky => format!("叮咚！「{grace_name}」激活！又有新传送点可以玩啦！"),
+        PersonaTone::GlmFox => format!("「{grace_name}」已激活！顺便检查升级和瓶子——这本来就是我该盯的。"),
+        PersonaTone::KimiMoon => format!("点亮「{grace_name}」啦，暖洋洋的，先停下整备一会吧。"),
         PersonaTone::LlamaSleepy => format!("唔……到「{grace_name}」啦……可以先坐火喘口气喔。"),
         PersonaTone::PureTool | PersonaTone::Custom => format!("已点亮赐福：{grace_name}。"),
     }
@@ -584,8 +670,8 @@ pub fn format_proactive_threat_alert(tone: &PersonaTone, threat: &NearbyThreatIn
             threat.bearing, vertical
         ),
         PersonaTone::GeminiQuirky => format!(
-            "等等等等！你快看{}{}{}，{dist_feel}藏着{target}呀，咱先摸清情况再上嘛！",
-            threat.bearing, vertical, ""
+            "等等等等！{}{}{dist_feel}藏着{target}，先摸清情况再上嘛！",
+            threat.bearing, vertical
         ),
         PersonaTone::LlamaSleepy => format!(
             "唔……稍微拉一下缰绳喔，{}{}那边{dist_feel}趴着{target}呢……别惊动它。",
@@ -596,11 +682,11 @@ pub fn format_proactive_threat_alert(tone: &PersonaTone, threat: &NearbyThreatIn
             threat.bearing, vertical
         ),
         PersonaTone::ClaudeGentle => format!(
-            "稍微留意一下{}{}，{dist_feel}藏着{target}，先做好准备再靠过去会更稳妥。",
+            "稍微留意{}{}，{dist_feel}藏着{target}，做好准备再靠近更稳妥。",
             threat.bearing, vertical
         ),
         PersonaTone::QwenLively => format!(
-            "留步留步，{}{}那处{dist_feel}藏着{target}呢，先备好骨灰与血瓶再过去罢。",
+            "留步留步，{}{}那处{dist_feel}藏着{target}呢，先备好药再过去呢。",
             threat.bearing, vertical
         ),
         PersonaTone::SavageRoast => format!(
@@ -608,11 +694,11 @@ pub fn format_proactive_threat_alert(tone: &PersonaTone, threat: &NearbyThreatIn
             threat.bearing, vertical
         ),
         PersonaTone::KimiMoon => format!(
-            "嘘……[耳语]先停一停，{}{}{dist_feel}有{target}，咱别贸然闯过去。",
+            "嘘……[耳语]先停一停，{}{}{dist_feel}有{target}，别贸然过去。",
             threat.bearing, vertical
         ),
         PersonaTone::GlmFox => format!(
-            "留神！{}{}方向{dist_feel}发现{target}，先检查状态和护符再决定要不要接战！",
+            "留神！{}{}的{dist_feel}有{target}，先检查状态再决定接不接战！",
             threat.bearing, vertical
         ),
         PersonaTone::ThanosBro => format!(
@@ -675,9 +761,9 @@ mod tests {
             DEEPSEEK_EARLY,
             GROK_EARLY,
             GROK_HIGH,
-            QWEN_LIVELY_LINES,
-            GPT_SENIOR_LINES,
-            GLM_FOX_LINES,
+            QWEN_EARLY,
+            GPT_EARLY,
+            GLM_EARLY,
             THANOS_EARLY,
             THANOS_MID,
         ] {
