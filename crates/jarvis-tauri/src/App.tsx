@@ -340,8 +340,12 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
     await runCoreCommand({ cmd: 'test_death_tease' }, '无法测试阵亡台词，请重试。');
   }
 
-  async function handlePreviewPersonaVoice() {
-    await runCoreCommand({ cmd: 'preview_persona_voice' }, '无法试听当前声线，请重试。');
+  async function handlePreviewPersonaVoice(personaId?: string) {
+    // serde 相邻标签要求 payload 必须在场：null persona_id 表示回落到当前出战搭档。
+    await runCoreCommand(
+      { cmd: 'preview_persona_voice', payload: { persona_id: personaId ?? null } },
+      '无法试听当前声线，请重试。',
+    );
   }
 
   async function handleAskQuestion(question: string, imageBase64?: string) {
@@ -594,6 +598,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       onCheckGameInstallation={handleCheckGameInstallation}
       onTestDeathTease={handleTestDeathTease}
       onPreviewVoice={handlePreviewPersonaVoice}
+      onPreviewVoiceFor={handlePreviewPersonaVoice}
       onAskQuestion={handleAskQuestion}
       onHideToTray={handleHideToTray}
       onAudioChange={handleAudioChange}

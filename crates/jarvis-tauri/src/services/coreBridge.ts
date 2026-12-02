@@ -455,6 +455,11 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       };
       break;
     case 'preview_persona_voice':
+      browserPreviewState = {
+        ...browserPreviewState,
+        last_launcher_notice: '浏览器预览模式：声线试听请在 Tauri 桌面端体验',
+      };
+      break;
     case 'prewarm_persona_voice_cache':
     case 'clear_persona_voice_cache':
       break;

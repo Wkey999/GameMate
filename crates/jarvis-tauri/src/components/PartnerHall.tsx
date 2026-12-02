@@ -17,6 +17,7 @@ interface PartnerHallProps {
   onSaveCustomCompanion: (name: string, voiceId: string, artwork: CompanionArtwork) => Promise<void>;
   onPersonaChange: (next: PersonaConfig) => void;
   onTestVoice: () => void;
+  onPreviewVoiceFor?: (personaId: string) => void;
   onCustomizeVoice: () => void;
   onQuickSaveAdvancedSettings: (next: AdvancedSettings) => Promise<boolean>;
 }
@@ -170,6 +171,7 @@ export function PartnerHall({
   onSaveCustomCompanion,
   onPersonaChange,
   onTestVoice,
+  onPreviewVoiceFor,
   onCustomizeVoice,
   onQuickSaveAdvancedSettings,
 }: PartnerHallProps) {
@@ -298,6 +300,42 @@ export function PartnerHall({
                     </Text>
                   </VStack>
                 </div>
+
+                {onPreviewVoiceFor && (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`试听${char.name}声线`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      onPreviewVoiceFor(char.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        onPreviewVoiceFor(char.id);
+                      }
+                    }}
+                    style={{
+                      position: 'absolute',
+                      bottom: 8,
+                      right: 8,
+                      zIndex: 3,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      fontSize: 12,
+                      lineHeight: 1.4,
+                      background: 'rgba(0, 0, 0, 0.45)',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                      userSelect: 'none',
+                    }}
+                  >
+                    试听
+                  </span>
+                )}
               </button>
             );
           })}

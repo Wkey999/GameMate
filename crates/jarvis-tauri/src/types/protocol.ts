@@ -391,7 +391,7 @@ export type CoreCommand =
   | { cmd: 'test_earcon' }
   | { cmd: 'test_screen_capture' }
   | { cmd: 'test_death_tease' }
-  | { cmd: 'preview_persona_voice' }
+  | { cmd: 'preview_persona_voice'; payload?: { persona_id?: string | null } }
   | { cmd: 'prewarm_persona_voice_cache' }
   | { cmd: 'clear_persona_voice_cache' }
   | { cmd: 'sync_save_now' }

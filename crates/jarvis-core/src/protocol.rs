@@ -60,6 +60,25 @@ impl PersonaTone {
             Self::Custom => "custom",
         }
     }
+
+    /// Inverse of [`Self::as_id`]; resolves command payload persona ids.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "pure_tool" => Self::PureTool,
+            "gentle_buddy" => Self::GentleBuddy,
+            "tsundere_tease" => Self::TsundereTease,
+            "savage_roast" => Self::SavageRoast,
+            "claude_gentle" => Self::ClaudeGentle,
+            "qwen_lively" => Self::QwenLively,
+            "gemini_quirky" => Self::GeminiQuirky,
+            "glm_fox" => Self::GlmFox,
+            "kimi_moon" => Self::KimiMoon,
+            "llama_sleepy" => Self::LlamaSleepy,
+            "thanos_bro" => Self::ThanosBro,
+            "custom" => Self::Custom,
+            _ => return None,
+        })
+    }
 }
 
 /// Spoiler policy for exploration vs. boss fights.
@@ -661,7 +680,11 @@ pub enum CoreCommand {
     TestEarcon,
     TestScreenCapture,
     TestDeathTease,
-    PreviewPersonaVoice,
+    /// 试听人设试音句：`persona_id` 缺省时回落到当前出战搭档。
+    PreviewPersonaVoice {
+        #[serde(default)]
+        persona_id: Option<String>,
+    },
     PrewarmPersonaVoiceCache,
     ClearPersonaVoiceCache,
     SyncSaveNow,
@@ -725,6 +748,46 @@ pub enum CoreEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_persona_voice_accepts_with_and_without_persona() {
+        let with: CoreCommand = serde_json::from_value(serde_json::json!({
+            "cmd": "preview_persona_voice",
+            "payload": { "persona_id": "thanos_bro" },
+        })).unwrap();
+        match with {
+            CoreCommand::PreviewPersonaVoice { persona_id } => {
+                assert_eq!(persona_id.as_deref(), Some("thanos_bro"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // null persona_id（或省略字段）都回落到当前出战搭档。
+        let null_payload: CoreCommand = serde_json::from_value(serde_json::json!({
+            "cmd": "preview_persona_voice",
+            "payload": { "persona_id": null },
+        })).unwrap();
+        match null_payload {
+            CoreCommand::PreviewPersonaVoice { persona_id } => {
+                assert_eq!(persona_id, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let omitted_field: CoreCommand = serde_json::from_value(serde_json::json!({
+            "cmd": "preview_persona_voice",
+            "payload": {},
+        })).unwrap();
+        match omitted_field {
+            CoreCommand::PreviewPersonaVoice { persona_id } => {
+                assert_eq!(persona_id, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        assert_eq!(PersonaTone::from_id("glm_fox"), Some(PersonaTone::GlmFox));
+        assert_eq!(PersonaTone::from_id("not_a_tone"), None);
+    }
 
     #[test]
     fn legacy_song_library_defaults_catalog_status() {

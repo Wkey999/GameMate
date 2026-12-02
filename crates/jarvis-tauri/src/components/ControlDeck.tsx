@@ -122,6 +122,7 @@ interface ControlDeckProps {
   onCheckGameInstallation: () => Promise<boolean>;
   onTestDeathTease: () => void;
   onPreviewVoice?: () => void;
+  onPreviewVoiceFor?: (personaId: string) => void;
   onAskQuestion: (question: string, imageBase64?: string) => Promise<boolean>;
   onHideToTray: () => void;
   onAudioChange: (next: AudioConfig) => void;
@@ -252,6 +253,7 @@ export function ControlDeck({
   onCheckGameInstallation,
   onTestDeathTease,
   onPreviewVoice,
+  onPreviewVoiceFor,
   onAskQuestion,
   onHideToTray,
   onAudioChange,
@@ -1306,6 +1308,7 @@ export function ControlDeck({
               onSaveCustomCompanion={onSaveCustomCompanion}
               onPersonaChange={onPersonaChange}
               onTestVoice={onPreviewVoice ?? onTestDeathTease}
+              onPreviewVoiceFor={onPreviewVoiceFor}
               onCustomizeVoice={() => setActiveTab('models')}
               onQuickSaveAdvancedSettings={(next: AdvancedSettings) =>
                 onSaveSettings(next, null, null, null)
