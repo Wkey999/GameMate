@@ -47,10 +47,13 @@ pub use masters::{
 };
 pub use mic::{MicMonitorHandle, MicRuntimeFlags, VadTransition};
 pub use songs::{
+    default_user_song_dir, ensure_default_song_dir_and_template, inspect_local_song_library,
+    resolve_local_song_by_id,
     match_passive_death_song, match_song_request, match_song_request_for_game,
     match_story_easter_egg, ResolvedLocalSong, ResolvedStoryEasterEgg,
 };
 pub use tts::{
+    bgm_fade_steps, bgm_percent_to_mci_volume,
     clear_persistent_cache_for_persona, describe_tts_engine, has_persistent_cache_hit,
     prepare_tts_audio, resolve_effective_voice_override, split_tts_sentences, PreparedTtsAudio,
     TtsHandle, TtsPlayOutcome, TtsSpeakRequest,

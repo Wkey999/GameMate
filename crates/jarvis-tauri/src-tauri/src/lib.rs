@@ -10,6 +10,60 @@ use tauri::{
 mod custom_companion;
 mod system_readings;
 
+#[tauri::command]
+async fn inspect_local_songs(state: tauri::State<'_, JarvisRuntime>) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
+    let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
+    tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::inspect_local_song_library(&tone))
+        .await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn init_local_songs_template(state: tauri::State<'_, JarvisRuntime>) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
+    let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
+    tauri::async_runtime::spawn_blocking(move || {
+        jarvis_core::audio::ensure_default_song_dir_and_template()?;
+        Ok(jarvis_core::audio::inspect_local_song_library(&tone))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_local_songs_dir(state: tauri::State<'_, JarvisRuntime>) -> Result<String, String> {
+    let info = inspect_local_songs(state).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = match info.active_dir {
+            Some(dir) => std::path::PathBuf::from(dir),
+            None => jarvis_core::audio::default_user_song_dir().ok_or("无法定位本地歌单目录")?,
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            std::process::Command::new("explorer").arg(&dir).spawn().map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(windows))]
+        return Err("当前平台不支持打开歌单目录".to_string());
+        #[cfg(windows)]
+        Ok(dir.to_string_lossy().into_owned())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn check_app_update(app: tauri::AppHandle) -> Result<jarvis_core::AppUpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || jarvis_core::check_github_release_update(&current))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_release_page(url: String) -> Result<(), String> {
+    let official = url == "https://github.com/Wkey999/GameMate"
+        || url.starts_with(jarvis_core::update::RELEASE_PREFIX);
+    if !official || url.chars().any(char::is_control) {
+        return Err("发布地址不属于 GameMate 官方仓库".into());
+    }
+    if open_external_link(&url) { Ok(()) } else { Err("无法打开 GitHub 发布页面".into()) }
+}
+
 fn open_external_link(url: &str) -> bool {
     #[cfg(windows)]
     {
@@ -955,6 +1009,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            inspect_local_songs,
+            open_local_songs_dir,
+            init_local_songs_template,
+            check_app_update,
+            open_release_page,
             dispatch_core_command,
             open_preparation_report,
             show_main_model_settings,

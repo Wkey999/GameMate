@@ -2,9 +2,11 @@ import {
   Badge,
   Button,
   Card,
+  Divider,
   Heading,
   HStack,
   Selector,
+  Slider,
   Switch,
   Text,
   TextInput,
@@ -13,8 +15,53 @@ import {
 } from '@astryxdesign/core';
 import { useEffect, useState } from 'react';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
+import { ABOUT_CONTENT } from '../data/aboutContent';
 import type { SubtitleStyleConfig } from '../services/coreBridge';
-import type { AdvancedSettings, AsrRuntimeMode, SnapshotStatus } from '../types/protocol';
+import { dispatchCoreCommand, initLocalSongsTemplate, inspectLocalSongs, openLocalSongsDir } from '../services/coreBridge';
+import type { AdvancedSettings, AppUpdateInfo, AsrRuntimeMode, AudioConfig, LocalSongLibraryInfo, SnapshotStatus } from '../types/protocol';
+
+interface AboutPanelProps {
+  appVersion: string | null;
+  updateInfo?: AppUpdateInfo | null;
+  checkingUpdate?: boolean;
+  updateNotice?: string;
+  onCheckUpdate?: () => void;
+  onOpenRepo?: () => void;
+}
+
+export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotice, onCheckUpdate, onOpenRepo }: AboutPanelProps) {
+  return (
+    <VStack gap={4}>
+      <Card padding={4}>
+        <VStack gap={3}>
+          <HStack gap={2} align="center" wrap="wrap">
+            <Heading level={3}>{ABOUT_CONTENT.title}</Heading>
+            <Badge variant="neutral" label={`v${appVersion ?? '—'}`} />
+            {updateInfo?.has_update && <Badge variant="success" label={`新版 v${updateInfo.latest_version}`} />}
+          </HStack>
+          <Text type="supporting">{ABOUT_CONTENT.subtitle}</Text>
+          <HStack gap={2} wrap="wrap">
+            <Button label="检查更新" isLoading={checkingUpdate} isDisabled={!onCheckUpdate} onClick={onCheckUpdate} />
+            <Button label="GitHub 仓库" isDisabled={!onOpenRepo} onClick={onOpenRepo} />
+          </HStack>
+          {updateNotice && <Text size="sm" role="status">{updateNotice}</Text>}
+        </VStack>
+      </Card>
+      <Card padding={4}>
+        <VStack gap={3}>
+          <Heading level={4}>{ABOUT_CONTENT.storyHeading}</Heading>
+          {ABOUT_CONTENT.storyParagraphs.map((paragraph, index) => (
+            <Text key={index} as="p" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
+          ))}
+        </VStack>
+      </Card>
+      <VStack gap={3}>
+        <Divider />
+        <Text type="supporting" size="sm">{ABOUT_CONTENT.footerNote}</Text>
+      </VStack>
+    </VStack>
+  );
+}
 
 const THEME_PREFERENCE_OPTIONS = [
   { value: 'dark', label: '夜间 · Obsidian（默认）' },
@@ -238,6 +285,8 @@ export type SaveSettingsHandler = (
 
 interface ModelsAndVoicePanelProps {
   status: SnapshotStatus;
+  onAudioChange: (next: AudioConfig) => void;
+  onInterruptSpeech: () => void;
   onSaveSettings: SaveSettingsHandler;
   onSavePlayerPreferences: (preferences: string) => Promise<boolean>;
   onOpenApiKey: (provider: 'deepseek' | 'siliconflow' | 'fishaudio') => void;
@@ -252,6 +301,8 @@ const KEY_SHORTCUTS: { id: 'deepseek' | 'siliconflow' | 'fishaudio'; label: stri
 
 export function ModelsAndVoicePanel({
   status,
+  onAudioChange,
+  onInterruptSpeech,
   onSaveSettings,
   onSavePlayerPreferences,
   onOpenApiKey,
@@ -272,6 +323,30 @@ export function ModelsAndVoicePanel({
   const savedPreferences = initialSettings.player_preferences ?? '';
   const [preferences, setPreferences] = useState(savedPreferences);
   const [savingPreferences, setSavingPreferences] = useState(false);
+  const [songLibrary, setSongLibrary] = useState<LocalSongLibraryInfo | null>(null);
+  const [songNotice, setSongNotice] = useState('');
+  const [songBusy, setSongBusy] = useState(false);
+  const [bgmVolume, setBgmVolume] = useState(status.audio_config.bgm_volume_percent ?? 28);
+
+  useEffect(() => {
+    setBgmVolume(status.audio_config.bgm_volume_percent ?? 28);
+  }, [status.audio_config.bgm_volume_percent]);
+
+  useEffect(() => {
+    let active = true;
+    void inspectLocalSongs().then((info) => { if (active) setSongLibrary(info); }, () => {
+      if (active) setSongNotice('读取歌单失败，可点击刷新重试。');
+    });
+    return () => { active = false; };
+  }, [status.persona_config.tone]);
+
+  async function songAction(action: () => Promise<void>) {
+    setSongBusy(true);
+    setSongNotice('');
+    try { await action(); }
+    catch (error) { setSongNotice(`歌单操作未完成：${String(error)}`); }
+    finally { setSongBusy(false); }
+  }
 
   useEffect(() => {
     setPreferences(savedPreferences);
@@ -640,6 +715,70 @@ export function ModelsAndVoicePanel({
                 : '使用系统自带离线语音，无需联网与 Key。'}
             </Text>
           )}
+        </VStack>
+      </Card>
+      <Card padding={4}>
+        <VStack gap={3}>
+          <Heading level={4}>本地歌单彩蛋与背景音</Heading>
+          <Slider
+            label="故事彩蛋 BGM 音量"
+            value={bgmVolume}
+            min={0} max={100} step={2}
+            formatValue={(value) => `${value}%`}
+            valueDisplay="text"
+            description="默认 28%；设为 0% 时仅朗诵故事。松开滑块后自动保存。"
+            onChange={(value: number) => setBgmVolume(value)}
+            onChangeEnd={(value: number) => onAudioChange({ ...status.audio_config, bgm_volume_percent: value })}
+          />
+          <Text size="sm" wordBreak="break-word">
+            当前目录：{songLibrary?.active_dir ?? songLibrary?.default_dir ?? '暂无本地目录（桌面端可用）'}
+          </Text>
+          <HStack gap={2} wrap="wrap" align="center">
+            <Token label={songLibrary?.catalog_exists ? 'songs.json 已存在' : '未发现 songs.json'} color={songLibrary?.catalog_exists ? 'green' : 'orange'} size="sm" />
+            <Text type="supporting" size="xsm">示例写入默认目录，已有 songs.json 始终保留。</Text>
+          </HStack>
+          <HStack gap={2} wrap="wrap">
+            <Button label="打开歌单目录" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
+              const dir = await openLocalSongsDir();
+              setSongNotice(dir ? `已打开：${dir}` : '请在桌面端打开本地歌单目录。');
+            })} />
+            <Button label="刷新清单" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
+              setSongLibrary(await inspectLocalSongs());
+            })} />
+            <Button label="生成示例 songs.json" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
+              const info = await initLocalSongsTemplate();
+              setSongLibrary(info);
+              if (!info.default_dir) {
+                setSongNotice('请在桌面端生成本地歌单示例。');
+                return;
+              }
+              setSongNotice('已检查默认目录：仅在 songs.json 不存在时生成示例，已有配置不会覆盖。若自定义目录优先生效，请在该目录维护清单。');
+            })} />
+            <Button label="停止当前试听" size="sm" onClick={onInterruptSpeech} />
+          </HStack>
+          {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
+          {songLibrary?.songs.length === 0 && <Text type="supporting" size="sm">暂无曲目。生成示例后，将自己的 MP3 / WAV 放入歌单目录，再刷新清单。</Text>}
+          <VStack gap={3}>
+            {songLibrary?.songs.map((song) => (
+              <HStack key={song.id} gap={3} justify="between" align="center" wrap="wrap">
+                <VStack gap={0.5}>
+                  <Text weight="semibold">{song.title || song.id}</Text>
+                  <Text type="supporting" size="sm">暗号：{song.easter_egg_triggers.join('、') || song.aliases.join('、') || '可直接点歌'}</Text>
+                  <Text type="supporting" size="xsm">
+                    游戏：{song.game_filter.join('、') || '不限'} · {song.passive_death_trigger_at == null ? '无连死触发' : `连死 ${song.passive_death_trigger_at} 次触发`}
+                  </Text>
+                  <Token label={song.audio_ready ? '就绪' : '缺音频文件'} color={song.audio_ready ? 'green' : 'orange'} size="sm" />
+                  <Text type="supporting" size="xsm" wordBreak="break-word">
+                    {song.resolved_file_name ?? `缺少 ${song.expected_file_name ?? `${song.id}.mp3 / ${song.id}.wav`}，请放入音频后刷新。`}
+                  </Text>
+                </VStack>
+                <Button label="试听" size="sm" isDisabled={!song.audio_ready || songBusy} onClick={() => void songAction(async () => {
+                  await dispatchCoreCommand({ cmd: 'preview_local_song', payload: { song_id: song.id } });
+                  setSongNotice(`已请求试听：${song.title || song.id}`);
+                })} />
+              </HStack>
+            ))}
+          </VStack>
         </VStack>
       </Card>
       <Card padding={3}>

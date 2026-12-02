@@ -27,7 +27,37 @@ export type VoicePhase =
   | 'speaking'
   | 'interrupted';
 
+export interface LocalSongSummary {
+  id: string;
+  title: string;
+  aliases: string[];
+  easter_egg_triggers: string[];
+  game_filter: string[];
+  passive_death_trigger_at: number | null;
+  audio_ready: boolean;
+  resolved_file_name: string | null;
+  expected_file_name?: string | null;
+}
+
+export interface LocalSongLibraryInfo {
+  active_dir: string | null;
+  default_dir: string | null;
+  catalog_exists: boolean;
+  songs: LocalSongSummary[];
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_title: string;
+  release_url: string;
+  notes_preview: string;
+  installer_name: string | null;
+}
+
 export interface AudioConfig {
+  bgm_volume_percent?: number;
   mode: ListeningMode;
   wake_name: string;
   audio_ducking_enabled: boolean;
@@ -318,6 +348,7 @@ export type CoreCommand =
       };
     }
   | { cmd: 'interrupt_speech' }
+  | { cmd: 'preview_local_song'; payload: { song_id: string } }
   | { cmd: 'clear_conversation' }
   | { cmd: 'open_conversation_archive'; payload: number }
   | { cmd: 'update_player_preferences'; payload: string }

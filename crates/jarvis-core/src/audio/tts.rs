@@ -60,6 +60,17 @@ pub struct PreparedTtsAudio {
     pub fallback_reason: Option<String>,
 }
 
+pub fn bgm_percent_to_mci_volume(percent: u8) -> u16 {
+    percent.min(100) as u16 * 10
+}
+
+pub fn bgm_fade_steps(from: u16, to: u16, steps: usize) -> Vec<u16> {
+    if steps <= 1 { return vec![to]; }
+    (0..steps).map(|i| {
+        (from as i64 + (to as i64 - from as i64) * i as i64 / (steps - 1) as i64) as u16
+    }).collect()
+}
+
 enum PlayerMsg {
     PlayFile {
         path: PathBuf,
@@ -75,7 +86,9 @@ enum PlayerMsg {
     StartBgm {
         path: PathBuf,
         volume: u16,
+        bgm_gen: u64,
     },
+    StopBgmFade { bgm_gen: u64 },
     StopBgm,
     Stop,
     Shutdown,
@@ -84,6 +97,7 @@ enum PlayerMsg {
 pub struct TtsHandle {
     tx: Sender<PlayerMsg>,
     active_gen: Arc<AtomicU64>,
+    bgm_gen: Arc<AtomicU64>,
     join_handle: Option<JoinHandle<()>>,
 }
 
@@ -98,15 +112,18 @@ impl TtsHandle {
         let (tx, rx) = mpsc::channel();
         let active_gen = Arc::new(AtomicU64::new(0));
         let thread_gen = Arc::clone(&active_gen);
+        let bgm_gen = Arc::new(AtomicU64::new(0));
+        let thread_bgm_gen = Arc::clone(&bgm_gen);
         let join_handle = std::thread::Builder::new()
             .name("jarvis-tts-player".to_string())
             .spawn(move || {
-                run_player_loop(rx, thread_gen);
+                run_player_loop(rx, thread_gen, thread_bgm_gen);
             })
             .ok();
         Self {
             tx,
             active_gen,
+            bgm_gen,
             join_handle,
         }
     }
@@ -126,6 +143,7 @@ impl TtsHandle {
     }
 
     pub fn stop_now(&self) {
+        self.bgm_gen.fetch_add(1, Ordering::SeqCst);
         self.active_gen.fetch_add(1, Ordering::SeqCst);
         let _ = self.tx.send(PlayerMsg::Stop);
     }
@@ -134,11 +152,18 @@ impl TtsHandle {
         let _ = self.tx.send(PlayerMsg::StartBgm {
             path,
             volume: volume.min(1000),
+            bgm_gen: self.bgm_gen.fetch_add(1, Ordering::SeqCst) + 1,
         });
     }
 
     pub fn stop_bgm(&self) {
+        self.bgm_gen.fetch_add(1, Ordering::SeqCst);
         let _ = self.tx.send(PlayerMsg::StopBgm);
+    }
+
+    pub fn stop_bgm_fade(&self) {
+        let bgm_gen = self.bgm_gen.load(Ordering::SeqCst);
+        let _ = self.tx.send(PlayerMsg::StopBgmFade { bgm_gen });
     }
 
     pub(crate) fn playback_generation(&self) -> u64 {
@@ -1691,26 +1716,45 @@ fn mci_play_file(path: &Path, is_wav: bool) -> Result<u64, String> {
 
 #[cfg(windows)]
 fn mci_stop_and_close_bgm() {
-    let _ = mci_send("stop jarvis_bgm");
-    let _ = mci_send("close jarvis_bgm");
+    let _ = mci_bgm_command("stop jarvis_bgm");
+    let _ = mci_bgm_command("close jarvis_bgm");
 }
 
 #[cfg(windows)]
-fn mci_play_bgm(path: &Path, volume: u16) -> Result<(), String> {
+fn mci_bgm_command(command: &str) -> Result<String, String> {
+    mci_send(command).inspect_err(|err| warn!(%err, "BGM MCI command failed"))
+}
+
+#[cfg(windows)]
+fn mci_play_bgm(path: &Path, volume: u16, generation: &AtomicU64, expected: u64) -> Result<(), String> {
     mci_stop_and_close_bgm();
+    if generation.load(Ordering::SeqCst) != expected { return Ok(()); }
     let path_str = path.to_string_lossy();
-    mci_send(&format!("open \"{path_str}\" type mpegvideo alias jarvis_bgm"))?;
-    let vol = volume.min(1000);
-    let _ = mci_send(&format!("setaudio jarvis_bgm volume to {vol}"));
-    if let Err(err) = mci_send("play jarvis_bgm repeat") {
+    let media_type = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) { "waveaudio" } else { "mpegvideo" };
+    mci_bgm_command(&format!("open \"{path_str}\" type {media_type} alias jarvis_bgm"))?;
+    let result = (|| {
+        mci_bgm_command("setaudio jarvis_bgm volume to 0")?;
+        if volume > 0 && generation.load(Ordering::SeqCst) == expected {
+            mci_bgm_command("play jarvis_bgm repeat")?;
+        }
+        Ok(())
+    })();
+    if result.is_err() || generation.load(Ordering::SeqCst) != expected {
         mci_stop_and_close_bgm();
-        return Err(err);
     }
-    Ok(())
+    result
 }
 
 #[cfg(windows)]
-fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
+struct BgmFade {
+    generation: u64,
+    steps: std::vec::IntoIter<u16>,
+    next_step: Instant,
+    close_when_done: bool,
+}
+
+#[cfg(windows)]
+fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bgm_gen: Arc<AtomicU64>) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
@@ -1741,7 +1785,44 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
             mci_stop_and_close_bgm();
         };
 
-        while let Ok(msg) = rx.recv() {
+        let mut fade: Option<BgmFade> = None;
+        let mut bgm_volume = 0;
+        // Channel messages wake immediately: no sleep on the Stop or StopBgm path.
+        loop {
+            let received = if fade.is_some() {
+                rx.recv_timeout(Duration::from_millis(4))
+            } else {
+                rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            };
+            let msg = match received {
+                Ok(msg) => Some(msg),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => { stop_all(); break; }
+            };
+            // Process a queued Stop before any fade step or MCI volume command.
+            if msg.is_none() && fade.as_ref().is_some_and(|f| f.generation != bgm_gen.load(Ordering::SeqCst)) {
+                fade = None;
+                bgm_volume = 0;
+                mci_stop_and_close_bgm();
+            }
+            if let Some(f) = fade.as_mut().filter(|_| msg.is_none()) {
+                if Instant::now() >= f.next_step {
+                    if let Some(volume) = f.steps.next() {
+                        if mci_bgm_command(&format!("setaudio jarvis_bgm volume to {volume}")).is_err() {
+                            mci_stop_and_close_bgm();
+                            fade = None;
+                            bgm_volume = 0;
+                        } else {
+                            bgm_volume = volume;
+                            f.next_step = Instant::now() + Duration::from_millis(40);
+                        }
+                    } else {
+                        if f.close_when_done { mci_stop_and_close_bgm(); bgm_volume = 0; }
+                        fade = None;
+                    }
+                }
+            }
+            let Some(msg) = msg else { continue; };
             match msg {
                 PlayerMsg::PlayFile {
                     path,
@@ -1771,13 +1852,33 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
                         }
                     }
                 }
-                PlayerMsg::StartBgm { path, volume } => {
-                    let _ = mci_play_bgm(&path, volume);
+                PlayerMsg::StartBgm { path, volume, bgm_gen: expected } => {
+                    if bgm_gen.load(Ordering::SeqCst) != expected { continue; }
+                    fade = None;
+                    bgm_volume = 0;
+                    if mci_play_bgm(&path, volume, &bgm_gen, expected).is_ok() && volume > 0 {
+                        fade = Some(BgmFade {
+                            generation: expected, steps: bgm_fade_steps(0, volume, 6).into_iter(),
+                            next_step: Instant::now(), close_when_done: false,
+                        });
+                    }
+                }
+                PlayerMsg::StopBgmFade { bgm_gen: expected } => {
+                    if bgm_gen.load(Ordering::SeqCst) == expected {
+                        fade = Some(BgmFade {
+                            generation: expected, steps: bgm_fade_steps(bgm_volume, 0, 5).into_iter(),
+                            next_step: Instant::now(), close_when_done: true,
+                        });
+                    }
                 }
                 PlayerMsg::StopBgm => {
+                    fade = None;
+                    bgm_volume = 0;
                     mci_stop_and_close_bgm();
                 }
                 PlayerMsg::Stop => {
+                    fade = None;
+                    bgm_volume = 0;
                     stop_all();
                 }
                 PlayerMsg::Shutdown => {
@@ -1795,7 +1896,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>) {
 }
 
 #[cfg(not(windows))]
-fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>) {
+fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _bgm_gen: Arc<AtomicU64>) {
     while let Ok(msg) = rx.recv() {
         match msg {
             PlayerMsg::PlayFile { reply_tx, .. } => {
@@ -1810,6 +1911,26 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bgm_volume_clamps_and_maps_percent() {
+        assert_eq!(bgm_percent_to_mci_volume(0), 0);
+        assert_eq!(bgm_percent_to_mci_volume(28), 280);
+        assert_eq!(bgm_percent_to_mci_volume(100), 1000);
+        assert_eq!(bgm_percent_to_mci_volume(255), 1000);
+    }
+
+    #[test]
+    fn bgm_fades_have_exact_endpoints_and_monotonic_steps() {
+        assert_eq!(bgm_fade_steps(0, 100, 6), vec![0, 20, 40, 60, 80, 100]);
+        assert_eq!(bgm_fade_steps(100, 0, 5), vec![100, 75, 50, 25, 0]);
+        assert_eq!(bgm_fade_steps(80, 30, 0), vec![30]);
+        assert_eq!(bgm_fade_steps(80, 30, 1), vec![30]);
+        assert_eq!(bgm_fade_steps(28, 28, 3), vec![28; 3]);
+        let steps = bgm_fade_steps(280, 0, 6);
+        assert!(steps.windows(2).all(|s| s[0] >= s[1]));
+        assert_eq!(steps.last(), Some(&0));
+    }
 
     #[test]
     fn edge_voice_defaults_match_persona_tone() {

@@ -2197,6 +2197,21 @@ impl JarvisRuntime {
                 self.interrupt_active_speech().await;
                 self.state.read().await.clone()
             }
+            CoreCommand::PreviewLocalSong { song_id } => {
+                let tone = self.state.read().await.persona_config.tone.clone();
+                let lookup_id = song_id.clone();
+                let song = tokio::task::spawn_blocking(move || crate::audio::resolve_local_song_by_id(&lookup_id, &tone))
+                    .await.ok().flatten();
+                if let Some(song) = song {
+                    let title = song.title.clone();
+                    self.yield_proactive_speech_to_player().await;
+                    self.play_local_song_with_ducking(song).await;
+                    self.set_tts_notice(Some(format!("正在试听本地歌曲：{title}"))).await;
+                } else {
+                    self.set_tts_notice(Some(format!("无法试听 {song_id}：未找到可用的本地 MP3 / WAV 文件，请刷新歌单。"))).await;
+                }
+                self.state.read().await.clone()
+            }
             command @ (CoreCommand::ClearConversation | CoreCommand::OpenConversationArchive(_)) => {
                 self.clear_frame_buffer();
                 *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
@@ -2989,10 +3004,12 @@ impl JarvisRuntime {
                 .flatten()
         };
         if let Some(egg) = story_egg {
-            let bgm_tag = if egg.bgm_path.is_some() {
+            let bgm_volume = crate::audio::bgm_percent_to_mci_volume(snapshot_before.audio_config.bgm_volume_percent);
+            let bgm = if bgm_volume == 0 { None } else { egg.bgm_path.map(|p| (p, bgm_volume)) };
+            let bgm_tag = if bgm.is_some() {
                 "同步BGM已启".to_string()
             } else {
-                "纯朗诵(未放BGM文件)".to_string()
+                "纯朗诵(BGM静音或未放文件)".to_string()
             };
             self.push_qa_record(QaEvidenceRecord {
                 id: format!("story-egg-{}", now_epoch_ms()),
@@ -3013,7 +3030,7 @@ impl JarvisRuntime {
                 latency: None,
             })
             .await;
-            self.speak_with_ducking_and_bgm(&egg.script, false, egg.bgm_path.map(|p| (p, egg.bgm_volume)))
+            self.speak_with_ducking_and_bgm(&egg.script, false, bgm)
                 .await;
             return;
         }
@@ -4704,31 +4721,20 @@ impl JarvisRuntime {
         let runtime = self.clone();
         tokio::spawn(async move {
             if chunks.len() <= 1 {
-                let tts = Arc::clone(&runtime.tts);
-                let outcome =
-                    tokio::task::spawn_blocking(move || tts.synthesize_and_play(base_req))
-                        .await
-                        .unwrap_or_else(|e| crate::audio::TtsPlayOutcome {
-                            engine_label: "error".to_string(),
-                            voice_used: String::new(),
-                            duration_ms: 1500,
-                            playback_started_at: None,
-                            fallback_reason: Some(e.to_string()),
-                        });
-
-                if let Some(ref reason) = outcome.fallback_reason {
-                    warn!("TTS playback note ({}): {reason}", outcome.engine_label);
-                    runtime.set_tts_notice(Some(reason.clone())).await;
-                } else {
-                    info!(
-                        "TTS played via {} [{}] ({}ms)",
-                        outcome.engine_label, outcome.voice_used, outcome.duration_ms
-                    );
-                    runtime.set_tts_notice(None).await;
-                }
-
-                let wait_ms = (outcome.duration_ms + 300).clamp(900, 30_000);
-                if !sleep_unless_cancelled(&runtime.speech_generation, speech_gen, wait_ms).await {
+                // Keep the BGM lane alive, just as in chunked narration. The general
+                // synthesize_and_play helper sends Stop and would close both aliases.
+                let prepared = tokio::task::spawn_blocking(move || prepare_tts_audio(&base_req, speech_gen))
+                    .await;
+                let Ok(prepared) = prepared else {
+                    if runtime.speech_generation.load(Ordering::SeqCst) == speech_gen {
+                        runtime.tts.stop_bgm();
+                        runtime.finish_speaking_if_current(speech_gen).await;
+                    }
+                    return;
+                };
+                if !runtime.play_prepared_audio_and_wait_bounds(
+                    prepared, speech_gen, 300, 900, 30_000, true, "TTS narration", None,
+                ).await {
                     return;
                 }
             } else {
@@ -4806,8 +4812,8 @@ impl JarvisRuntime {
             }
 
             if has_bgm {
-                let _ = sleep_unless_cancelled(&runtime.speech_generation, speech_gen, 1_200).await;
-                runtime.tts.stop_bgm();
+                if runtime.speech_generation.load(Ordering::SeqCst) != speech_gen { return; }
+                runtime.tts.stop_bgm_fade();
             }
             runtime.finish_speaking_if_current(speech_gen).await;
         });

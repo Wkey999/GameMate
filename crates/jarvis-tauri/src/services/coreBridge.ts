@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
 import type {
+  AppUpdateInfo,
+  LocalSongLibraryInfo,
   ConversationArchive,
   CoreCommand,
   CoreEvent,
@@ -25,6 +27,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     wake_name: '贾维斯',
     audio_ducking_enabled: true,
     ducking_percent: 35,
+    bgm_volume_percent: 28,
     earcon_enabled: true,
     auto_protect_coop_voice: true,
     ptt_hotkey: 'F8',
@@ -81,6 +84,31 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
 };
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
+
+const EMPTY_SONG_LIBRARY: LocalSongLibraryInfo = { active_dir: null, default_dir: null, catalog_exists: false, songs: [] };
+
+export async function inspectLocalSongs(): Promise<LocalSongLibraryInfo> {
+  return isTauri() ? invoke('inspect_local_songs') : structuredClone(EMPTY_SONG_LIBRARY);
+}
+
+export async function openLocalSongsDir(): Promise<string> {
+  return isTauri() ? invoke('open_local_songs_dir') : '';
+}
+
+export async function initLocalSongsTemplate(): Promise<LocalSongLibraryInfo> {
+  return isTauri() ? invoke('init_local_songs_template') : structuredClone(EMPTY_SONG_LIBRARY);
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+  return isTauri() ? invoke('check_app_update') : {
+    current_version: '', latest_version: '', has_update: false, release_title: '',
+    release_url: '', notes_preview: '', installer_name: null,
+  };
+}
+
+export async function openReleasePage(url: string): Promise<void> {
+  if (isTauri()) await invoke('open_release_page', { url });
+}
 let previewArchives: (ConversationArchive & { records: SnapshotStatus['recent_qa'] })[] = [];
 
 export interface CompanionArtwork {
@@ -332,6 +360,9 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         ...browserPreviewState,
         voice_phase: browserPreviewState.running ? 'listening' : 'idle',
       };
+      break;
+    case 'preview_local_song':
+      browserPreviewState = { ...browserPreviewState, last_tts_notice: '浏览器预览无法播放本地歌曲，请在桌面端试听。' };
       break;
     case 'clear_conversation':
     case 'open_conversation_archive': {

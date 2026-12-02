@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::audio::masters::persona_to_master_key;
-use crate::protocol::PersonaTone;
+use crate::protocol::{LocalSongLibraryInfo, LocalSongSummary, PersonaTone};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct SongCatalog {
@@ -107,6 +107,119 @@ fn read_song_catalog_in_dir(dir: &Path) -> Option<SongCatalog> {
     serde_json::from_str::<SongCatalog>(&raw).ok()
 }
 
+pub fn default_user_song_dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("GameMate").join("songs"))
+}
+
+// Bare audio libraries are inspectable and previewable even without a catalog.
+fn library_entries(dir: &Path) -> Option<Vec<SongEntry>> {
+    if let Some(catalog) = read_song_catalog_in_dir(dir) {
+        return Some(catalog.songs);
+    }
+    let mut paths: Vec<_> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    let songs: Vec<_> = paths.into_iter().filter_map(|path| {
+        let file = path.file_name()?.to_str()?;
+        let ext = path.extension()?.to_str()?;
+        if !["mp3", "wav"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+            || resolve_audio_candidate(dir, file).is_none() {
+            return None;
+        }
+        let id = path.file_stem()?.to_str()?.to_string();
+        Some(SongEntry { title: id.clone(), id, default_file: file.to_string(), ..Default::default() })
+    }).collect();
+    (!songs.is_empty()).then_some(songs)
+}
+
+pub fn inspect_local_song_library(tone: &PersonaTone) -> LocalSongLibraryInfo {
+    inspect_local_song_library_in_dirs(&candidate_song_dirs(), default_user_song_dir().as_deref(), tone)
+}
+
+pub(crate) fn inspect_local_song_library_in_dirs(
+    dirs: &[PathBuf], default_dir: Option<&Path>, tone: &PersonaTone,
+) -> LocalSongLibraryInfo {
+    let active = dirs.iter().find_map(|dir| library_entries(dir).map(|entries| (dir, entries)));
+    let mut info = LocalSongLibraryInfo {
+        active_dir: None,
+        default_dir: default_dir.map(|d| d.to_string_lossy().into_owned()),
+        catalog_exists: false,
+        songs: Vec::new(),
+    };
+    if let Some((dir, entries)) = active {
+        info.active_dir = Some(dir.to_string_lossy().into_owned());
+        info.catalog_exists = dir.join("songs.json").exists();
+        info.songs = entries.into_iter().map(|entry| {
+            let audio = resolve_entry_audio_in_dir(dir, &entry, tone);
+            let expected = entry.persona_files.get(tone.as_id())
+                .filter(|name| !name.trim().is_empty())
+                .cloned().unwrap_or_else(|| if entry.default_file.trim().is_empty() {
+                    format!("{}.mp3", entry.id)
+                } else { entry.default_file.clone() });
+            LocalSongSummary {
+                id: entry.id, title: entry.title, aliases: entry.aliases,
+                easter_egg_triggers: entry.easter_egg_triggers, game_filter: entry.game_filter,
+                passive_death_trigger_at: entry.passive_death_trigger_at,
+                audio_ready: audio.is_some(),
+                resolved_file_name: audio.and_then(|(p, _)| p.file_name().map(|f| f.to_string_lossy().into_owned())),
+                expected_file_name: Path::new(&expected).file_name().map(|f| f.to_string_lossy().into_owned()),
+            }
+        }).collect();
+    } else {
+        info.catalog_exists = default_dir.is_some_and(|d| d.join("songs.json").exists());
+    }
+    info
+}
+
+pub fn resolve_local_song_by_id(song_id: &str, tone: &PersonaTone) -> Option<ResolvedLocalSong> {
+    resolve_local_song_by_id_in_dirs(&candidate_song_dirs(), song_id, tone)
+}
+
+pub(crate) fn resolve_local_song_by_id_in_dirs(
+    dirs: &[PathBuf], song_id: &str, tone: &PersonaTone,
+) -> Option<ResolvedLocalSong> {
+    let id = song_id.trim();
+    if id.is_empty() { return None; }
+    for dir in dirs {
+        for entry in library_entries(dir).unwrap_or_default() {
+            if entry.id.trim().eq_ignore_ascii_case(id) {
+                if let Some((path, wav)) = resolve_entry_audio_in_dir(dir, &entry, tone) {
+                    return Some(to_resolved_song(&entry, path, wav, false));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn ensure_default_song_dir_and_template() -> Result<(PathBuf, bool), String> {
+    let dir = default_user_song_dir().ok_or("无法定位本地歌单目录")?;
+    ensure_song_dir_and_template_in(&dir)
+}
+
+pub(crate) fn ensure_song_dir_and_template_in(dir: &Path) -> Result<(PathBuf, bool), String> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // create_new is atomic: never truncate an existing catalog, including concurrent creation.
+    let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(dir.join("songs.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok((dir.to_path_buf(), false)),
+        Err(e) => return Err(e.to_string()),
+    };
+    let template = serde_json::json!({"schema_version": 1, "songs": [
+        {"id":"365_miles", "title":"三百六十五里路（示例，请放入音频）", "aliases":["365里路"],
+         "default_file":"365_miles.mp3", "persona_files":{}, "intro_line":"跑图配乐走起！",
+         "easter_egg_triggers":["交界地保平安"], "game_filter":["elden_ring"], "cooldown_secs":240,
+         "passive_death_trigger_at":3, "passive_intro_line":"回赐福了，配乐走起！"},
+        {"id":"rain_love", "title":"雨爱（故事背景音示例，请放入音频）", "aliases":["雨爱"],
+         "default_file":"rain_love.mp3", "persona_files":{}, "intro_line":"",
+         "easter_egg_triggers":[], "game_filter":[], "cooldown_secs":240,
+         "passive_death_trigger_at":null, "passive_intro_line":""}
+    ]});
+    file.write_all(serde_json::to_string_pretty(&template).map_err(|e| e.to_string())?.as_bytes())
+        .map_err(|e| e.to_string())?;
+    Ok((dir.to_path_buf(), true))
+}
+
 fn has_song_negation(query: &str) -> bool {
     let compact = normalize_compact_lower(query);
     [
@@ -152,6 +265,10 @@ fn resolve_audio_candidate(dir: &Path, rel: &str) -> Option<(PathBuf, bool)> {
         return None;
     }
     let path = dir.join(trimmed);
+    let extension = path.extension()?.to_str()?;
+    if !["mp3", "wav"].iter().any(|ext| extension.eq_ignore_ascii_case(ext)) {
+        return None;
+    }
     if !path.is_file() {
         return None;
     }
@@ -561,6 +678,58 @@ pub fn match_story_easter_egg(query: &str, tone: &PersonaTone) -> Option<Resolve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_template_is_visible_and_never_overwrites_existing_catalog() {
+        let dir = temp_song_dir("studio_template");
+        assert!(ensure_song_dir_and_template_in(&dir).unwrap().1);
+        let raw = fs::read(dir.join("songs.json")).unwrap();
+        let info = inspect_local_song_library_in_dirs(&[dir.clone()], Some(&dir), &PersonaTone::ThanosBro);
+        assert_eq!(info.active_dir, info.default_dir);
+        assert!(info.catalog_exists);
+        assert_eq!(info.songs.len(), 2);
+        assert!(info.songs.iter().all(|s| !s.audio_ready && s.resolved_file_name.is_none()));
+        assert_eq!(info.songs[0].expected_file_name.as_deref(), Some("365_miles.mp3"));
+        assert!(!ensure_song_dir_and_template_in(&dir).unwrap().1);
+        assert_eq!(raw, fs::read(dir.join("songs.json")).unwrap());
+        fs::write(dir.join("songs.json"), b"custom invalid catalog").unwrap();
+        assert!(!ensure_song_dir_and_template_in(&dir).unwrap().1);
+        assert_eq!(fs::read(dir.join("songs.json")).unwrap(), b"custom invalid catalog");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn studio_directory_priority_readiness_and_exact_id_preview() {
+        let empty = temp_song_dir("studio_empty");
+        let first = temp_song_dir("studio_first");
+        let second = temp_song_dir("studio_second");
+        ensure_song_dir_and_template_in(&first).unwrap();
+        ensure_song_dir_and_template_in(&second).unwrap();
+        write_fake_mp3(&first, "thanos_365_miles.mp3");
+        write_fake_mp3(&second, "rain_love.mp3");
+        let dirs = [empty.clone(), first.clone(), second.clone()];
+        let tone = PersonaTone::ThanosBro;
+        assert!(inspect_local_song_library_in_dirs(&[empty.clone()], None, &tone).active_dir.is_none());
+        fs::write(empty.join("tiny.wav"), [0; 10]).unwrap();
+        fs::write(empty.join("ignored.txt"), [0; 512]).unwrap();
+        assert!(inspect_local_song_library_in_dirs(&[empty.clone()], None, &tone).active_dir.is_none());
+        let info = inspect_local_song_library_in_dirs(&dirs, Some(&second), &tone);
+        assert_eq!(info.active_dir, Some(first.to_string_lossy().into_owned()));
+        assert!(info.songs[0].audio_ready);
+        assert_eq!(info.songs[0].resolved_file_name.as_deref(), Some("thanos_365_miles.mp3"));
+        assert!(!info.songs[1].audio_ready);
+        assert_eq!(resolve_local_song_by_id_in_dirs(&dirs, " 365_MILES ", &tone).unwrap().path, first.join("thanos_365_miles.mp3"));
+        assert!(resolve_local_song_by_id_in_dirs(&dirs, "365", &tone).is_none());
+        assert!(resolve_local_song_by_id_in_dirs(&dirs, "unknown", &tone).is_none());
+        let bare = inspect_local_song_library_in_dirs(&[second.clone()], None, &tone);
+        assert!(bare.catalog_exists);
+        fs::remove_file(second.join("songs.json")).unwrap();
+        let bare = inspect_local_song_library_in_dirs(&[second.clone()], None, &tone);
+        assert!(!bare.catalog_exists);
+        assert!(bare.songs[0].audio_ready);
+        assert!(resolve_local_song_by_id_in_dirs(&[second.clone()], "RAIN_LOVE", &tone).is_some());
+        for dir in dirs { fs::remove_dir_all(dir).unwrap(); }
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

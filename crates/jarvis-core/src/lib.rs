@@ -14,10 +14,12 @@ pub mod protocol;
 pub mod save;
 pub mod secrets;
 pub mod telemetry;
+pub mod update;
 pub mod vision;
 pub mod watcher;
 
 pub use pipeline::JarvisRuntime;
+pub use update::{check_github_release_update, AppUpdateInfo};
 pub use protocol::{CoreCommand, CoreEvent, LocalAsrState, LocalAsrStatus, SnapshotStatus};
 
 /// 本地识别组件探测（不启动进程），供 `GameMate.exe --probe-local-asr` 与 UI「重新检测」共用。

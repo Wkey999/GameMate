@@ -167,12 +167,41 @@ fn default_stop_hotkey() -> String {
     "F9".to_string()
 }
 
+fn default_bgm_volume_percent() -> u8 {
+    28
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSongSummary {
+    pub id: String,
+    pub title: String,
+    pub aliases: Vec<String>,
+    pub easter_egg_triggers: Vec<String>,
+    pub game_filter: Vec<String>,
+    pub passive_death_trigger_at: Option<u32>,
+    pub audio_ready: bool,
+    pub resolved_file_name: Option<String>,
+    /// Catalog filename to show when the audio is missing (basename only).
+    #[serde(default)]
+    pub expected_file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSongLibraryInfo {
+    pub active_dir: Option<String>,
+    pub default_dir: Option<String>,
+    pub catalog_exists: bool,
+    pub songs: Vec<LocalSongSummary>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioConfig {
     pub mode: ListeningMode,
     pub wake_name: String,
     pub audio_ducking_enabled: bool,
     pub ducking_percent: u8,
+    #[serde(default = "default_bgm_volume_percent")]
+    pub bgm_volume_percent: u8,
     pub earcon_enabled: bool,
     pub auto_protect_coop_voice: bool,
     #[serde(default = "default_ptt_hotkey")]
@@ -188,6 +217,7 @@ impl Default for AudioConfig {
             wake_name: "贾维斯".to_string(),
             audio_ducking_enabled: true,
             ducking_percent: 35,
+            bgm_volume_percent: default_bgm_volume_percent(),
             earcon_enabled: true,
             auto_protect_coop_voice: true,
             ptt_hotkey: default_ptt_hotkey(),
@@ -579,6 +609,7 @@ pub enum CoreCommand {
         new_asr_api_key: Option<String>,
     },
     InterruptSpeech,
+    PreviewLocalSong { song_id: String },
     ClearConversation,
     OpenConversationArchive(u64),
     UpdatePlayerPreferences(String),
@@ -663,4 +694,19 @@ pub enum CoreEvent {
         prewarm_total_count: usize,
     },
     QaCompleted(QaEvidenceRecord),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_audio_config_defaults_bgm_and_preview_command_roundtrips() {
+        let mut old = serde_json::to_value(AudioConfig::default()).unwrap();
+        old.as_object_mut().unwrap().remove("bgm_volume_percent");
+        assert_eq!(serde_json::from_value::<AudioConfig>(old).unwrap().bgm_volume_percent, 28);
+        let command: CoreCommand = serde_json::from_str(r#"{"cmd":"preview_local_song","payload":{"song_id":"365_miles"}}"#).unwrap();
+        assert!(matches!(&command, CoreCommand::PreviewLocalSong { song_id } if song_id == "365_miles"));
+        assert_eq!(serde_json::to_value(command).unwrap()["cmd"], "preview_local_song");
+    }
 }

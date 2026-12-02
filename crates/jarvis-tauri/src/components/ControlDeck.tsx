@@ -5,11 +5,12 @@ import appIcon from '../assets/app-icon.svg';
 import { CHARACTER_ROSTER, getCharacterProfile } from '../data/characters';
 import { parseFishVoiceId } from '../data/fishVoiceId';
 import { useCompanionArtwork } from '../data/useCompanionArtwork';
-import { subscribeMainModelSettings, type ApiKeyProvider, type CompanionArtwork, type SubtitleStyleConfig } from '../services/coreBridge';
+import { checkAppUpdate, openReleasePage, subscribeMainModelSettings, type ApiKeyProvider, type CompanionArtwork, type SubtitleStyleConfig } from '../services/coreBridge';
 import { useAppearance } from '../theme/ThemeProvider';
 import { localAsrKind } from '../types/protocol';
 import type {
   AdvancedSettings,
+  AppUpdateInfo,
   AudioConfig,
   GameAttachStatus,
   ListeningMode,
@@ -26,6 +27,7 @@ import {
   IconCaptions,
   IconClipboard,
   IconHome,
+  IconInfo,
   IconPalette,
   IconPeople,
   IconShield,
@@ -35,6 +37,7 @@ import {
 import { WindowControls } from './WindowControls';
 import {
   AppearanceSettingsPanel,
+  AboutPanel,
   ModelsAndVoicePanel,
   SafetySettingsPanel,
   SubtitleSettingsPanel,
@@ -42,13 +45,14 @@ import {
 } from './SettingsPanels';
 
 const DECK_TABS = [
-  'home',
   'roster',
+  'home',
   'readiness',
   'models',
   'subtitle',
   'appearance',
   'safety',
+  'about',
 ] as const;
 
 const CHAT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
@@ -76,6 +80,7 @@ const TAB_TITLES: Record<DeckTab, string> = {
   subtitle: '电影字幕',
   appearance: '外观',
   safety: '反作弊与安全',
+  about: '关于',
 };
 
 const QA_FAILURE_LABELS: Record<QaFailure, string> = {
@@ -296,6 +301,45 @@ export function ControlDeck({
   const fileInput = useRef<HTMLInputElement>(null);
   const submittingQuestion = useRef(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const [updateNotice, setUpdateNotice] = useState('');
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const checkingUpdate = useRef(false);
+
+  async function checkUpdateManually() {
+    if (isBrowserPreview) {
+      setUpdateNotice('浏览器预览无法检查更新，请在桌面端使用。');
+      return;
+    }
+    if (checkingUpdate.current) return;
+    checkingUpdate.current = true;
+    setUpdateChecking(true);
+    setUpdateNotice('');
+    try {
+      const info = await checkAppUpdate();
+      setUpdateInfo(info);
+      if (info.has_update) setUpdateDialogOpen(true);
+      else setUpdateNotice('已是最新版本');
+    } catch {
+      setUpdateNotice('暂时无法检查更新，稍后可重试。');
+    } finally {
+      checkingUpdate.current = false;
+      setUpdateChecking(false);
+    }
+  }
+
+  useEffect(() => {
+    if (isBrowserPreview) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (checkingUpdate.current) return;
+      void checkAppUpdate().then((info) => {
+        if (active) setUpdateInfo(info);
+      }, () => {});
+    }, 3000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [isBrowserPreview]);
   // gm_launcher=1 与 gm_tab 同属回归截图的直达参数，运行时默认关闭。
   const [gameLauncherOpen, setGameLauncherOpen] = useState(
     () => new URLSearchParams(window.location.search).get('gm_launcher') === '1',
@@ -427,21 +471,18 @@ export function ControlDeck({
         <div className="gm-sidebar-brand" data-tauri-drag-region>
           <img src={appIcon} alt="GameMate" width={30} height={30} draggable={false} />
           <span className="gm-sidebar-title" data-tauri-drag-region>GameMate</span>
-          {appVersion && <Text type="supporting" size="sm" color="secondary">v{appVersion}</Text>}
+          {appVersion && (
+            <VStack gap={0.5}>
+              <HStack gap={1} wrap="wrap" align="center">
+                <Button label={`v${appVersion}`} variant="ghost" size="sm" isLoading={updateChecking} onClick={() => void checkUpdateManually()} tooltip="检查更新" />
+                {updateInfo?.has_update && <Token label={`新版 v${updateInfo.latest_version}`} color="green" size="sm" onClick={() => setUpdateDialogOpen(true)} />}
+              </HStack>
+              {updateNotice && <Text type="supporting" size="xsm" role="status">{updateNotice}</Text>}
+            </VStack>
+          )}
         </div>
 
         <nav className="gm-nav" aria-label="主导航">
-          <button
-            type="button"
-            className={`gm-nav-btn ${activeTab === 'home' ? 'is-active' : ''}`}
-            aria-current={activeTab === 'home' ? 'page' : undefined}
-            onClick={() => setActiveTab('home')}
-          >
-            <IconHome />
-            <span className="gm-nav-label">伴随主台</span>
-            {status.running && <Badge variant="success" label="ON" />}
-          </button>
-
           <button
             type="button"
             className={`gm-nav-btn ${activeTab === 'roster' ? 'is-active' : ''}`}
@@ -451,6 +492,17 @@ export function ControlDeck({
             <IconPeople />
             <span className="gm-nav-label">搭档大厅</span>
             <Badge variant="neutral" label={`${CHARACTER_ROSTER.length}`} />
+          </button>
+
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'home' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'home' ? 'page' : undefined}
+            onClick={() => setActiveTab('home')}
+          >
+            <IconHome />
+            <span className="gm-nav-label">伴随主台</span>
+            {status.running && <Badge variant="success" label="ON" />}
           </button>
 
           <button
@@ -509,6 +561,15 @@ export function ControlDeck({
           >
             <IconShield />
             <span className="gm-nav-label">反作弊与安全</span>
+          </button>
+          <button
+            type="button"
+            className={`gm-nav-btn ${activeTab === 'about' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'about' ? 'page' : undefined}
+            onClick={() => setActiveTab('about')}
+          >
+            <IconInfo />
+            <span className="gm-nav-label">关于</span>
           </button>
         </nav>
 
@@ -1255,6 +1316,8 @@ export function ControlDeck({
           {activeTab === 'models' && (
             <ModelsAndVoicePanel
               status={status}
+              onAudioChange={onAudioChange}
+              onInterruptSpeech={onInterruptSpeech}
               onSaveSettings={onSaveSettings}
               onSavePlayerPreferences={onSavePlayerPreferences}
               onOpenApiKey={onOpenApiKey}
@@ -1274,11 +1337,40 @@ export function ControlDeck({
 
           {activeTab === 'appearance' && <AppearanceSettingsPanel />}
 
+          {activeTab === 'about' && (
+            <AboutPanel
+              appVersion={appVersion}
+              updateInfo={updateInfo}
+              checkingUpdate={updateChecking}
+              updateNotice={updateNotice}
+              onCheckUpdate={() => void checkUpdateManually()}
+              onOpenRepo={() => {
+                if (isBrowserPreview) {
+                  setUpdateNotice('浏览器预览无法打开外部页面，请在桌面端使用。');
+                  return;
+                }
+                void openReleasePage('https://github.com/Wkey999/GameMate').catch(() => setUpdateNotice('无法打开 GitHub 仓库，请稍后重试。'));
+              }}
+            />
+          )}
+
           {activeTab === 'safety' && (
             <SafetySettingsPanel status={status} onSaveSettings={onSaveSettings} />
           )}
         </div>
       </main>
+      {updateDialogOpen && updateInfo?.has_update && (
+        <Dialog isOpen onOpenChange={setUpdateDialogOpen} padding={4}>
+          <DialogHeader title={updateInfo.release_title} subtitle={`当前 v${updateInfo.current_version} · 新版 v${updateInfo.latest_version}`} onOpenChange={setUpdateDialogOpen} />
+          <VStack gap={3} paddingBlockStart={3} isScrollable>
+            <Text wordBreak="break-word" style={{ whiteSpace: 'pre-wrap' }}>{updateInfo.notes_preview || '发布说明请见 GitHub 页面。'}</Text>
+            {updateInfo.installer_name && <Text type="supporting" size="sm" wordBreak="break-word">安装包：{updateInfo.installer_name}</Text>}
+            <Button label="前往 GitHub 下载页面" variant="primary" onClick={() => {
+              void openReleasePage(updateInfo.release_url).catch(() => setUpdateNotice('无法打开发布页面，请稍后重试。'));
+            }} />
+          </VStack>
+        </Dialog>
+      )}
       {archivesOpen && (
         <Dialog
           isOpen
