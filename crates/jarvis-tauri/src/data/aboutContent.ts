@@ -9,6 +9,9 @@ export interface AboutContentConfig {
   storyParagraphs: string[];
   creditsHeading: string;
   creditsParagraphs: string[];
+  sponsorTrigger: string;
+  sponsorLines: string[];
+  sponsorQrAlt: string;
   footerNote: string;
 }
 
@@ -29,5 +32,12 @@ export const ABOUT_CONTENT: AboutContentConfig = {
     '图鉴补全：我借鉴了他们，在二创的二创基础上再二创，补全了剩下的图鉴。',
     'AI 声源来源：音色来自 Fish Audio 在线音色服务的音色广场，来源于网络，侵权立删。',
   ],
+  sponsorTrigger: '赞助作者一点 token？',
+  sponsorLines: [
+    '与其说是赞助，不如说是让我知道——真的有人在用它。',
+    '纯自愿，不影响任何功能。',
+    '（赞赏码 · 微信扫一扫）',
+  ],
+  sponsorQrAlt: 'WKEY666 的赞赏码',
   footerNote: '代码以 MIT 许可开源，角色立绘、音色与第三方游戏资料仅作个人非商业交流演示。',
 };

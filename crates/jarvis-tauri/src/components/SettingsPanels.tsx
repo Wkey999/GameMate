@@ -15,10 +15,11 @@ import {
   Token,
   VStack,
 } from '@astryxdesign/core';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
 import { isTauri } from '../theme/native';
 import { ABOUT_CONTENT } from '../data/aboutContent';
+import sponsorQr from '../assets/sponsor-qr.jpg';
 import type { SubtitleStyleConfig } from '../services/coreBridge';
 import { deleteLocalSongEntry, dispatchCoreCommand, initLocalSongsTemplate, inspectLocalSongs, openLocalSongsDir, pickAndImportLocalSongAudio, saveLocalSongEntry } from '../services/coreBridge';
 import type { AdvancedSettings, AppUpdateInfo, AsrRuntimeMode, AudioConfig, LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, SnapshotStatus } from '../types/protocol';
@@ -129,44 +130,85 @@ interface AboutPanelProps {
 }
 
 export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotice, onCheckUpdate, onOpenRepo }: AboutPanelProps) {
+  const [sponsorOpen, setSponsorOpen] = useState(false);
+  const sponsorTimer = useRef<number | null>(null);
+  const openSponsor = () => {
+    if (sponsorTimer.current !== null) window.clearTimeout(sponsorTimer.current);
+    sponsorTimer.current = window.setTimeout(() => setSponsorOpen(true), 300);
+  };
+  const closeSponsor = () => {
+    if (sponsorTimer.current !== null) { window.clearTimeout(sponsorTimer.current); sponsorTimer.current = null; }
+    setSponsorOpen(false);
+  };
+  useEffect(() => () => {
+    if (sponsorTimer.current !== null) window.clearTimeout(sponsorTimer.current);
+  }, []);
   return (
-    <VStack gap={4}>
-      <Card padding={4}>
-        <VStack gap={3}>
-          <HStack gap={2} align="center" wrap="wrap">
-            <Heading level={3}>{ABOUT_CONTENT.title}</Heading>
-            <Badge variant="neutral" label={`v${appVersion ?? '—'}`} />
-            {updateInfo?.has_update && <Badge variant="success" label={`新版 v${updateInfo.latest_version}`} />}
-          </HStack>
-          <Text type="supporting">{ABOUT_CONTENT.subtitle}</Text>
-          <HStack gap={2} wrap="wrap">
-            <Button label="检查更新" isLoading={checkingUpdate} isDisabled={!onCheckUpdate} onClick={onCheckUpdate} />
-            <Button label="GitHub 仓库" isDisabled={!onOpenRepo} onClick={onOpenRepo} />
-          </HStack>
-          {updateNotice && <Text size="sm" role="status">{updateNotice}</Text>}
-        </VStack>
-      </Card>
-      <Card padding={4}>
-        <VStack gap={3}>
-          <Heading level={4}>{ABOUT_CONTENT.storyHeading}</Heading>
-          {ABOUT_CONTENT.storyParagraphs.map((paragraph, index) => (
-            <Text key={index} as="p" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
-          ))}
-        </VStack>
-      </Card>
-      <Card padding={4}>
-        <VStack gap={3}>
-          <Heading level={4}>{ABOUT_CONTENT.creditsHeading}</Heading>
-          {ABOUT_CONTENT.creditsParagraphs.map((paragraph, index) => (
-            <Text key={index} as="p" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
-          ))}
-        </VStack>
-      </Card>
-      <VStack gap={3}>
+    <Card padding={3}>
+      <VStack gap={2}>
+        <HStack gap={2} align="center" wrap="wrap">
+          <Heading level={3}>{ABOUT_CONTENT.title}</Heading>
+          <Badge variant="neutral" label={`v${appVersion ?? '—'}`} />
+          {updateInfo?.has_update && <Badge variant="success" label={`新版 v${updateInfo.latest_version}`} />}
+        </HStack>
+        <Text type="supporting">{ABOUT_CONTENT.subtitle}</Text>
+        <HStack gap={2} wrap="wrap">
+          <Button label="检查更新" isLoading={checkingUpdate} isDisabled={!onCheckUpdate} onClick={onCheckUpdate} />
+          <Button label="GitHub 仓库" isDisabled={!onOpenRepo} onClick={onOpenRepo} />
+        </HStack>
+        {updateNotice && <Text size="sm" role="status">{updateNotice}</Text>}
+        <Divider />
+        <Heading level={4}>{ABOUT_CONTENT.storyHeading}</Heading>
+        {ABOUT_CONTENT.storyParagraphs.map((paragraph, index) => (
+          <Text key={index} as="p" size="sm" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
+        ))}
+        <span
+          style={{ position: 'relative', display: 'inline-block', width: 'fit-content' }}
+          onMouseEnter={openSponsor}
+          onMouseLeave={closeSponsor}
+        >
+          <Text
+            as="span"
+            size="sm"
+            style={{ cursor: 'help', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}
+          >
+            {ABOUT_CONTENT.sponsorTrigger}
+          </Text>
+          {sponsorOpen && (
+            <div
+              style={{
+                position: 'absolute',
+                bottom: 'calc(100% + 10px)',
+                left: 0,
+                zIndex: 30,
+                filter: 'drop-shadow(0 6px 16px rgba(0, 0, 0, 0.25))',
+              }}
+            >
+              <Card padding={3}>
+                <VStack gap={2} align="center">
+                  <img
+                    src={sponsorQr}
+                    alt={ABOUT_CONTENT.sponsorQrAlt}
+                    width={168}
+                    style={{ borderRadius: 10, display: 'block' }}
+                  />
+                  {ABOUT_CONTENT.sponsorLines.map((line, index) => (
+                    <Text key={index} size="sm" style={{ whiteSpace: 'pre-wrap' }}>{line}</Text>
+                  ))}
+                </VStack>
+              </Card>
+            </div>
+          )}
+        </span>
+        <Divider />
+        <Heading level={4}>{ABOUT_CONTENT.creditsHeading}</Heading>
+        {ABOUT_CONTENT.creditsParagraphs.map((paragraph, index) => (
+          <Text key={index} as="p" size="sm" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
+        ))}
         <Divider />
         <Text type="supporting" size="sm">{ABOUT_CONTENT.footerNote}</Text>
       </VStack>
-    </VStack>
+    </Card>
   );
 }
 
