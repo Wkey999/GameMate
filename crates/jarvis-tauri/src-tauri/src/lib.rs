@@ -11,6 +11,38 @@ mod custom_companion;
 mod system_readings;
 
 #[tauri::command]
+async fn pick_and_import_local_song_audio(window: tauri::Window) -> Result<Option<String>, String> {
+    let picked = select_file_dialog(
+        &window,
+        "选择本地歌曲（MP3 / WAV）",
+        "本地音频\0*.mp3;*.wav\0\0",
+    ).await?;
+    let Some(path) = picked else { return Ok(None); };
+    tauri::async_runtime::spawn_blocking(move || {
+        jarvis_core::audio::import_local_song_audio_file(std::path::Path::new(&path)).map(Some)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_local_song_entry(
+    state: tauri::State<'_, JarvisRuntime>,
+    entry: jarvis_core::protocol::LocalSongUpsertRequest,
+) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
+    let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
+    tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::upsert_local_song_entry(entry, &tone))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_local_song_entry(
+    state: tauri::State<'_, JarvisRuntime>, song_id: String,
+) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
+    let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
+    tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::delete_local_song_entry(&song_id, &tone))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn inspect_local_songs(state: tauri::State<'_, JarvisRuntime>) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
     let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
     tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::inspect_local_song_library(&tone))
@@ -1009,6 +1041,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            pick_and_import_local_song_audio,
+            save_local_song_entry,
+            delete_local_song_entry,
             inspect_local_songs,
             open_local_songs_dir,
             init_local_songs_template,

@@ -9,7 +9,7 @@
 //! song rotation, hidden trigger phrases (game filter + cooldown), and a
 //! passive death-count song (e.g. Elden Ring running music).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,9 +17,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::audio::masters::persona_to_master_key;
-use crate::protocol::{LocalSongLibraryInfo, LocalSongSummary, PersonaTone};
+use crate::protocol::{LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, PersonaTone};
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SongCatalog {
     #[serde(default)]
     pub schema_version: u32,
@@ -27,7 +27,7 @@ pub struct SongCatalog {
     pub songs: Vec<SongEntry>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SongEntry {
     #[serde(default)]
     pub id: String,
@@ -111,6 +111,183 @@ pub fn default_user_song_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|d| d.join("GameMate").join("songs"))
 }
 
+const MAX_SONG_AUDIO_BYTES: u64 = 50 * 1024 * 1024;
+static SONG_CATALOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Writes always target the custom/user library, never bundled resources.
+pub fn writable_song_dir() -> Result<PathBuf, String> {
+    let custom = std::env::var_os("GAMEMATE_SONGS_DIR").filter(|s| !s.is_empty());
+    writable_song_dir_from(custom.map(PathBuf::from), default_user_song_dir())
+}
+
+fn writable_song_dir_from(custom: Option<PathBuf>, user: Option<PathBuf>) -> Result<PathBuf, String> {
+    let dir = custom.or(user)
+        .ok_or("无法定位可写的本地歌单目录")?;
+    fs::create_dir_all(&dir).map_err(|e| format!("无法创建歌单目录：{e}"))?;
+    static PROBE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let probe = dir.join(format!(".gamemate-write-{}-{}.tmp", std::process::id(),
+        PROBE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let file = fs::OpenOptions::new().write(true).create_new(true).open(&probe)
+        .map_err(|e| format!("歌单目录不可写：{e}"))?;
+    drop(file);
+    fs::remove_file(&probe).map_err(|e| format!("无法清理歌单写入探测文件：{e}"))?;
+    Ok(dir)
+}
+
+fn validate_song_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+        return Err("曲目标识只能包含英文字母、数字、下划线和连字符".into());
+    }
+    Ok(())
+}
+
+fn safe_audio_file_name(name: &str) -> Result<&str, String> {
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if name.is_empty() || name.starts_with(['.', ' ']) || name.ends_with(['.', ' '])
+        || name.contains("..") || reserved
+        || !name.chars().all(|c| c.is_alphanumeric() || "_- .()（）".contains(c)) {
+        return Err("音频文件名不安全，不能包含路径、盘符、控制字符或 ..".into());
+    }
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or_default();
+    if !["mp3", "wav"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        return Err("仅支持 MP3 / WAV 音频文件".into());
+    }
+    Ok(name)
+}
+
+pub fn import_local_song_audio_file(src_path: &Path) -> Result<String, String> {
+    import_local_song_audio_file_to(src_path, &writable_song_dir()?)
+}
+
+pub fn import_local_song_audio_file_to(src_path: &Path, dst_dir: &Path) -> Result<String, String> {
+    use std::io::{Read, Write};
+    if src_path.components().any(|part| part == std::path::Component::ParentDir) {
+        return Err("源音频路径不能包含 ..".into());
+    }
+    let name = src_path.file_name().and_then(|n| n.to_str()).ok_or("音频文件名无效")?;
+    safe_audio_file_name(name)?;
+    let metadata = fs::symlink_metadata(src_path).map_err(|e| format!("无法读取源音频：{e}"))?;
+    if !metadata.is_file() || metadata.len() <= 256 || metadata.len() > MAX_SONG_AUDIO_BYTES {
+        return Err("音频必须是大于 256 字节且不超过 50 MB 的普通文件".into());
+    }
+    let source = fs::File::open(src_path).map_err(|e| e.to_string())?;
+    fs::create_dir_all(dst_dir).map_err(|e| e.to_string())?;
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).ok_or("音频文件名无效")?;
+    let ext = src_path.extension().and_then(|s| s.to_str()).ok_or("音频扩展名无效")?;
+    // Never overwrite existing audio (including a source already in this directory).
+    for suffix in 0..10_000 {
+        let candidate = if suffix == 0 { name.to_string() } else { format!("{stem}_{suffix}.{ext}") };
+        let target = dst_dir.join(&candidate);
+        let mut output = match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        let result = (|| {
+            let copied = std::io::copy(&mut source.take(MAX_SONG_AUDIO_BYTES + 1), &mut output)
+                .map_err(|e| e.to_string())?;
+            if copied <= 256 || copied > MAX_SONG_AUDIO_BYTES {
+                return Err("导入时音频大小发生变化，大小必须大于 256 字节且不超过 50 MB".into());
+            }
+            output.flush().map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())
+        })();
+        drop(output);
+        if let Err(error) = result {
+            let _ = fs::remove_file(target);
+            return Err(error);
+        }
+        return Ok(candidate);
+    }
+    Err("同名音频过多，请重命名后重试".into())
+}
+
+fn read_song_catalog_for_write(dir: &Path) -> Result<SongCatalog, String> {
+    match fs::read_to_string(dir.join("songs.json")) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("songs.json 解析失败，未覆盖原文件：{e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SongCatalog { schema_version: 1, songs: vec![] }),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn replace_catalog_file(temp: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let from: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+    // Same-volume atomic replacement. Never remove the original before renaming.
+    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0x1 | 0x8) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else { Ok(()) }
+}
+
+#[cfg(not(windows))]
+fn replace_catalog_file(temp: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(temp, target)
+}
+
+fn write_song_catalog_atomic(dir: &Path, catalog: &SongCatalog) -> Result<(), String> {
+    use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(catalog).map_err(|e| e.to_string())?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let temp = dir.join("songs.json.tmp");
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+        .map_err(|e| format!("无法创建歌单临时文件（请检查是否有未完成的写入）：{e}"))?;
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| replace_catalog_file(&temp, &dir.join("songs.json")));
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result.map_err(|e| format!("保存歌单失败，原文件已保留：{e}"))
+}
+
+pub fn upsert_local_song_entry(req: LocalSongUpsertRequest, tone: &PersonaTone) -> Result<LocalSongLibraryInfo, String> {
+    upsert_local_song_entry_in_dir(req, tone, &writable_song_dir()?)
+}
+
+pub fn upsert_local_song_entry_in_dir(req: LocalSongUpsertRequest, tone: &PersonaTone, dir: &Path) -> Result<LocalSongLibraryInfo, String> {
+    let id = req.id.trim();
+    validate_song_id(id)?;
+    if !req.default_file.is_empty() { safe_audio_file_name(&req.default_file)?; }
+    if req.title.trim().is_empty() { return Err("曲目标题不能为空".into()); }
+    let _guard = SONG_CATALOG_WRITE_LOCK.lock().map_err(|e| e.to_string())?;
+    let mut catalog = read_song_catalog_for_write(dir)?;
+    let existing = catalog.songs.iter().position(|song| song.id == id);
+    let persona_files = existing.map(|idx| catalog.songs[idx].persona_files.clone()).unwrap_or_default();
+    let entry = SongEntry {
+        id: id.to_string(), title: req.title.trim().to_string(), aliases: req.aliases,
+        default_file: req.default_file, persona_files, intro_line: req.intro_line,
+        easter_egg_triggers: req.easter_egg_triggers, game_filter: req.game_filter,
+        cooldown_secs: req.cooldown_secs,
+        passive_death_trigger_at: req.passive_death_trigger_at.filter(|count| *count > 0),
+        passive_intro_line: req.passive_intro_line,
+    };
+    if let Some(idx) = existing { catalog.songs[idx] = entry; } else { catalog.songs.push(entry); }
+    write_song_catalog_atomic(dir, &catalog)?;
+    Ok(inspect_local_song_library_in_dirs(&[dir.to_path_buf()], Some(dir), tone))
+}
+
+pub fn delete_local_song_entry(song_id: &str, tone: &PersonaTone) -> Result<LocalSongLibraryInfo, String> {
+    delete_local_song_entry_in_dir(song_id, tone, &writable_song_dir()?)
+}
+
+pub fn delete_local_song_entry_in_dir(song_id: &str, tone: &PersonaTone, dir: &Path) -> Result<LocalSongLibraryInfo, String> {
+    validate_song_id(song_id)?;
+    let _guard = SONG_CATALOG_WRITE_LOCK.lock().map_err(|e| e.to_string())?;
+    let mut catalog = read_song_catalog_for_write(dir)?;
+    if !catalog.songs.iter().any(|song| song.id == song_id) { return Err("未找到该曲目，请刷新歌单".into()); }
+    catalog.songs.retain(|song| song.id != song_id);
+    write_song_catalog_atomic(dir, &catalog)?;
+    Ok(inspect_local_song_library_in_dirs(&[dir.to_path_buf()], Some(dir), tone))
+}
+
 // Bare audio libraries are inspectable and previewable even without a catalog.
 fn library_entries(dir: &Path) -> Option<Vec<SongEntry>> {
     if let Some(catalog) = read_song_catalog_in_dir(dir) {
@@ -162,6 +339,10 @@ pub(crate) fn inspect_local_song_library_in_dirs(
                 audio_ready: audio.is_some(),
                 resolved_file_name: audio.and_then(|(p, _)| p.file_name().map(|f| f.to_string_lossy().into_owned())),
                 expected_file_name: Path::new(&expected).file_name().map(|f| f.to_string_lossy().into_owned()),
+                default_file: entry.default_file,
+                intro_line: entry.intro_line,
+                cooldown_secs: entry.cooldown_secs,
+                passive_intro_line: entry.passive_intro_line,
             }
         }).collect();
     } else {
@@ -261,9 +442,7 @@ fn is_generic_song_request(query: &str) -> bool {
 
 fn resolve_audio_candidate(dir: &Path, rel: &str) -> Option<(PathBuf, bool)> {
     let trimmed = rel.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+    safe_audio_file_name(trimmed).ok()?;
     let path = dir.join(trimmed);
     let extension = path.extension()?.to_str()?;
     if !["mp3", "wav"].iter().any(|ext| extension.eq_ignore_ascii_case(ext)) {
@@ -678,6 +857,180 @@ pub fn match_story_easter_egg(query: &str, tone: &PersonaTone) -> Option<Resolve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn song_upsert_request() -> LocalSongUpsertRequest {
+        LocalSongUpsertRequest {
+            id: "track".into(), title: "本地曲目".into(), aliases: vec!["别名".into()],
+            default_file: "track.mp3".into(), intro_line: "开唱".into(),
+            easter_egg_triggers: vec!["隐藏暗号".into()], game_filter: vec!["elden_ring".into()],
+            cooldown_secs: 90, passive_death_trigger_at: Some(3), passive_intro_line: "又回赐福了".into(),
+        }
+    }
+
+    #[test]
+    fn writable_song_directory_prefers_custom_then_user_and_checks_access() {
+        let dir = temp_song_dir("writable_dir");
+        let custom = dir.join("custom");
+        let user = dir.join("user");
+        assert_eq!(writable_song_dir_from(Some(custom.clone()), Some(user.clone())).unwrap(), custom);
+        assert!(!user.exists());
+        assert_eq!(writable_song_dir_from(None, Some(user.clone())).unwrap(), user);
+        assert_eq!(fs::read_dir(&user).unwrap().count(), 0);
+        assert!(writable_song_dir_from(None, None).is_err());
+        let invalid = dir.join("file");
+        fs::write(&invalid, b"not a directory").unwrap();
+        assert!(writable_song_dir_from(Some(invalid), Some(user)).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_song_summary_defaults_new_edit_fields() {
+        let old = r#"{"id":"old","title":"老歌","aliases":[],"easter_egg_triggers":[],"game_filter":[],
+            "passive_death_trigger_at":null,"audio_ready":false,"resolved_file_name":null}"#;
+        let summary: LocalSongSummary = serde_json::from_str(old).unwrap();
+        assert!(summary.default_file.is_empty());
+        assert!(summary.intro_line.is_empty());
+        assert_eq!(summary.cooldown_secs, 0);
+        assert!(summary.passive_intro_line.is_empty());
+    }
+
+    #[test]
+    fn audio_import_rejects_unsupported_extensions_and_unsafe_paths() {
+        let dir = temp_song_dir("unsafe_import");
+        for name in ["track.exe", "track.txt"] {
+            fs::write(dir.join(name), [0x55; 512]).unwrap();
+            assert!(import_local_song_audio_file_to(&dir.join(name), &dir.join("out")).is_err());
+        }
+        for name in ["../track.mp3", "..\\track.wav", "C:track.mp3", "bad\n.wav", "two..dots.mp3", "CON.mp3", "track.mp3 "] {
+            assert!(safe_audio_file_name(name).is_err(), "{name:?}");
+            let mut req = song_upsert_request();
+            req.default_file = name.into();
+            assert!(upsert_local_song_entry_in_dir(req, &PersonaTone::PureTool, &dir).is_err());
+        }
+        assert!(import_local_song_audio_file_to(&dir.join("../track.mp3"), &dir.join("out")).is_err());
+        assert!(resolve_audio_candidate(&dir, "../track.mp3").is_none());
+        assert!(!dir.join("songs.json").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn audio_import_checks_sizes_and_preserves_existing_audio() {
+        let dir = temp_song_dir("import_sizes");
+        let target = dir.join("out");
+        let source = dir.join("track.MP3");
+        assert!(import_local_song_audio_file_to(&source, &target).is_err());
+        assert!(import_local_song_audio_file_to(&dir, &target).is_err());
+        for size in [0, 256, MAX_SONG_AUDIO_BYTES + 1] {
+            fs::File::create(&source).unwrap().set_len(size).unwrap();
+            assert!(import_local_song_audio_file_to(&source, &target).is_err(), "size={size}");
+        }
+        fs::write(&source, [0x55; 257]).unwrap();
+        assert_eq!(import_local_song_audio_file_to(&source, &target).unwrap(), "track.MP3");
+        fs::write(&source, [0x66; 512]).unwrap();
+        assert_eq!(import_local_song_audio_file_to(&source, &target).unwrap(), "track_1.MP3");
+        assert_eq!(fs::read(target.join("track.MP3")).unwrap(), [0x55; 257]);
+        assert_eq!(fs::read(target.join("track_1.MP3")).unwrap(), [0x66; 512]);
+        let wav = dir.join("中文歌名.WaV");
+        fs::write(&wav, [0x77; 512]).unwrap();
+        assert_eq!(import_local_song_audio_file_to(&wav, &target).unwrap(), "中文歌名.WaV");
+        fs::File::create(&source).unwrap().set_len(MAX_SONG_AUDIO_BYTES).unwrap();
+        let boundary = import_local_song_audio_file_to(&source, &target).unwrap();
+        assert_eq!(fs::metadata(target.join(boundary)).unwrap().len(), MAX_SONG_AUDIO_BYTES);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_upsert_replaces_existing_catalog_and_preserves_persona_files() {
+        let dir = temp_song_dir("atomic_update");
+        let tone = PersonaTone::PureTool;
+        let info = upsert_local_song_entry_in_dir(song_upsert_request(), &tone, &dir).unwrap();
+        assert_eq!(info.songs.len(), 1);
+        let mut catalog = read_song_catalog_for_write(&dir).unwrap();
+        catalog.songs[0].persona_files.insert("thanos_bro".into(), "thanos_track.wav".into());
+        fs::write(dir.join("songs.json"), serde_json::to_vec(&catalog).unwrap()).unwrap();
+        let mut request = song_upsert_request();
+        request.title = "更新的标题".into();
+        request.cooldown_secs = 42;
+        let info = upsert_local_song_entry_in_dir(request.clone(), &tone, &dir).unwrap();
+        let saved = read_song_catalog_for_write(&dir).unwrap();
+        assert_eq!(saved.schema_version, 1);
+        assert_eq!(saved.songs.len(), 1);
+        assert_eq!(saved.songs[0].title, request.title);
+        assert_eq!(saved.songs[0].persona_files["thanos_bro"], "thanos_track.wav");
+        let summary = &info.songs[0];
+        assert_eq!(summary.default_file, request.default_file);
+        assert_eq!(summary.intro_line, request.intro_line);
+        assert_eq!(summary.cooldown_secs, 42);
+        assert_eq!(summary.passive_intro_line, request.passive_intro_line);
+        assert!(!dir.join("songs.json.tmp").exists());
+        request.id = "track_two".into();
+        assert_eq!(upsert_local_song_entry_in_dir(request, &tone, &dir).unwrap().songs.len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn catalog_writes_reject_invalid_ids_corrupt_json_and_existing_temp_files() {
+        let dir = temp_song_dir("failed_write");
+        let tone = PersonaTone::PureTool;
+        for id in ["", " ", "../track", "a/b", "a\\b", "a:b", "a\nb"] {
+            let mut req = song_upsert_request();
+            req.id = id.into();
+            assert!(upsert_local_song_entry_in_dir(req, &tone, &dir).is_err());
+            assert!(delete_local_song_entry_in_dir(id, &tone, &dir).is_err());
+        }
+        let catalog_path = dir.join("songs.json");
+        fs::write(&catalog_path, b"{invalid json").unwrap();
+        assert!(upsert_local_song_entry_in_dir(song_upsert_request(), &tone, &dir).is_err());
+        assert!(delete_local_song_entry_in_dir("track", &tone, &dir).is_err());
+        assert_eq!(fs::read(&catalog_path).unwrap(), b"{invalid json");
+        fs::remove_file(&catalog_path).unwrap();
+        upsert_local_song_entry_in_dir(song_upsert_request(), &tone, &dir).unwrap();
+        let original = fs::read(&catalog_path).unwrap();
+        fs::write(dir.join("songs.json.tmp"), b"unfinished").unwrap();
+        assert!(upsert_local_song_entry_in_dir(song_upsert_request(), &tone, &dir).is_err());
+        assert_eq!(fs::read(&catalog_path).unwrap(), original);
+        assert_eq!(fs::read(dir.join("songs.json.tmp")).unwrap(), b"unfinished");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn atomic_replace_failure_keeps_original_catalog_and_cleans_own_temp_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_song_dir("locked_replace");
+        let tone = PersonaTone::PureTool;
+        upsert_local_song_entry_in_dir(song_upsert_request(), &tone, &dir).unwrap();
+        let original = fs::read(dir.join("songs.json")).unwrap();
+        let locked = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("songs.json")).unwrap();
+        // Directly exercise replacement; the exclusive handle denies replacing the target.
+        assert!(write_song_catalog_atomic(&dir, &SongCatalog::default()).is_err());
+        drop(locked);
+        assert_eq!(fs::read(dir.join("songs.json")).unwrap(), original);
+        assert!(!dir.join("songs.json.tmp").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_entry_preserves_original_audio_and_other_entries() {
+        let dir = temp_song_dir("delete_entry");
+        let tone = PersonaTone::PureTool;
+        let mut request = song_upsert_request();
+        upsert_local_song_entry_in_dir(request.clone(), &tone, &dir).unwrap();
+        request.id = "other".into();
+        upsert_local_song_entry_in_dir(request, &tone, &dir).unwrap();
+        write_fake_mp3(&dir, "track.mp3");
+        let audio = fs::read(dir.join("track.mp3")).unwrap();
+        let info = delete_local_song_entry_in_dir("track", &tone, &dir).unwrap();
+        assert_eq!(info.songs.len(), 1);
+        assert_eq!(info.songs[0].id, "other");
+        assert_eq!(fs::read(dir.join("track.mp3")).unwrap(), audio);
+        let catalog = fs::read(dir.join("songs.json")).unwrap();
+        assert!(delete_local_song_entry_in_dir("track", &tone, &dir).is_err());
+        assert_eq!(fs::read(dir.join("songs.json")).unwrap(), catalog);
+        assert!(delete_local_song_entry_in_dir("other", &tone, &dir).unwrap().songs.is_empty());
+        assert_eq!(fs::read(dir.join("track.mp3")).unwrap(), audio);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn studio_template_is_visible_and_never_overwrites_existing_catalog() {

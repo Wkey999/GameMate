@@ -37,6 +37,23 @@ export interface LocalSongSummary {
   audio_ready: boolean;
   resolved_file_name: string | null;
   expected_file_name?: string | null;
+  default_file: string;
+  intro_line: string;
+  cooldown_secs: number;
+  passive_intro_line: string;
+}
+
+export interface LocalSongUpsertRequest {
+  id: string;
+  title: string;
+  aliases: string[];
+  default_file: string;
+  intro_line: string;
+  easter_egg_triggers: string[];
+  game_filter: string[];
+  cooldown_secs: number;
+  passive_death_trigger_at: number | null;
+  passive_intro_line: string;
 }
 
 export interface LocalSongLibraryInfo {

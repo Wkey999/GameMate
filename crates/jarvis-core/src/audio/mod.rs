@@ -47,6 +47,9 @@ pub use masters::{
 };
 pub use mic::{MicMonitorHandle, MicRuntimeFlags, VadTransition};
 pub use songs::{
+    delete_local_song_entry, delete_local_song_entry_in_dir, import_local_song_audio_file,
+    import_local_song_audio_file_to, upsert_local_song_entry, upsert_local_song_entry_in_dir,
+    writable_song_dir,
     default_user_song_dir, ensure_default_song_dir_and_template, inspect_local_song_library,
     resolve_local_song_by_id,
     match_passive_death_song, match_song_request, match_song_request_for_game,

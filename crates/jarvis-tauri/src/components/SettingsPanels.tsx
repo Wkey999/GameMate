@@ -2,6 +2,8 @@ import {
   Badge,
   Button,
   Card,
+  Dialog,
+  DialogHeader,
   Divider,
   Heading,
   HStack,
@@ -17,8 +19,104 @@ import { useEffect, useState } from 'react';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
 import { ABOUT_CONTENT } from '../data/aboutContent';
 import type { SubtitleStyleConfig } from '../services/coreBridge';
-import { dispatchCoreCommand, initLocalSongsTemplate, inspectLocalSongs, openLocalSongsDir } from '../services/coreBridge';
-import type { AdvancedSettings, AppUpdateInfo, AsrRuntimeMode, AudioConfig, LocalSongLibraryInfo, SnapshotStatus } from '../types/protocol';
+import { deleteLocalSongEntry, dispatchCoreCommand, initLocalSongsTemplate, inspectLocalSongs, openLocalSongsDir, pickAndImportLocalSongAudio, saveLocalSongEntry } from '../services/coreBridge';
+import type { AdvancedSettings, AppUpdateInfo, AsrRuntimeMode, AudioConfig, LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, SnapshotStatus } from '../types/protocol';
+
+function LocalSongEditor({ song, existingIds, onSaved, onClose }: {
+  song: LocalSongSummary | null;
+  existingIds: string[];
+  onSaved: (library: LocalSongLibraryInfo) => void;
+  onClose: () => void;
+}) {
+  const [entry, setEntry] = useState<LocalSongUpsertRequest>(() => ({
+    id: song?.id ?? '', title: song?.title ?? '', aliases: song?.aliases ?? [],
+    default_file: song?.default_file ?? '', intro_line: song?.intro_line ?? '',
+    easter_egg_triggers: song?.easter_egg_triggers ?? [], game_filter: song?.game_filter ?? [],
+    cooldown_secs: song?.cooldown_secs ?? 240,
+    passive_death_trigger_at: song?.passive_death_trigger_at ?? null,
+    passive_intro_line: song?.passive_intro_line ?? '',
+  }));
+  const [aliases, setAliases] = useState(entry.aliases.join('、'));
+  const [triggers, setTriggers] = useState(entry.easter_egg_triggers.join('、'));
+  const [cooldown, setCooldown] = useState(String(entry.cooldown_secs));
+  const [deaths, setDeaths] = useState(entry.passive_death_trigger_at ? String(entry.passive_death_trigger_at) : '');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const gameOptions = [
+    { value: '', label: '不限' },
+    { value: 'elden_ring', label: '艾尔登法环' },
+    { value: 'wuthering_waves', label: '鸣潮' },
+  ];
+  const gameValue = entry.game_filter.length === 0 ? ''
+    : entry.game_filter.length === 1 && gameOptions.some((option) => option.value === entry.game_filter[0])
+      ? entry.game_filter[0] : '__existing';
+  if (gameValue === '__existing') gameOptions.push({ value: '__existing', label: `保留现有过滤：${entry.game_filter.join('、')}` });
+
+  function close(open: boolean) { if (!open && !busy) onClose(); }
+  function splitItems(value: string) {
+    return [...new Set(value.split(/[,，、]/).map((item) => item.trim()).filter(Boolean))];
+  }
+  async function save() {
+    setNotice('');
+    const id = entry.id.trim();
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) { setNotice('标识只能包含英文字母、数字、下划线和连字符。'); return; }
+    if (!song && existingIds.includes(id)) { setNotice('该标识已存在，请使用其他标识或编辑原曲目。'); return; }
+    if (!entry.title.trim()) { setNotice('请填写曲目标题。'); return; }
+    const cooldownSecs = Number(cooldown);
+    const deathCount = Number(deaths);
+    if (!/^\d+$/.test(cooldown) || !Number.isSafeInteger(cooldownSecs)) {
+      setNotice('冷却秒数必须为非负整数。'); return;
+    }
+    if ((deaths !== '' && !/^\d+$/.test(deaths)) || !Number.isInteger(deathCount) || deathCount > 4_294_967_295) {
+      setNotice('连死触发次数须为 0 到 4294967295 的整数，留空或 0 关闭。'); return;
+    }
+    setBusy(true);
+    try {
+      onSaved(await saveLocalSongEntry({
+        ...entry, id, aliases: splitItems(aliases), easter_egg_triggers: splitItems(triggers),
+        cooldown_secs: cooldownSecs, passive_death_trigger_at: deathCount || null,
+      }));
+    } catch (error) { setNotice(String(error)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <Dialog isOpen onOpenChange={close} purpose={busy ? 'required' : 'form'} width="min(90vw, 44rem)"
+      style={{ background: 'var(--gm-glass-card-solid)' }}>
+      <VStack gap={3}>
+        <DialogHeader title={song ? '编辑曲目' : '新增曲目'} onOpenChange={busy ? undefined : close} />
+        <TextInput label="标题" value={entry.title} isRequired isDisabled={busy} onChange={(title) => setEntry({ ...entry, title })} />
+        <TextInput label="标识 id" value={entry.id} isRequired isReadOnly={!!song} isDisabled={busy}
+          description={song ? '已有曲目的标识只读，避免误改。' : '使用唯一的英文标识，例如 my_song；允许字母、数字、下划线和连字符。'}
+          onChange={(id) => setEntry({ ...entry, id })} />
+        <HStack gap={2} align="end" wrap="wrap">
+          <TextInput label="音频文件名 default_file" value={entry.default_file} isDisabled={busy}
+            description="填写纯文件名；留空时按标识查找音频。" onChange={(default_file) => setEntry({ ...entry, default_file })} />
+          <Button label="选择并导入本地 MP3/WAV" isDisabled={busy} onClick={() => {
+            setBusy(true); setNotice('');
+            void pickAndImportLocalSongAudio().then((file) => {
+              if (file) { setEntry((prev) => ({ ...prev, default_file: file })); setNotice(`已导入：${file}`); }
+            }, (error) => setNotice(String(error))).finally(() => setBusy(false));
+          }} />
+        </HStack>
+        <Text type="supporting" size="xsm">音频导入到自定义或用户歌单目录；取消编辑会保留已导入的音频。</Text>
+        <TextInput label="点歌别名 aliases" value={aliases} description="使用逗号或顿号分隔。" isDisabled={busy} onChange={setAliases} />
+        <TextInput label="隐藏暗号 easter_egg_triggers" value={triggers} description="使用逗号或顿号分隔。" isDisabled={busy} onChange={setTriggers} />
+        <Selector label="游戏过滤" options={gameOptions} value={gameValue} isDisabled={busy} width="100%"
+          onChange={(game) => { if (game !== '__existing') setEntry({ ...entry, game_filter: game ? [game] : [] }); }} />
+        <TextInput label="冷却秒数" value={cooldown} inputMode="numeric" isDisabled={busy} description="0 使用默认冷却（240 秒）。" onChange={setCooldown} />
+        <TextInput label="法环连死触发次数" value={deaths} inputMode="numeric" description="留空或 0 表示关闭。" isDisabled={busy} onChange={setDeaths} />
+        <TextInput label="普通开场白 intro_line" value={entry.intro_line} isDisabled={busy} onChange={(intro_line) => setEntry({ ...entry, intro_line })} />
+        <TextInput label="被动开场白 passive_intro_line" value={entry.passive_intro_line} isDisabled={busy} onChange={(passive_intro_line) => setEntry({ ...entry, passive_intro_line })} />
+        {notice && <Text size="sm" role="status">{notice}</Text>}
+        <HStack gap={2} justify="end">
+          <Button label="取消" isDisabled={busy} onClick={onClose} />
+          <Button label="保存曲目" variant="primary" isLoading={busy} onClick={() => void save()} />
+        </HStack>
+      </VStack>
+    </Dialog>
+  );
+}
 
 interface AboutPanelProps {
   appVersion: string | null;
@@ -326,6 +424,8 @@ export function ModelsAndVoicePanel({
   const [songLibrary, setSongLibrary] = useState<LocalSongLibraryInfo | null>(null);
   const [songNotice, setSongNotice] = useState('');
   const [songBusy, setSongBusy] = useState(false);
+  const [editingSong, setEditingSong] = useState<LocalSongSummary | null | undefined>(undefined);
+  const [deletingSong, setDeletingSong] = useState<LocalSongSummary | null>(null);
   const [bgmVolume, setBgmVolume] = useState(status.audio_config.bgm_volume_percent ?? 28);
 
   useEffect(() => {
@@ -738,6 +838,7 @@ export function ModelsAndVoicePanel({
             <Text type="supporting" size="xsm">示例写入默认目录，已有 songs.json 始终保留。</Text>
           </HStack>
           <HStack gap={2} wrap="wrap">
+            <Button label="新增曲目" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(null)} />
             <Button label="打开歌单目录" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
               const dir = await openLocalSongsDir();
               setSongNotice(dir ? `已打开：${dir}` : '请在桌面端打开本地歌单目录。');
@@ -757,7 +858,7 @@ export function ModelsAndVoicePanel({
             <Button label="停止当前试听" size="sm" onClick={onInterruptSpeech} />
           </HStack>
           {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
-          {songLibrary?.songs.length === 0 && <Text type="supporting" size="sm">暂无曲目。生成示例后，将自己的 MP3 / WAV 放入歌单目录，再刷新清单。</Text>}
+          {songLibrary?.songs.length === 0 && <Text type="supporting" size="sm">暂无曲目。点击「新增曲目」可选择并导入本地 MP3 / WAV，也可生成示例后放入音频。</Text>}
           <VStack gap={3}>
             {songLibrary?.songs.map((song) => (
               <HStack key={song.id} gap={3} justify="between" align="center" wrap="wrap">
@@ -772,13 +873,37 @@ export function ModelsAndVoicePanel({
                     {song.resolved_file_name ?? `缺少 ${song.expected_file_name ?? `${song.id}.mp3 / ${song.id}.wav`}，请放入音频后刷新。`}
                   </Text>
                 </VStack>
-                <Button label="试听" size="sm" isDisabled={!song.audio_ready || songBusy} onClick={() => void songAction(async () => {
-                  await dispatchCoreCommand({ cmd: 'preview_local_song', payload: { song_id: song.id } });
-                  setSongNotice(`已请求试听：${song.title || song.id}`);
-                })} />
+                <HStack gap={2} wrap="wrap">
+                  <Button label="编辑" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(song)} />
+                  <Button label="删除" size="sm" isDisabled={songBusy} onClick={() => { setSongNotice(''); setDeletingSong(song); }} />
+                  <Button label="试听" size="sm" isDisabled={!song.audio_ready || songBusy} onClick={() => void songAction(async () => {
+                    await dispatchCoreCommand({ cmd: 'preview_local_song', payload: { song_id: song.id } });
+                    setSongNotice(`已请求试听：${song.title || song.id}`);
+                  })} />
+                </HStack>
               </HStack>
             ))}
           </VStack>
+          {editingSong !== undefined && <LocalSongEditor song={editingSong} existingIds={songLibrary?.songs.map((song) => song.id) ?? []}
+            onClose={() => setEditingSong(undefined)} onSaved={(library) => {
+              setSongLibrary(library); setEditingSong(undefined); setSongNotice('曲目已保存。');
+            }} />}
+          <Dialog isOpen={deletingSong !== null} purpose="required" style={{ background: 'var(--gm-glass-card-solid)' }}
+            onOpenChange={(open) => { if (!open && !songBusy) setDeletingSong(null); }}>
+            <VStack gap={3}>
+              <DialogHeader title={`删除曲目「${deletingSong?.title || deletingSong?.id || ''}」？`} />
+              <Text>仅从 songs.json 移除，不会删除磁盘上的本地音频文件</Text>
+              {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
+              <HStack gap={2} justify="end">
+                <Button label="取消" isDisabled={songBusy} onClick={() => setDeletingSong(null)} />
+                <Button label="确认删除" variant="destructive" isLoading={songBusy} onClick={() => void songAction(async () => {
+                  if (!deletingSong) return;
+                  setSongLibrary(await deleteLocalSongEntry(deletingSong.id));
+                  setDeletingSong(null); setSongNotice('曲目已移除，本地音频文件已保留。');
+                })} />
+              </HStack>
+            </VStack>
+          </Dialog>
         </VStack>
       </Card>
       <Card padding={3}>

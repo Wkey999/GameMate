@@ -184,6 +184,28 @@ pub struct LocalSongSummary {
     /// Catalog filename to show when the audio is missing (basename only).
     #[serde(default)]
     pub expected_file_name: Option<String>,
+    #[serde(default)]
+    pub default_file: String,
+    #[serde(default)]
+    pub intro_line: String,
+    #[serde(default)]
+    pub cooldown_secs: u64,
+    #[serde(default)]
+    pub passive_intro_line: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSongUpsertRequest {
+    pub id: String,
+    pub title: String,
+    pub aliases: Vec<String>,
+    pub default_file: String,
+    pub intro_line: String,
+    pub easter_egg_triggers: Vec<String>,
+    pub game_filter: Vec<String>,
+    pub cooldown_secs: u64,
+    pub passive_death_trigger_at: Option<u32>,
+    pub passive_intro_line: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
