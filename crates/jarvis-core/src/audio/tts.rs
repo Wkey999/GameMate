@@ -480,7 +480,17 @@ pub fn format_text_for_tts_backend(input: &str, provider: &str, model: &str) -> 
             || model.trim().to_ascii_lowercase().starts_with("speech-2.8"));
 
     let cleaned = sanitize_tts_text(input);
-    let mut text = cleaned;
+    // Keep evidence/UI text intact; only the synthesis copy speaks these provenance tags.
+    let mut text = cleaned
+        .replace(
+            "【剧透】【社区转述，任务原文待核】",
+            "下面涉及剧透，这段来自社区转述、官方原文待核，",
+        )
+        .replace(
+            "【社区转述，任务原文待核】",
+            "这段来自社区转述、官方原文待核，",
+        )
+        .replace("【剧透】", "提醒一下，下面涉及剧透，");
 
     let pairs: &[(&str, &str, &str)] = &[
         ("[轻笑]", " (chuckle) ", " "),
@@ -1911,6 +1921,36 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_tags_are_spoken_naturally_only_in_the_synthesis_copy() {
+        for (written, spoken) in [
+            (
+                "【剧透】【社区转述，任务原文待核】他与主角结盟。",
+                "下面涉及剧透，这段来自社区转述、官方原文待核，他与主角结盟。",
+            ),
+            (
+                "【社区转述，任务原文待核】他与主角结盟。",
+                "这段来自社区转述、官方原文待核，他与主角结盟。",
+            ),
+            (
+                "【剧透】他与主角结盟。",
+                "提醒一下，下面涉及剧透，他与主角结盟。",
+            ),
+        ] {
+            for (provider, model) in [
+                ("local-sapi", ""),
+                ("edge-tts", ""),
+                ("minimax-tts", "speech-2.8-turbo"),
+            ] {
+                assert_eq!(
+                    format_text_for_tts_backend(written, provider, model),
+                    spoken
+                );
+                assert!(written.starts_with('【'));
+            }
+        }
+    }
 
     #[test]
     fn bgm_volume_clamps_and_maps_percent() {

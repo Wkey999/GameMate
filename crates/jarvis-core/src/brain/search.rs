@@ -287,6 +287,9 @@ pub(crate) fn declined_web_lookup(question: &str) -> bool {
         "不要查",
         "别搜",
         "不用搜",
+        "不要搜",
+        "无需联网",
+        "无需搜索",
     ]
     .iter()
     .any(|cue| question.contains(cue))

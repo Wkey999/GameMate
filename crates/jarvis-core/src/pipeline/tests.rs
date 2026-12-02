@@ -1,5 +1,259 @@
 use super::*;
 
+fn lookup_test_call(question: &str) -> SearchCall {
+    SearchCall {
+        question: question.to_owned(),
+        context: Vec::new(),
+        event_terms: None,
+        image_subject: None,
+        game_context: Some("鸣潮".to_owned()),
+        purpose: crate::brain::web_lookup::LookupPurpose::WutheringWaves,
+        base_url: "http://127.0.0.1:9".to_owned(),
+    }
+}
+
+fn lookup_test_answer(text: &str) -> VerifiedAnswer {
+    VerifiedAnswer {
+        answer: text.to_owned(),
+        sources: vec![NewsReference {
+            title: "离线剧情夹具".to_owned(),
+            source: "注入测试".to_owned(),
+            url: "https://example.org/v142-lore-fixture".to_owned(),
+            published_date: String::new(),
+            official: false,
+            cached: false,
+            fetched_at: 1,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn colloquial_explicit_searches_dispatch_and_declines_never_go_online() {
+    for q in [
+        "搜一下今天上海天气",
+        "帮我联网搜搜看今天上海天气",
+        "你联网搜一搜看最新的消息呢",
+        "联网搜索今天上海天气",
+    ] {
+        assert!(explicit_news_lookup(q), "{q}");
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(),
+            "离线查证夹具",
+            false,
+            GameAttachStatus::NoGame,
+            None,
+        )
+        .await;
+        execute_voice_question(&runtime, q).await;
+        assert_eq!(calls.lock().unwrap().len(), 1, "{q}");
+        assert_ne!(
+            runtime.state.read().await.last_tts_notice.as_deref(),
+            Some(WEB_LOOKUP_NOTICE)
+        );
+    }
+    for no in ["不用搜", "不要搜", "别搜", "别联网", "无需联网", "无需搜索"] {
+        let q = format!("{no}，帮我联网搜搜看今天上海天气");
+        assert!(!explicit_news_lookup(&q), "{q}");
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(),
+            "不可调用",
+            true,
+            GameAttachStatus::NoGame,
+            None,
+        )
+        .await;
+        execute_voice_question(&runtime, &q).await;
+        assert!(calls.lock().unwrap().is_empty(), "{q}");
+    }
+}
+
+#[tokio::test]
+async fn lookup_notice_covers_external_work_and_clears_success_and_errors() {
+    for fail in [false, true] {
+        let mut runtime = JarvisRuntime::new();
+        let state = Arc::clone(&runtime.state);
+        runtime.search_dispatch = Some(Arc::new(move |_| {
+            let state = Arc::clone(&state);
+            Box::pin(async move {
+                assert_eq!(
+                    state.read().await.last_tts_notice.as_deref(),
+                    Some(WEB_LOOKUP_NOTICE)
+                );
+                if fail {
+                    Err(LookupError::NoEvidence)
+                } else {
+                    Ok(Some(lookup_test_answer("剧情核对样例")))
+                }
+            })
+        }));
+        let result = runtime
+            .lookup_with_progress(lookup_test_call("剧情"), None, false)
+            .await;
+        assert_eq!(result.is_err(), fail);
+        assert!(runtime.state.read().await.last_tts_notice.is_none());
+    }
+}
+
+#[tokio::test]
+async fn lookup_notice_does_not_clear_later_tts_or_audition_notices() {
+    for message in ["语音合成失败", "正在试听本地歌曲：测试"] {
+        let mut runtime = JarvisRuntime::new();
+        let state = Arc::clone(&runtime.state);
+        runtime.search_dispatch = Some(Arc::new(move |_| {
+            let state = Arc::clone(&state);
+            Box::pin(async move {
+                state.write().await.last_tts_notice = Some(message.to_owned());
+                Ok(Some(lookup_test_answer("剧情核对样例")))
+            })
+        }));
+        runtime
+            .lookup_with_progress(lookup_test_call("剧情"), None, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime.state.read().await.last_tts_notice.as_deref(),
+            Some(message)
+        );
+    }
+}
+
+#[tokio::test]
+async fn lore_cache_reuses_citations_without_external_work_or_a_progress_notice() {
+    let mut runtime = JarvisRuntime::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    runtime.search_dispatch = Some(Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Some(lookup_test_answer("景燃与主角在剧情中会面。"))) })
+    }));
+    let key = Some("鸣潮|景燃|背景故事".to_owned());
+    let first = runtime
+        .lookup_with_progress(lookup_test_call("背景故事"), key.clone(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!first.sources[0].cached);
+    runtime
+        .set_tts_notice(Some("保留系统提示".to_owned()))
+        .await;
+    let cached = runtime
+        .lookup_with_progress(lookup_test_call("背景故事"), key.clone(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.answer, first.answer);
+    assert!(cached.sources[0].cached);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        runtime.state.read().await.last_tts_notice.as_deref(),
+        Some("保留系统提示")
+    );
+    let refreshed = runtime
+        .lookup_with_progress(lookup_test_call("重新搜背景故事"), key, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!refreshed.sources[0].cached);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn repeated_lore_questions_use_the_route_cache_and_explicit_refresh_bypasses_it() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut runtime =
+        route_runtime_with_canary(calls.clone(), "unused", true, lore_test_game(), None).await;
+    let count = calls.clone();
+    runtime.search_dispatch = Some(Arc::new(move |call| {
+        count.lock().unwrap().push(call);
+        Box::pin(async { Ok(Some(lookup_test_answer("景燃与主角在剧情中会面。"))) })
+    }));
+    for q in ["景燃的背景故事", "景燃的背景故事"] {
+        execute_voice_question(&runtime, q).await;
+    }
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert!(
+        runtime.state.read().await.recent_qa[0]
+            .news_references
+            .iter()
+            .any(|source| source.url.ends_with("v142-lore-fixture") && source.cached)
+    );
+    execute_voice_question(&runtime, "重新搜一下景燃的背景故事").await;
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    execute_voice_question(&runtime, "景燃的背景故事").await;
+    assert_eq!(calls.lock().unwrap().len(), 2, "刷新后的结果也应复用");
+}
+
+#[tokio::test]
+async fn interrupted_lookup_releases_quickly_and_cannot_overwrite_a_repeated_request() {
+    for stop in ["F9", "voice"] {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut runtime =
+            route_runtime_with_canary(calls, "unused", false, lore_test_game(), None).await;
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release_old = Arc::new(tokio::sync::Notify::new());
+        let entered = started.clone();
+        let release = release_old.clone();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        runtime.search_dispatch = Some(Arc::new(move |_| {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            let entered = entered.clone();
+            let release = release.clone();
+            Box::pin(async move {
+                if attempt == 0 {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(Some(lookup_test_answer("不应出现的旧查证结果。")))
+                } else {
+                    Ok(Some(lookup_test_answer(
+                        "新查证结果：景燃与主角在剧情中会面。",
+                    )))
+                }
+            })
+        }));
+        let worker = runtime.clone();
+        let old = tokio::spawn(async move {
+            execute_voice_question(&worker, "联网查一下景燃的背景故事").await;
+        });
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime.state.read().await.last_tts_notice.as_deref(),
+            Some(WEB_LOOKUP_NOTICE)
+        );
+        if stop == "F9" {
+            runtime
+                .handle_command(CoreCommand::InterruptSpeech)
+                .await
+                .unwrap();
+        } else {
+            execute_voice_question(&runtime, "停").await;
+        }
+        tokio::time::timeout(Duration::from_millis(250), old)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!runtime.qa_in_flight.load(Ordering::SeqCst));
+        assert!(runtime.state.read().await.last_tts_notice.is_none());
+        execute_voice_question(&runtime, "联网查一下景燃的背景故事").await;
+        release_old.notify_one();
+        tokio::task::yield_now().await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let status = runtime.state.read().await;
+        assert!(status.recent_qa[0].answer.contains("新查证结果"));
+        assert!(
+            status
+                .recent_qa
+                .iter()
+                .all(|record| !record.answer.contains("不应出现的旧查证结果"))
+        );
+        assert_ne!(status.last_tts_notice.as_deref(), Some(WEB_LOOKUP_NOTICE));
+    }
+}
+
 #[test]
 fn pickup_followup_requires_an_explicit_recent_reference() {
     assert!(question_touches_pickup("讲讲刚捡到的"));
