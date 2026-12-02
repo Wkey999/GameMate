@@ -17,7 +17,6 @@ interface PartnerHallProps {
   onSaveCustomCompanion: (name: string, voiceId: string, artwork: CompanionArtwork) => Promise<void>;
   onPersonaChange: (next: PersonaConfig) => void;
   onTestVoice: () => void;
-  onPreviewVoiceFor?: (personaId: string) => Promise<void>;
   onCustomizeVoice: () => void;
   onQuickSaveAdvancedSettings: (next: AdvancedSettings) => Promise<boolean>;
 }
@@ -171,13 +170,11 @@ export function PartnerHall({
   onSaveCustomCompanion,
   onPersonaChange,
   onTestVoice,
-  onPreviewVoiceFor,
   onCustomizeVoice,
   onQuickSaveAdvancedSettings,
 }: PartnerHallProps) {
   const [editingCustom, setEditingCustom] = useState(false);
   const [editingFishVoiceFor, setEditingFishVoiceFor] = useState<PersonaTone | null>(null);
-  const [preparingVoice, setPreparingVoice] = useState<PersonaTone | null>(null);
   const tone = status.persona_config.tone;
   const custom = status.persona_config.custom_companion;
   const active = getCharacterProfile(tone, custom, customArtwork);
@@ -255,75 +252,55 @@ export function PartnerHall({
             const masterOnly =
               provider === 'mimo-tts' && !(status.mimo_master_personas ?? []).includes(char.id);
             return (
-              <div key={char.id} className="gm-hero-card-slot">
-                <button
-                  type="button"
-                  className="gm-hero-card"
-                  aria-label={`选择${char.name}`}
-                  aria-pressed={selected}
-                  onClick={() =>
-                    onPersonaChange({
-                      ...status.persona_config,
-                      tone: char.id,
-                    })
-                  }
-                  style={{
-                    background: char.cardGradient,
-                    border: selected
-                      ? `2px solid ${char.accentColor}`
-                      : '1px solid var(--gm-border-subtle)',
-                    boxShadow: selected ? `0 8px 24px ${char.auraColor}` : 'none',
-                  }}
-                >
-                  <img
-                    src={char.avatar}
-                    alt={char.name}
-                    className={char.avatarIsPixelArt ? 'gm-hero-portrait gm-pixel-avatar' : 'gm-hero-portrait'}
-                  />
+              <button
+                key={char.id}
+                type="button"
+                className="gm-hero-card"
+                aria-label={`选择${char.name}`}
+                aria-pressed={selected}
+                onClick={() =>
+                  onPersonaChange({
+                    ...status.persona_config,
+                    tone: char.id,
+                  })
+                }
+                style={{
+                  background: char.cardGradient,
+                  border: selected
+                    ? `2px solid ${char.accentColor}`
+                    : '1px solid var(--gm-border-subtle)',
+                  boxShadow: selected ? `0 8px 24px ${char.auraColor}` : 'none',
+                }}
+              >
+                <img
+                  src={char.avatar}
+                  alt={char.name}
+                  className={char.avatarIsPixelArt ? 'gm-hero-portrait gm-pixel-avatar' : 'gm-hero-portrait'}
+                />
 
-                  {selected && (
-                    <div style={{ position: 'absolute', top: 8, right: 8, zIndex: 3 }}>
-                      <Badge variant="success" label="出战中" />
-                    </div>
-                  )}
-
-                  {masterOnly && (
-                    <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 3 }}>
-                      <Badge variant="neutral" label="未配音色" />
-                    </div>
-                  )}
-
-                  <div className="gm-hero-card-nameplate">
-                    <VStack gap={0.5}>
-                      <Text size="sm" weight="semibold" color="inherit">
-                        {char.name}
-                      </Text>
-                      <Text type="supporting" size="xsm" color="inherit">
-                        {char.shortTag}
-                      </Text>
-                    </VStack>
+                {selected && (
+                  <div style={{ position: 'absolute', top: 8, right: 8, zIndex: 3 }}>
+                    <Badge variant="success" label="出战中" />
                   </div>
-                </button>
-                {onPreviewVoiceFor && (
-                  <button
-                    type="button"
-                    className="gm-hero-audition"
-                    aria-label={`试听${char.name}声线`}
-                    aria-busy={preparingVoice === char.id}
-                    disabled={preparingVoice !== null}
-                    onClick={async () => {
-                      setPreparingVoice(char.id);
-                      try {
-                        await onPreviewVoiceFor(char.id);
-                      } finally {
-                        setPreparingVoice(null);
-                      }
-                    }}
-                  >
-                    {preparingVoice === char.id ? '准备中' : '试听'}
-                  </button>
                 )}
-              </div>
+
+                {masterOnly && (
+                  <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 3 }}>
+                    <Badge variant="neutral" label="未配音色" />
+                  </div>
+                )}
+
+                <div className="gm-hero-card-nameplate">
+                  <VStack gap={0.5}>
+                    <Text size="sm" weight="semibold" color="inherit">
+                      {char.name}
+                    </Text>
+                    <Text type="supporting" size="xsm" color="inherit">
+                      {char.shortTag}
+                    </Text>
+                  </VStack>
+                </div>
+              </button>
             );
           })}
           <button
