@@ -103,19 +103,41 @@ fn read_song_catalog_in_dir(dir: &Path) -> Option<SongCatalog> {
     serde_json::from_str::<SongCatalog>(&raw).ok()
 }
 
+fn has_song_negation(query: &str) -> bool {
+    let compact = normalize_compact_lower(query);
+    [
+        "放不了",
+        "播不了",
+        "不能放",
+        "不能播",
+        "没法放",
+        "放不出来",
+        "不放",
+        "别放",
+        "不要放",
+        "停放",
+    ]
+    .iter()
+    .any(|neg| compact.contains(neg))
+}
+
 pub fn has_song_intent(query: &str) -> bool {
     let trimmed = query.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || has_song_negation(trimmed) {
         return false;
     }
-    ["唱", "来首", "来一首", "放首", "放一首", "点歌", "唱歌", "听歌"]
-        .iter()
-        .any(|kw| trimmed.contains(kw))
+    [
+        "唱", "来首", "来一首", "来个", "来一个", "放首", "放一首", "放一下",
+        "放个", "放一个", "放这首", "放那首", "播放", "点歌", "唱歌", "听歌",
+        "听首", "听一首", "听一下",
+    ]
+    .iter()
+    .any(|kw| trimmed.contains(kw))
 }
 
 fn is_generic_song_request(query: &str) -> bool {
     let norm = query.trim().to_ascii_lowercase();
-    ["唱首歌", "来首歌", "唱一首", "放首歌", "唱首", "听首歌"]
+    ["唱首歌", "来首歌", "唱一首", "放首歌", "唱首", "听首歌", "放一首歌", "来一首歌", "听一首歌", "放点歌"]
         .iter()
         .any(|kw| norm.contains(kw))
 }
@@ -258,7 +280,12 @@ pub(crate) fn match_song_in_dirs(
     cooldowns: &Mutex<HashMap<String, Instant>>,
     now: Instant,
 ) -> Option<ResolvedLocalSong> {
-    if has_song_intent(query) {
+    let intent = has_song_intent(query);
+    let colloquial_explicit = !intent
+        && !has_song_negation(query)
+        && query.trim().chars().count() <= MAX_EASTER_EGG_QUERY_CHARS
+        && ["放", "播", "听"].iter().any(|v| query.contains(v));
+    if intent || colloquial_explicit {
         let query_lower = query.trim().to_ascii_lowercase();
         for dir in dirs {
             if !dir.is_dir() {
@@ -274,7 +301,9 @@ pub(crate) fn match_song_in_dirs(
                     }
                 }
             }
-            if is_generic_song_request(&query_lower) {
+            // Only an explicit song-intent generic request rotates the catalog;
+            // a bare colloquial verb must not trigger rotation on its own.
+            if intent && is_generic_song_request(&query_lower) {
                 let mut playable: Vec<(&SongEntry, PathBuf, bool)> = catalog
                     .songs
                     .iter()
@@ -290,7 +319,10 @@ pub(crate) fn match_song_in_dirs(
                 }
             }
         }
-        return None;
+        if intent {
+            return None;
+        }
+        // Colloquial miss (no song intent) falls through to easter-egg matching.
     }
 
     if query.trim().chars().count() > MAX_EASTER_EGG_QUERY_CHARS {
@@ -435,20 +467,20 @@ fn is_shinjuku_story_trigger(query: &str) -> bool {
             "零点零一秒",
         ]
         .iter()
-        .any(|k| compact.contains(k))
-        && ["没", "听", "讲"].iter().any(|k| compact.contains(k));
+        .any(|k| compact.contains(k));
 
     let has_shinjuku_story = ["新宿决战", "心宿决战", "星宿决战", "信宿决战"]
         .iter()
         .any(|k| compact.contains(k))
-        && !has_song_intent(query)
-        && (["故事", "讲", "说", "朗诵", "背"]
-            .iter()
-            .any(|k| compact.contains(k))
-            || (compact.contains("听")
-                && !compact.contains("首")
-                && !compact.contains("歌")
-                && !compact.contains("bgm")));
+        && (compact.contains("故事")
+            || (!has_song_intent(query)
+                && (["讲", "说", "朗诵", "背"]
+                    .iter()
+                    .any(|k| compact.contains(k))
+                    || (compact.contains("听")
+                        && !compact.contains("首")
+                        && !compact.contains("歌")
+                        && !compact.contains("bgm")))));
 
     let has_that_story = [
         "讲那个故事",
@@ -460,6 +492,10 @@ fn is_shinjuku_story_trigger(query: &str) -> bool {
         "说说那个故事",
         "再讲一遍那个故事",
         "再说一遍那个故事",
+        "放那个故事",
+        "放一下那个故事",
+        "播那个故事",
+        "播一下那个故事",
     ]
     .iter()
     .any(|k| compact.contains(k));
@@ -856,6 +892,8 @@ mod tests {
             "我要你讲新宿决战的故事",
             "给我讲一下那个故事",
             "我已经0点001秒没听过那个故事了",
+            "再放一下那0.01秒的故事吧。",
+            "放一下新宿决战的故事",
         ] {
             let egg = match_story_easter_egg_in_dirs(&[], q, &tone).unwrap();
             assert_eq!(egg.id, "shinjuku_showdown", "{q}");
@@ -870,6 +908,7 @@ mod tests {
             "放首心宿决战",
             "听首新宿决战",
             "来一首新宿决战",
+            "放一下心宿决战",
         ] {
             assert!(match_story_easter_egg_in_dirs(&[], q, &tone).is_none(), "{q}");
         }
@@ -898,6 +937,52 @@ mod tests {
         let egg = match_story_easter_egg_in_dirs(&[dir.clone()], "0.001秒没听到那个故事", &tone).unwrap();
         assert_eq!(egg.bgm_path.unwrap(), dir.join("rain_love.mp3"));
         assert_eq!(egg.bgm_volume, 280);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colloquial_song_requests_play_explicit_tracks_and_negations_never_play() {
+        let dir = temp_song_dir("colloquial");
+        write_fake_mp3(&dir, "365_miles.mp3");
+        fs::write(
+            dir.join("songs.json"),
+            r#"{"songs":[
+                {"id":"365_miles","title":"365里路","aliases":["三百六十五里路","跑图之歌"],
+                 "default_file":"365_miles.mp3","intro_line":"走起！"}]}"#,
+        )
+        .unwrap();
+        let tone = PersonaTone::ThanosBro;
+
+        for q in ["放一下365里路。", "帮我放365里路", "播放365里路", "听一下365里路"] {
+            let hit = match_song_in_dirs(
+                &[dir.clone()],
+                q,
+                &tone,
+                None,
+                &GENERIC_SONG_CURSOR,
+                easter_egg_cooldowns(),
+                Instant::now(),
+            )
+            .unwrap_or_else(|| panic!("{q} should hit 365_miles"));
+            assert_eq!(hit.id, "365_miles", "{q}");
+        }
+
+        for q in ["嗯，我跑了一下，好像放不了365里路啊。", "放不了365里路"] {
+            assert!(
+                match_song_in_dirs(
+                    &[dir.clone()],
+                    q,
+                    &tone,
+                    None,
+                    &GENERIC_SONG_CURSOR,
+                    easter_egg_cooldowns(),
+                    Instant::now()
+                )
+                .is_none(),
+                "{q} must not trigger playback"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

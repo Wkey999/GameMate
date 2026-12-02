@@ -4406,6 +4406,8 @@ impl JarvisRuntime {
 
     async fn play_local_song_with_ducking(&self, song: ResolvedLocalSong) {
         let speech_gen = self.begin_speaking_with_ducking().await;
+        // Kill any leftover background music so it never stacks with the local song.
+        self.tts.stop_bgm();
         let runtime = self.clone();
         tokio::spawn(async move {
             let tag = format!("Local song {}", song.id);
@@ -4425,7 +4427,7 @@ impl JarvisRuntime {
                     speech_gen,
                     300,
                     1_000,
-                    300_000,
+                    420_000,
                     true,
                     &tag,
                     None,

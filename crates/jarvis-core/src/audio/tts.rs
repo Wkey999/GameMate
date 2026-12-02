@@ -158,7 +158,7 @@ impl TtsHandle {
         prepared: PreparedTtsAudio,
         expected_gen: Option<u64>,
     ) -> TtsPlayOutcome {
-        if prepared.cleaned_text.is_empty() {
+        if prepared.path.is_none() && prepared.cleaned_text.is_empty() {
             return TtsPlayOutcome {
                 engine_label: "empty".to_string(),
                 voice_used: String::new(),
@@ -2135,5 +2135,38 @@ mod tests {
         );
         let auto_desc = describe_tts_engine("fish-tts", "auto", "", &PersonaTone::SavageRoast);
         assert!(auto_desc.starts_with("Fish Audio("));
+    }
+
+    #[test]
+    fn play_prepared_audio_does_not_drop_file_backed_song_with_empty_text() {
+        let tts = TtsHandle::new();
+        let prep = PreparedTtsAudio {
+            path: Some(PathBuf::from("dummy.mp3")),
+            is_wav: false,
+            engine_label: "本地真唱曲库(测试)".to_string(),
+            voice_used: "365_miles".to_string(),
+            persistent: true,
+            fallback_est_ms: 45_000,
+            cleaned_text: String::new(),
+            fallback_reason: None,
+        };
+        // Future generation keeps the unit test quiet: no MCI playback happens.
+        let outcome = tts.play_prepared_audio(prep, Some(tts.playback_generation() + 999));
+        assert_eq!(outcome.engine_label, "本地真唱曲库(测试)");
+        assert_eq!(outcome.fallback_reason.as_deref(), Some("interrupted before playback"));
+
+        let empty_prep = PreparedTtsAudio {
+            path: None,
+            is_wav: false,
+            engine_label: "local-sapi".to_string(),
+            voice_used: String::new(),
+            persistent: false,
+            fallback_est_ms: 0,
+            cleaned_text: String::new(),
+            fallback_reason: None,
+        };
+        let outcome = tts.play_prepared_audio(empty_prep, None);
+        assert_eq!(outcome.engine_label, "empty");
+        assert!(outcome.fallback_reason.is_none());
     }
 }
