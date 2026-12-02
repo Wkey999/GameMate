@@ -17,6 +17,7 @@ import {
 } from '@astryxdesign/core';
 import { useEffect, useState } from 'react';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
+import { isTauri } from '../theme/native';
 import { ABOUT_CONTENT } from '../data/aboutContent';
 import type { SubtitleStyleConfig } from '../services/coreBridge';
 import { deleteLocalSongEntry, dispatchCoreCommand, initLocalSongsTemplate, inspectLocalSongs, openLocalSongsDir, pickAndImportLocalSongAudio, saveLocalSongEntry } from '../services/coreBridge';
@@ -427,6 +428,10 @@ export function ModelsAndVoicePanel({
   const [editingSong, setEditingSong] = useState<LocalSongSummary | null | undefined>(undefined);
   const [deletingSong, setDeletingSong] = useState<LocalSongSummary | null>(null);
   const [bgmVolume, setBgmVolume] = useState(status.audio_config.bgm_volume_percent ?? 28);
+  const songCatalogLabel = songLibrary?.catalog_error ? 'songs.json 解析失败'
+    : !songLibrary?.catalog_exists && !songLibrary?.songs.length ? '未发现 songs.json'
+    : songLibrary?.fallback_filename_mode || !songLibrary?.catalog_exists ? '按文件名读取（未发现 songs.json）'
+    : 'songs.json 已加载';
 
   useEffect(() => {
     setBgmVolume(status.audio_config.bgm_volume_percent ?? 28);
@@ -834,14 +839,23 @@ export function ModelsAndVoicePanel({
             当前目录：{songLibrary?.active_dir ?? songLibrary?.default_dir ?? '暂无本地目录（桌面端可用）'}
           </Text>
           <HStack gap={2} wrap="wrap" align="center">
-            <Token label={songLibrary?.catalog_exists ? 'songs.json 已存在' : '未发现 songs.json'} color={songLibrary?.catalog_exists ? 'green' : 'orange'} size="sm" />
+            <Token label={songCatalogLabel} color={songCatalogLabel === 'songs.json 已加载' ? 'green' : 'orange'} size="sm" />
             <Text type="supporting" size="xsm">示例写入默认目录，已有 songs.json 始终保留。</Text>
           </HStack>
+          {songLibrary?.catalog_error && <VStack gap={1}>
+            <Text size="sm" role="alert" wordBreak="break-word">{songLibrary.catalog_error}</Text>
+            <Text size="sm">当前正按文件名临时读取（自定义别名与暗号暂未生效），修复后点刷新即可恢复</Text>
+          </VStack>}
           <HStack gap={2} wrap="wrap">
             <Button label="新增曲目" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(null)} />
             <Button label="打开歌单目录" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
-              const dir = await openLocalSongsDir();
-              setSongNotice(dir ? `已打开：${dir}` : '请在桌面端打开本地歌单目录。');
+              try {
+                const dir = await openLocalSongsDir();
+                setSongNotice(dir ? `已打开：${dir}` : isTauri()
+                  ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
+              } catch {
+                setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
+              }
             })} />
             <Button label="刷新清单" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
               setSongLibrary(await inspectLocalSongs());
@@ -850,7 +864,7 @@ export function ModelsAndVoicePanel({
               const info = await initLocalSongsTemplate();
               setSongLibrary(info);
               if (!info.default_dir) {
-                setSongNotice('请在桌面端生成本地歌单示例。');
+                setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端生成本地歌单示例。');
                 return;
               }
               setSongNotice('已检查默认目录：仅在 songs.json 不存在时生成示例，已有配置不会覆盖。若自定义目录优先生效，请在该目录维护清单。');
@@ -877,8 +891,8 @@ export function ModelsAndVoicePanel({
                   <Button label="编辑" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(song)} />
                   <Button label="删除" size="sm" isDisabled={songBusy} onClick={() => { setSongNotice(''); setDeletingSong(song); }} />
                   <Button label="试听" size="sm" isDisabled={!song.audio_ready || songBusy} onClick={() => void songAction(async () => {
-                    await dispatchCoreCommand({ cmd: 'preview_local_song', payload: { song_id: song.id } });
-                    setSongNotice(`已请求试听：${song.title || song.id}`);
+                    const nextStatus = await dispatchCoreCommand({ cmd: 'preview_local_song', payload: { song_id: song.id } });
+                    setSongNotice(nextStatus.last_tts_notice || `已触发试听：${song.title || song.id}`);
                   })} />
                 </HStack>
               </HStack>

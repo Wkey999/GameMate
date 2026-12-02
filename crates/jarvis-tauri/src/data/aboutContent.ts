@@ -15,7 +15,7 @@ export const ABOUT_CONTENT: AboutContentConfig = {
   subtitle: '离线优先的游戏语音伴随助手',
   storyHeading: '项目故事与初衷',
   storyParagraphs: [
-    '这里预留给作者讲述建立 GameMate 的故事与初衷，待后续补充。',
+    '项目故事与开发手记正在整理中，敬请期待。',
   ],
   footerNote: '代码以 MIT 许可开源，角色立绘、音色与第三方游戏资料仅作个人非商业交流演示。',
 };

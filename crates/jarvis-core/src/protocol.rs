@@ -213,6 +213,10 @@ pub struct LocalSongLibraryInfo {
     pub active_dir: Option<String>,
     pub default_dir: Option<String>,
     pub catalog_exists: bool,
+    #[serde(default)]
+    pub catalog_error: Option<String>,
+    #[serde(default)]
+    pub fallback_filename_mode: bool,
     pub songs: Vec<LocalSongSummary>,
 }
 
@@ -721,6 +725,15 @@ pub enum CoreEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_song_library_defaults_catalog_status() {
+        let info: LocalSongLibraryInfo = serde_json::from_str(
+            r#"{"active_dir":null,"default_dir":null,"catalog_exists":false,"songs":[]}"#,
+        ).unwrap();
+        assert!(info.catalog_error.is_none());
+        assert!(!info.fallback_filename_mode);
+    }
 
     #[test]
     fn legacy_audio_config_defaults_bgm_and_preview_command_roundtrips() {
