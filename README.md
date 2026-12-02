@@ -8,7 +8,7 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- `GameMate-Setup-1.4.3.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
+- `GameMate-Setup-1.5.0.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
@@ -113,7 +113,7 @@ docs/performance-acceptance.md    三阶段性能验收指南与法环映射盘�
 
 ## 当前状态
 
-当前版本为 1.4.3。同一搭档、同一话题的闲聊最多保留 8 轮上文，进出游戏后也能接着聊。修复从攻略切回陪聊时误触查询的问题，并让电竞战况追问和催查沿用已确认的赛事与阶段。
+当前版本为 1.5.0。同一搭档、同一话题的闲聊最多保留 8 轮上文，进出游戏后也能接着聊。改进赛事战况查证，更新「关于」页，优化了语音。
 
 ## 项目故事与初衷
 
