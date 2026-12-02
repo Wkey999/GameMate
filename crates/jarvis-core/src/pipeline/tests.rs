@@ -1927,6 +1927,39 @@ fn custom_companion_voice_is_used_only_when_the_custom_slot_is_active() {
 }
 
 #[tokio::test]
+async fn audition_uses_the_requested_voice_without_switching_the_active_companion() {
+    let runtime = JarvisRuntime::new();
+    {
+        let mut state = runtime.state.write().await;
+        state.persona_config.tone = PersonaTone::Custom;
+        state.persona_config.custom_companion = Some(crate::protocol::CustomCompanion {
+            name: "自定义搭档".to_string(),
+            fish_voice_id: "f1234567890abcdef1234567890abcde".to_string(),
+            artwork_id: "0123456789abcdef0123456789abcdef".to_string(),
+        });
+        state.advanced_settings.api.tts_provider = "openai-tts".to_string();
+        state.advanced_settings.api.character_voice_overrides.insert(
+            PersonaTone::ClaudeGentle.as_id().to_string(),
+            "alloy".to_string(),
+        );
+    }
+
+    let preview = runtime
+        .build_tts_request_for_persona("试音", true, Some(PersonaTone::ClaudeGentle))
+        .await;
+    assert_eq!(preview.tone, PersonaTone::ClaudeGentle);
+    assert_eq!(preview.voice, "alloy");
+    assert_eq!(preview.provider, "openai-tts");
+    assert!(preview.persistent_cache);
+
+    let active = runtime.build_tts_request("试音", true).await;
+    assert_eq!(active.tone, PersonaTone::Custom);
+    assert_eq!(active.provider, "fish-tts");
+    assert_eq!(active.voice, "f1234567890abcdef1234567890abcde");
+    assert_eq!(runtime.state.read().await.persona_config.tone, PersonaTone::Custom);
+}
+
+#[tokio::test]
 async fn interrupt_releases_an_unfinished_answer_and_accepts_the_next_question() {
     let runtime = JarvisRuntime::new();
     let old = runtime.clone();

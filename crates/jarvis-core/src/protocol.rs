@@ -636,6 +636,12 @@ pub struct ConversationArchive {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonaVoicePreview {
+    #[serde(default)]
+    pub persona_id: Option<String>,
+}
+
 /// Commands accepted by `jarvis-core` from any UI shell or plugin host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
@@ -680,11 +686,8 @@ pub enum CoreCommand {
     TestEarcon,
     TestScreenCapture,
     TestDeathTease,
-    /// 试听人设试音句：`persona_id` 缺省时回落到当前出战搭档。
-    PreviewPersonaVoice {
-        #[serde(default)]
-        persona_id: Option<String>,
-    },
+    /// 旧客户端省略整个 payload，仍然试听当前出战搭档。
+    PreviewPersonaVoice(Option<PersonaVoicePreview>),
     PrewarmPersonaVoiceCache,
     ClearPersonaVoiceCache,
     SyncSaveNow,
@@ -751,38 +754,24 @@ mod tests {
 
     #[test]
     fn preview_persona_voice_accepts_with_and_without_persona() {
-        let with: CoreCommand = serde_json::from_value(serde_json::json!({
-            "cmd": "preview_persona_voice",
-            "payload": { "persona_id": "thanos_bro" },
-        })).unwrap();
-        match with {
-            CoreCommand::PreviewPersonaVoice { persona_id } => {
-                assert_eq!(persona_id.as_deref(), Some("thanos_bro"));
+        for (json, expected) in [
+            (
+                serde_json::json!({"cmd": "preview_persona_voice", "payload": {"persona_id": "thanos_bro"}}),
+                Some("thanos_bro"),
+            ),
+            (serde_json::json!({"cmd": "preview_persona_voice", "payload": {"persona_id": null}}), None),
+            (serde_json::json!({"cmd": "preview_persona_voice", "payload": {}}), None),
+            (serde_json::json!({"cmd": "preview_persona_voice", "payload": null}), None),
+            (serde_json::json!({"cmd": "preview_persona_voice"}), None),
+        ] {
+            let command: CoreCommand = serde_json::from_value(json).unwrap();
+            match command {
+                CoreCommand::PreviewPersonaVoice(preview) => {
+                    let persona_id = preview.and_then(|payload| payload.persona_id);
+                    assert_eq!(persona_id.as_deref(), expected);
+                }
+                other => panic!("unexpected command: {other:?}"),
             }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        // null persona_id（或省略字段）都回落到当前出战搭档。
-        let null_payload: CoreCommand = serde_json::from_value(serde_json::json!({
-            "cmd": "preview_persona_voice",
-            "payload": { "persona_id": null },
-        })).unwrap();
-        match null_payload {
-            CoreCommand::PreviewPersonaVoice { persona_id } => {
-                assert_eq!(persona_id, None);
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        let omitted_field: CoreCommand = serde_json::from_value(serde_json::json!({
-            "cmd": "preview_persona_voice",
-            "payload": {},
-        })).unwrap();
-        match omitted_field {
-            CoreCommand::PreviewPersonaVoice { persona_id } => {
-                assert_eq!(persona_id, None);
-            }
-            other => panic!("unexpected command: {other:?}"),
         }
 
         assert_eq!(PersonaTone::from_id("glm_fox"), Some(PersonaTone::GlmFox));

@@ -867,21 +867,16 @@ impl JarvisRuntime {
                 self.trigger_death_tease(tone, cooldown, true).await;
                 self.state.read().await.clone()
             }
-            CoreCommand::PreviewPersonaVoice { persona_id } => {
+            CoreCommand::PreviewPersonaVoice(preview) => {
                 let active_tone = self.state.read().await.persona_config.tone.clone();
-                let tone = persona_id
+                let tone = preview
+                    .and_then(|payload| payload.persona_id)
                     .as_deref()
                     .and_then(PersonaTone::from_id)
                     .unwrap_or(active_tone);
                 let runtime = self.clone();
                 tokio::spawn(async move {
-                    let line = tokio::task::spawn_blocking(move || pick_sample_line(&tone))
-                        .await
-                        .unwrap_or_default();
-                    if !line.trim().is_empty() {
-                        runtime.speak_with_ducking(&line, true).await;
-                        runtime.refresh_prewarm_progress_and_emit().await;
-                    }
+                    runtime.preview_persona_voice(tone).await;
                 });
                 self.state.read().await.clone()
             }

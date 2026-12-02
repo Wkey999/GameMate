@@ -182,14 +182,28 @@ impl JarvisRuntime {
         text: &str,
         persistent_cache: bool,
     ) -> TtsSpeakRequest {
-        let (api_cfg, tone) = {
+        self.build_tts_request_for_persona(text, persistent_cache, None)
+            .await
+    }
+
+    pub(super) async fn build_tts_request_for_persona(
+        &self,
+        text: &str,
+        persistent_cache: bool,
+        tone_override: Option<PersonaTone>,
+    ) -> TtsSpeakRequest {
+        let (api, mut persona) = {
             let guard = self.state.read().await;
             (
-                companion_tts_config(guard.advanced_settings.api.clone(), &guard.persona_config),
-                guard.persona_config.tone.clone(),
+                guard.advanced_settings.api.clone(),
+                guard.persona_config.clone(),
             )
         };
-        make_tts_request_from_config(api_cfg, tone, text, persistent_cache)
+        if let Some(tone) = tone_override {
+            persona.tone = tone;
+        }
+        let api_cfg = companion_tts_config(api, &persona);
+        make_tts_request_from_config(api_cfg, persona.tone, text, persistent_cache)
     }
 
     pub(super) async fn begin_speaking_with_ducking(&self) -> u64 {
@@ -670,11 +684,33 @@ impl JarvisRuntime {
             .await;
     }
 
+    pub(super) async fn preview_persona_voice(&self, tone: PersonaTone) {
+        let sample_tone = tone.clone();
+        let Ok(line) = tokio::task::spawn_blocking(move || pick_sample_line(&sample_tone)).await
+        else {
+            return;
+        };
+        if !line.trim().is_empty() {
+            self.speak_narration(&line, true, None, Some(tone)).await;
+            self.refresh_prewarm_progress_and_emit().await;
+        }
+    }
+
     pub(super) async fn speak_with_ducking_and_bgm(
         &self,
         text: &str,
         persistent_cache: bool,
         bgm: Option<(std::path::PathBuf, u16)>,
+    ) {
+        self.speak_narration(text, persistent_cache, bgm, None).await;
+    }
+
+    async fn speak_narration(
+        &self,
+        text: &str,
+        persistent_cache: bool,
+        bgm: Option<(std::path::PathBuf, u16)>,
+        tone_override: Option<PersonaTone>,
     ) {
         // 任何语音播报都算一次「活跃」：闲置闲聊靠它自然拉开两次搭话的间隔。
         *self.last_activity_at.lock().await = Instant::now();
@@ -685,7 +721,9 @@ impl JarvisRuntime {
         } else {
             false
         };
-        let base_req = self.build_tts_request(text, persistent_cache).await;
+        let base_req = self
+            .build_tts_request_for_persona(text, persistent_cache, tone_override)
+            .await;
         let chunks = if persistent_cache {
             vec![text.to_string()]
         } else {
