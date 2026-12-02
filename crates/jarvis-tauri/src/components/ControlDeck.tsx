@@ -122,7 +122,7 @@ interface ControlDeckProps {
   onCheckGameInstallation: () => Promise<boolean>;
   onTestDeathTease: () => void;
   onPreviewVoice?: () => void;
-  onPreviewVoiceFor?: (personaId: string) => void;
+  onPreviewVoiceFor?: (personaId: string) => Promise<void>;
   onAskQuestion: (question: string, imageBase64?: string) => Promise<boolean>;
   onHideToTray: () => void;
   onAudioChange: (next: AudioConfig) => void;

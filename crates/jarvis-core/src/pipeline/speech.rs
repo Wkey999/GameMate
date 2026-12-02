@@ -269,27 +269,9 @@ impl JarvisRuntime {
         log_tag: &str,
         timing: Option<&ReplyTiming>,
     ) -> bool {
-        let tts = Arc::clone(&self.tts);
-        let play_gen = tts.playback_generation();
-        if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
-            if let Some(path) = prep.path.filter(|_| !prep.persistent) {
-                let _ = fs::remove_file(path);
-            }
+        let Some(outcome) = self.start_prepared_audio(prep, speech_gen).await else {
             return false;
-        }
-        let outcome =
-            tokio::task::spawn_blocking(move || tts.play_prepared_audio(prep, Some(play_gen)))
-                .await
-                .unwrap_or_else(|e| crate::audio::TtsPlayOutcome {
-                    engine_label: "error".to_string(),
-                    voice_used: String::new(),
-                    duration_ms: 1200,
-                    playback_started_at: None,
-                    fallback_reason: Some(e.to_string()),
-                });
-        if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
-            return false;
-        }
+        };
 
         if let (Some(timing), Some(started_at)) = (timing, outcome.playback_started_at) {
             if timing.playback_start.get().is_none() {
@@ -312,6 +294,32 @@ impl JarvisRuntime {
 
         let wait_ms = (outcome.duration_ms + pad_ms).clamp(min_wait_ms, max_wait_ms);
         sleep_unless_cancelled(&self.speech_generation, speech_gen, wait_ms).await
+    }
+
+    async fn start_prepared_audio(
+        &self,
+        prep: crate::audio::PreparedTtsAudio,
+        speech_gen: u64,
+    ) -> Option<crate::audio::TtsPlayOutcome> {
+        let tts = Arc::clone(&self.tts);
+        let play_gen = tts.playback_generation();
+        if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+            if let Some(path) = prep.path.filter(|_| !prep.persistent) {
+                let _ = fs::remove_file(path);
+            }
+            return None;
+        }
+        let outcome =
+            tokio::task::spawn_blocking(move || tts.play_prepared_audio(prep, Some(play_gen)))
+                .await
+                .unwrap_or_else(|e| crate::audio::TtsPlayOutcome {
+                    engine_label: "error".to_string(),
+                    voice_used: String::new(),
+                    duration_ms: 1200,
+                    playback_started_at: None,
+                    fallback_reason: Some(e.to_string()),
+                });
+        (self.speech_generation.load(Ordering::SeqCst) == speech_gen).then_some(outcome)
     }
 
     pub(super) async fn play_prepared_audio_and_wait(
@@ -684,16 +692,37 @@ impl JarvisRuntime {
             .await;
     }
 
-    pub(super) async fn preview_persona_voice(&self, tone: PersonaTone) {
+    pub(super) async fn preview_persona_voice(&self, tone: PersonaTone) -> Result<(), &'static str> {
         let sample_tone = tone.clone();
-        let Ok(line) = tokio::task::spawn_blocking(move || pick_sample_line(&sample_tone)).await
-        else {
-            return;
+        let line = tokio::task::spawn_blocking(move || pick_sample_line(&sample_tone))
+            .await
+            .map_err(|err| command_failure("voice_preview_failed", err.to_string()))?;
+        self.yield_proactive_speech_to_player().await;
+        let speech_gen = self.begin_speaking_with_ducking().await;
+        let request = self.build_tts_request_for_persona(&line, true, Some(tone)).await;
+        let prep = match tokio::task::spawn_blocking(move || prepare_tts_audio(&request, speech_gen)).await {
+            Ok(prep) => prep,
+            Err(err) => {
+                self.finish_speaking_if_current(speech_gen).await;
+                return Err(command_failure("voice_preview_failed", err.to_string()));
+            }
         };
-        if !line.trim().is_empty() {
-            self.speak_narration(&line, true, None, Some(tone)).await;
-            self.refresh_prewarm_progress_and_emit().await;
+        let Some(outcome) = self.start_prepared_audio(prep, speech_gen).await else {
+            return Ok(());
+        };
+        self.set_tts_notice(outcome.fallback_reason).await;
+        if outcome.playback_started_at.is_none() {
+            self.finish_speaking_if_current(speech_gen).await;
+            return Err("voice_preview_failed");
         }
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let wait_ms = (outcome.duration_ms + 300).clamp(900, 30_000);
+            sleep_unless_cancelled(&runtime.speech_generation, speech_gen, wait_ms).await;
+            runtime.finish_speaking_if_current(speech_gen).await;
+            runtime.refresh_prewarm_progress_and_emit().await;
+        });
+        Ok(())
     }
 
     pub(super) async fn speak_with_ducking_and_bgm(
@@ -701,16 +730,6 @@ impl JarvisRuntime {
         text: &str,
         persistent_cache: bool,
         bgm: Option<(std::path::PathBuf, u16)>,
-    ) {
-        self.speak_narration(text, persistent_cache, bgm, None).await;
-    }
-
-    async fn speak_narration(
-        &self,
-        text: &str,
-        persistent_cache: bool,
-        bgm: Option<(std::path::PathBuf, u16)>,
-        tone_override: Option<PersonaTone>,
     ) {
         // 任何语音播报都算一次「活跃」：闲置闲聊靠它自然拉开两次搭话的间隔。
         *self.last_activity_at.lock().await = Instant::now();
@@ -721,9 +740,7 @@ impl JarvisRuntime {
         } else {
             false
         };
-        let base_req = self
-            .build_tts_request_for_persona(text, persistent_cache, tone_override)
-            .await;
+        let base_req = self.build_tts_request(text, persistent_cache).await;
         let chunks = if persistent_cache {
             vec![text.to_string()]
         } else {

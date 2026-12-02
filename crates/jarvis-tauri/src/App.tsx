@@ -50,6 +50,7 @@ const CORE_ERROR_MESSAGES = new Map([
   ['player_preferences_full', '长期偏好已满，请先在「模型与语音」删掉几条。'],
   ['model_key_write_failed', '大模型 API Key 保存失败。'],
   ['tts_key_write_failed', '语音播报 API Key 保存失败。'],
+  ['voice_preview_failed', '试听未能开始。请检查语音设置后重试。'],
   ['asr_key_write_failed', '语音识别 API Key 保存失败。'],
   ['chat_question_busy', '上一条问题还在处理，请稍后再发送。'],
   ['chat_image_too_large', '图片不能超过 8 MB，请缩小后重试。'],

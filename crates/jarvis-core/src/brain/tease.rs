@@ -404,12 +404,24 @@ fn builtin_idle_banter_lines(tone: &PersonaTone) -> &'static [&'static str] {
     }
 }
 
-/// Signature audition line for a persona (loaded from `manifest.json` `sample_line` when present).
+/// Auditions use the new everyday scripts for the eight built-in companions that received them.
 pub fn pick_sample_line(tone: &PersonaTone) -> String {
-    if let Some(entry) = load_master_entry(tone) {
-        let trimmed = entry.sample_line.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+    pick_sample_line_with_manifest(tone, |tone| load_master_entry(tone).map(|entry| entry.sample_line))
+}
+
+fn pick_sample_line_with_manifest(
+    tone: &PersonaTone,
+    load_sample: impl FnOnce(&PersonaTone) -> Option<String>,
+) -> String {
+    if matches!(
+        tone,
+        PersonaTone::TsundereTease | PersonaTone::ThanosBro | PersonaTone::PureTool | PersonaTone::Custom
+    ) {
+        if let Some(line) = load_sample(tone) {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
     }
     match tone {
@@ -770,6 +782,27 @@ mod tests {
             for line in group {
                 assert!(!line.contains("下把"), "avoid TTS polyphone 下把 in: {line}");
             }
+        }
+    }
+
+    #[test]
+    fn everyday_auditions_ignore_stale_master_scripts() {
+        for (tone, opening) in [
+            (PersonaTone::GentleBuddy, "忙完啦？"),
+            (PersonaTone::ClaudeGentle, "你好呀。"),
+            (PersonaTone::SavageRoast, "哟，来找我闲聊？"),
+            (PersonaTone::QwenLively, "你好呀，我是千问。"),
+            (PersonaTone::GeminiQuirky, "本喵报到！"),
+            (PersonaTone::GlmFox, "日程确认：现在是陪聊时间。"),
+            (PersonaTone::KimiMoon, "晚上好"),
+            (PersonaTone::LlamaSleepy, "唔……你来啦。"),
+        ] {
+            let line = pick_sample_line_with_manifest(&tone, |_| Some("老版游戏台词".into()));
+            assert!(line.starts_with(opening), "{tone:?}: {line}");
+        }
+        for tone in [PersonaTone::TsundereTease, PersonaTone::ThanosBro] {
+            let line = pick_sample_line_with_manifest(&tone, |_| Some("已有的试听句".into()));
+            assert_eq!(line, "已有的试听句");
         }
     }
 

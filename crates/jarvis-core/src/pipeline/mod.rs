@@ -874,10 +874,7 @@ impl JarvisRuntime {
                     .as_deref()
                     .and_then(PersonaTone::from_id)
                     .unwrap_or(active_tone);
-                let runtime = self.clone();
-                tokio::spawn(async move {
-                    runtime.preview_persona_voice(tone).await;
-                });
+                self.preview_persona_voice(tone).await?;
                 self.state.read().await.clone()
             }
             CoreCommand::PrewarmPersonaVoiceCache => {
