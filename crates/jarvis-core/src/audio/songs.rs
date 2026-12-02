@@ -1,9 +1,9 @@
 //! Hot-loadable local song library (`songs.json` + `.mp3`/`.wav` vocal tracks).
 //!
 //! Search priority:
-//! 1. `%LOCALAPPDATA%\GameMate\songs`, `%LOCALAPPDATA%\GameJarvis\songs`
-//! 2. `<exe_dir>\songs`, `<exe_dir>\resources\songs`
-//! 3. `d:\game\voice-lab\songs`
+//! 1. `GAMEMATE_SONGS_DIR` env (dev/custom library override)
+//! 2. `%LOCALAPPDATA%\GameMate\songs`, `%LOCALAPPDATA%\GameJarvis\songs`
+//! 3. `<exe_dir>\songs`, `<exe_dir>\resources\songs`
 //!
 //! Beyond explicit requests this supports three easter-egg layers: generic
 //! song rotation, hidden trigger phrases (game filter + cooldown), and a
@@ -83,6 +83,11 @@ fn easter_egg_cooldowns() -> &'static Mutex<HashMap<String, Instant>> {
 
 fn candidate_song_dirs() -> Vec<PathBuf> {
     let mut dirs_list = Vec::new();
+    if let Some(custom) = std::env::var_os("GAMEMATE_SONGS_DIR") {
+        if !custom.is_empty() {
+            dirs_list.push(PathBuf::from(custom));
+        }
+    }
     if let Some(local_data) = dirs::data_local_dir() {
         dirs_list.push(local_data.join("GameMate").join("songs"));
         dirs_list.push(local_data.join("GameJarvis").join("songs"));
@@ -93,7 +98,6 @@ fn candidate_song_dirs() -> Vec<PathBuf> {
             dirs_list.push(parent.join("resources").join("songs"));
         }
     }
-    dirs_list.push(PathBuf::from(r"d:\game\voice-lab\songs"));
     dirs_list
 }
 

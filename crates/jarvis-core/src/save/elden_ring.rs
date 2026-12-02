@@ -569,11 +569,17 @@ mod tests {
 
     #[test]
     fn parses_real_local_snapshot_if_present() {
-        let path = Path::new(r"C:\Users\wkey\AppData\Local\GameJarvis\save_snapshots\elden_ring_snapshot.sl2");
+        let Some(local_data) = dirs::data_local_dir() else {
+            return;
+        };
+        let path = local_data
+            .join("GameJarvis")
+            .join("save_snapshots")
+            .join("elden_ring_snapshot.sl2");
         if !path.exists() {
             return;
         }
-        let parsed = EldenRingAdapter.parse_snapshot(path).expect("real snapshot should parse");
+        let parsed = EldenRingAdapter.parse_snapshot(&path).expect("real snapshot should parse");
         println!("REAL_ER_SNAPSHOT => {parsed:#?}");
         assert!(parsed.character_name.is_some());
         assert!(parsed.character_level.unwrap_or(0) > 0);

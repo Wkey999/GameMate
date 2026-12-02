@@ -1,6 +1,6 @@
 //! Persona Audition, Thinking-Filler & Death-Tease Engine.
 //! Fixed short lines are kept concise (6~15 chars) for 0ms persistent audio cache playback,
-//! and hot-overridable via `d:\game\voice-lab\masters\manifest.json`.
+//! and hot-overridable via `GAMEMATE_VOICE_MASTERS` or `%LOCALAPPDATA%\GameMate\voice_masters\manifest.json`.
 
 use std::time::Instant;
 

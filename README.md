@@ -1,6 +1,6 @@
 # GameMate
 
-GameMate 是 Windows 游戏语音伴侣，支持日常聊天、搭档和音色选择、语音问答、F9 打断、截图提问和联网查证。程序可识别部分运行中的 Steam 游戏，并根据当前游戏调整主台与攻略查询。
+GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊天、多搭档与音色选择、实时语音问答、F9 打断、截图提问、显式联网查证以及本地歌单彩蛋。程序可识别运行中的指定游戏，并按当前场景切换伴随与资料查证能力。
 
 《艾尔登法环》提供离线专精模式。安装配套遥测 Mod 后，可在离线单机中读取实时游戏状态。法环 Mod 是独立 Rust 工程，源码在 [`mod/`](mod/)，说明见 [ELDEN_RING_QUICK_START.md](ELDEN_RING_QUICK_START.md)。
 
@@ -8,30 +8,63 @@ GameMate 是 Windows 游戏语音伴侣，支持日常聊天、搭档和音色�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- `GameMate-Setup-1.2.7.exe` 是 Windows x64 安装包，安装到 `%LOCALAPPDATA%\GameMate`。
+- `GameMate-Setup-1.4.0.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
+- 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
 
 ## 开始使用
 
 1. 首次打开会进入「启动准备」。点「查看报告」可查本机读数、配置对话 Key 和语音，法环离线遥测可按需准备。配置未完成时也能进入主台。
-2. 在「模型与语音」里配置自己的大模型与语音服务；页面顶部有 DeepSeek / 硅基流动 / Fish Audio 的一键取 Key 入口。
+2. 在「模型与语音」里配置自己的大模型与语音服务（支持 Fish Audio 流式音色、Edge 免费语音、MiniMax 与 OpenAI 兼容接口）；页面顶部有一键取 Key 入口。
 3. 选择搭档并启动语音伴随，再从 Steam 启动游戏；也可在主台的「游戏启动台」启动法环。
-4. 使用文字或语音提问，按 F9 打断播报。
+4. 使用文字或语音提问，支持口语闲聊与声控接话，按 F9 可随时一键打断播报与背景音乐。
 
 密钥只保存在本机（Windows DPAPI 加密），不会上传。
 
-## 鸣潮看图与查证
+## 鸣潮看号与查证
 
-可以在主台上传截图，或在识别到前台游戏后询问当前画面。GameMate 用图中的套装、声骸和角色名定位要查的内容，联网查证开启时补查公开机制和剧情来源。玩家自己的词条以画面中可辨认的内容为准。鸣潮使用截图与公开资料，无需装 Mod。
+可以在主台上传截图，或在识别到前台游戏后直接提问当前画面，支持两种查证与伴随模式（纯截图与公开资料，无需安装 Mod）：
+
+- **角色属性与声骸连续看号**：可查看角色属性页与声骸总览面板，并在获得确认后开启连续看号追踪状态变化。
+- **61 位共鸣者资料与剧情查证**：内置 61 位共鸣者本地养成面板与剧情资料索引；开启联网查证时，可按画面角色名或剧情线索补查公开机制、技能词条与社区攻略来源。
 
 ## 法环离线模式
 
 1. 在「游戏启动台」点「一键配置」：自动下载 Mod Engine 2、解压、放入遥测 DLL 并写好 `config_eldenring.toml`。机器上已有 Mod Engine 2 时只补配置，不重复下载。
 2. 点「启动离线伴随」进游戏，主台出现绿色「实时遥测」即接通。
-3. 仅用于离线单机，请勿在联机环境使用。
+3. 接入低频闲置搭话、新装备获取提示，以及连死被动触发本地歌单彩蛋（需在本地歌单中配置对应曲目）。
+4. 仅用于离线单机，请勿在联机环境使用。
 
 网络受限时可以用卡片里的「手动安装」，自行下载 Mod Engine 2 后选择 `launchmod_eldenring.bat`。
+
+## 本地歌单彩蛋与双轨 BGM
+
+GameMate 支持在 `%LOCALAPPDATA%\GameMate\songs\`（或通过环境变量 `GAMEMATE_SONGS_DIR` 指定）热加载自备的 `.mp3` / `.wav` 音频与 `songs.json` 曲库清单：
+
+- 支持口语点歌（如「放一下某首歌」「来首歌」轮播）、隐藏暗号触发、法环连死被动曲目；
+- 支持「0.001 秒故事暗号 / 新宿决战」彩蛋朗诵与 `rain_love` 双轨背景 BGM 同步播放（未配置音频时自动回退为纯朗诵，按 F9 或插话同时打断人声与 BGM）。
+
+最小 `songs.json` 配置示例：
+
+```json
+{
+  "schema_version": 1,
+  "songs": [
+    {
+      "id": "demo_song",
+      "title": "示例曲目",
+      "aliases": ["示例", "跑图曲"],
+      "default_file": "demo_song.mp3",
+      "intro_line": "这就为你播放！（随时喊停或按 F9 打断）",
+      "easter_egg_triggers": ["又回赐福了"],
+      "game_filter": ["elden_ring"],
+      "cooldown_secs": 240,
+      "passive_death_trigger_at": 3
+    }
+  ]
+}
+```
 
 ## 从源码构建
 
@@ -40,7 +73,7 @@ GameMate 是 Windows 游戏语音伴侣，支持日常聊天、搭档和音色�
 ```bash
 cd crates/jarvis-tauri
 pnpm install
-pnpm tauri build          # 输出 target/release/GameMate.exe 与 NSIS 安装包
+pnpm exec tauri build     # 输出 target/release/GameMate.exe 与 NSIS 安装包
 ```
 
 本地识别依赖随包 sidecar，需先按 [packaging/README.md](packaging/README.md) 用 PyInstaller 打出 `sensevoice-worker` 放进 `crates/jarvis-tauri/src-tauri/resources/`；没打时程序会回退到系统 `python` / `py`。
@@ -68,11 +101,12 @@ docs/design-history.md  历史设计与性能验收方案
 - 代码以 MIT 许可发布，见 [LICENSE](LICENSE)。
 - 角色立绘、头像属产品素材，**不在 MIT 许可范围内**。复用本项目代码时请替换掉这些素材。
 - 角色音色来自 [Fish Audio](https://fishaudio.com) 在线音色服务，经本人调校生成，仅作个人非商业演示。
+- 本仓库与安装包**不包含任何版权歌曲音频文件**；本地歌单与 BGM 功能仅在用户自行放置合法持有的 `.mp3` / `.wav` 文件至本地目录后生效。
 - 《艾尔登法环》相关名称与资料归 FromSoftware / 万代南梦宫所有，本项目与官方无关，Mod 仅限离线单机使用。
+- 《鸣潮》相关角色名称与世界观设定归库洛游戏（Kuro Games）所有，本项目为非官方粉丝辅助工具，角色与剧情资料仅作玩家查询与非商业学习演示。
 - Mod Engine 2 为第三方开源项目（[soulsmods/ModEngine2](https://github.com/soulsmods/ModEngine2)），本项目不重分发其二进制，仅在用户机器上按需下载并校验哈希。
 - 若相关权利人认为本仓库分发的素材侵犯其权益，可通过 ISSUE 提出，核实后立即移除对应文件。本项目为非商业的个人作品，不对第三方素材主张任何权利。
 
 ## 当前状态
 
-当前版本为 1.2.7。新增启动准备报告、鸣潮看图查证和更自然的日常聊天。法环已接入低频闲置搭话和新装备提示。法环本体与 DLC 的进档遥测、游戏内帧率损耗和长时间运行还需实机验收。
-
+当前版本为 1.4.0。较 GitHub 上一公开版本（1.2.7）新增 Fish Audio 流式配音、鸣潮 61 位共鸣者本地面板与剧情索引、声骸连续看号、本地歌单彩蛋引擎、双轨 BGM 故事暗号与更稳健的口语防误触逻辑。法环本体与 DLC 进档遥测、游戏内帧率损耗与长时间运行稳定性仍需持续实机验收。
