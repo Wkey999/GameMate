@@ -154,6 +154,14 @@ export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotic
           ))}
         </VStack>
       </Card>
+      <Card padding={4}>
+        <VStack gap={3}>
+          <Heading level={4}>{ABOUT_CONTENT.creditsHeading}</Heading>
+          {ABOUT_CONTENT.creditsParagraphs.map((paragraph, index) => (
+            <Text key={index} as="p" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
+          ))}
+        </VStack>
+      </Card>
       <VStack gap={3}>
         <Divider />
         <Text type="supporting" size="sm">{ABOUT_CONTENT.footerNote}</Text>
