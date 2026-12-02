@@ -1,0 +1,1443 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use std::collections::HashMap;
+use std::fs;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Mutex, RwLock, broadcast, watch};
+use tracing::{info, warn};
+
+use crate::audio::asr::AsrSession;
+use crate::audio::mic::{CapturedSpeech, MAX_UTTERANCE_SECONDS};
+use crate::audio::{
+    AsrRequest, AudioDucker, HotkeyConfigState, HotkeyMonitorHandle, MicMonitorHandle,
+    MicRuntimeFlags, ResolvedLocalSong, TtsHandle, TtsSpeakRequest, VadTransition,
+    clear_persistent_cache_for_persona, describe_tts_engine, has_persistent_cache_hit,
+    list_available_master_persona_ids, list_fish_voice_options_by_persona,
+    match_passive_death_song, match_song_request_for_game, match_story_easter_egg,
+    play_earcon_async, prepare_tts_audio, resolve_effective_voice_override, split_tts_sentences,
+};
+use crate::brain::elden_ring_npc::{self, NpcQuestion};
+use crate::brain::gate::{
+    UtteranceDecision, evaluate_casual_utterance, evaluate_utterance, mic_check_reply,
+    normalize_voice_wake_name,
+};
+use crate::brain::http::parse_http_url;
+use crate::brain::rag::{LocalKnowledgeIndex, RagHit, RagSearchResult};
+use crate::brain::search::{
+    NewsTopic, WebEvidenceSnippet, asks_for_unverified_game_fact, declined_web_lookup,
+    esports_fact_reply, explicit_news_lookup, game_news_topic, is_news_lookup_followup,
+    lynn_vision_results_reply, normalize_elden_ring_patch_question, normalize_lvg_lookup,
+    official_gta_release_reply, official_patch_reply, resolve_esports_fact,
+    search_recent_game_news, search_whitelisted_guides,
+};
+use crate::brain::tease::{
+    TeaseEngine, collect_prewarm_lines, format_boss_victory_line, format_grace_discovered_line,
+    format_proactive_threat_alert, pick_sample_line,
+};
+use crate::brain::web_lookup::{
+    LookupError, VerifiedAnswer, may_need_web_evidence, needs_web_evidence,
+    recent_patch_change_request, search_deepseek,
+};
+use crate::brain::wuthering::{self, Review};
+use crate::brain::{
+    QaRequestError, image_mime, model_likely_text_only, read_image_search_subject,
+    run_multimodal_qa_streaming,
+};
+use crate::conversation::{ConversationMemory, ConversationScope};
+use crate::memory_suggestion::{self, PREFERENCE_LIMIT};
+use crate::protocol::{
+    AdvancedSettings, ApiProviderConfig, AudioConfig, CoreCommand, CoreEvent,
+    EnvironmentHealthReport, GameAttachStatus, ListeningMode, MemorySuggestion, NewsReference,
+    PersonaConfig, PersonaTone, QaEvidenceRecord, QaFailure, QaLatency, SnapshotStatus, VoicePhase,
+};
+use crate::save::{active_save_mtime, sync_game_save};
+use crate::secrets::{
+    has_api_key_for_base_url, has_asr_api_key, has_tts_api_key_for_provider,
+    load_api_key_for_base_url_dpapi, load_asr_api_key_dpapi, load_persisted_state,
+    load_tts_api_key_for_provider_dpapi, save_api_key_for_base_url_dpapi, save_asr_api_key_dpapi,
+    save_config, save_tts_api_key_for_provider_dpapi,
+};
+use crate::telemetry::read_fresh_telemetry;
+use crate::vision::death::{
+    LOW_RES_H, LOW_RES_W, capture_downsampled_320x180_rgba, detect_death_banner_rgba,
+};
+use crate::vision::{
+    BufferedKeyframe, CaptureResult, FrameRingBuffer, GrayThumb, capture_foreground_game_detail,
+    capture_foreground_keyframe, capture_foreground_thumb, capture_primary_screen_png,
+    default_capture_dir, detail_changed, detect_display_hdr, foreground_wuthering_cloud_pid,
+    frame_changed, sample_foreground_to_ring_buffer,
+};
+use crate::watcher::GameProcessWatcher;
+
+/// Central event-driven runtime orchestrating audio, vision, save adapters, RAG, and LLM/TTS.
+#[derive(Clone)]
+pub struct JarvisRuntime {
+    state: Arc<RwLock<SnapshotStatus>>,
+    events_tx: broadcast::Sender<CoreEvent>,
+    asr_session: Arc<Mutex<Option<Arc<AsrSession>>>>,
+    mic_handle: Arc<Mutex<Option<MicMonitorHandle>>>,
+    mic_flags: Arc<MicRuntimeFlags>,
+    hotkey_state: Arc<HotkeyConfigState>,
+    hotkey_handle: Arc<Mutex<Option<HotkeyMonitorHandle>>>,
+    ducker: Arc<Mutex<AudioDucker>>,
+    tts: Arc<TtsHandle>,
+    rag_index: Arc<RwLock<LocalKnowledgeIndex>>,
+    tease_engine: Arc<Mutex<TeaseEngine>>,
+    conversation: Arc<Mutex<ConversationMemory>>,
+    death_streak_frames: Arc<Mutex<u8>>,
+    attached_pid: Arc<RwLock<Option<u32>>>,
+    last_save_mtime: Arc<Mutex<Option<SystemTime>>>,
+    speech_generation: Arc<AtomicU64>,
+    qa_in_flight: Arc<AtomicBool>,
+    qa_interrupts: watch::Sender<()>,
+    prewarm_in_flight: Arc<AtomicBool>,
+    watcher_started: Arc<Mutex<bool>>,
+    proactive_alert_history: Arc<Mutex<HashMap<String, Instant>>>,
+    last_proactive_alert_at: Arc<Mutex<Option<Instant>>>,
+    prev_telemetry_hp: Arc<Mutex<Option<i32>>>,
+    prev_telemetry_runes: Arc<Mutex<Option<(u32, u32)>>>,
+    last_rune_recovery_at: Arc<Mutex<Option<Instant>>>,
+    prev_active_boss: Arc<Mutex<Option<(String, f32)>>>,
+    last_boss_victory_at: Arc<Mutex<Option<Instant>>>,
+    prev_discovered_graces: Arc<Mutex<HashMap<i32, bool>>>,
+    last_grace_alert_at: Arc<Mutex<Option<Instant>>>,
+    last_low_hp_alert_at: Arc<Mutex<Option<Instant>>>,
+    /// 最近一次「活跃」时刻（用户提问 / 任何语音播报都会刷新），闲置闲聊的计时基准。
+    last_activity_at: Arc<Mutex<Instant>>,
+    last_pickup_event_ms: Arc<Mutex<u64>>,
+    proactive_speech_generation: Arc<AtomicU64>,
+    last_pickup_announce_at: Arc<Mutex<Option<Instant>>>,
+    /// 刚拾取的装备上下文（类别, param_id, 时刻）：玩家追问「讲讲」时注入问题。
+    pending_pickup: Arc<Mutex<Option<(crate::telemetry::EquipmentPickup, Instant)>>>,
+    /// 鸣潮看号现状：看过谁、读过哪些页、还缺哪些页。
+    build_state: Arc<Mutex<wuthering::BuildState>>,
+    wuwa_watch: Arc<Mutex<wuthering::watch::WatchState>>,
+    wuwa_auto_in_flight: Arc<AtomicBool>,
+    wuwa_input_generation: Arc<AtomicU64>,
+    frame_buffer: Arc<std::sync::Mutex<FrameRingBuffer>>,
+    /// 仅测试注入：拦截最终检索出口，断言 route 是否真的发起外呼与检索词。
+    search_dispatch: Option<SearchDispatch>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SearchCall {
+    pub question: String,
+    pub context: Vec<String>,
+    pub event_terms: Option<&'static str>,
+    pub image_subject: Option<String>,
+    pub game_context: Option<String>,
+    pub purpose: crate::brain::web_lookup::LookupPurpose,
+    pub base_url: String,
+}
+
+pub(crate) type SearchDispatch = Arc<
+    dyn Fn(
+            SearchCall,
+        )
+            -> Pin<Box<dyn Future<Output = Result<Option<VerifiedAnswer>, LookupError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+struct FlagResetGuard(Arc<AtomicBool>);
+
+impl Drop for FlagResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Default for JarvisRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+struct ReplyTiming {
+    id: String,
+    input_ended_at: Instant,
+    asr_ms: Option<u32>,
+    playback_start: OnceLock<(u32, bool)>,
+}
+
+impl ReplyTiming {
+    fn new(input_ended_at: Instant, asr_ms: Option<u32>) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        Self {
+            id: format!("qa-{}-{sequence}", now_epoch_ms()),
+            input_ended_at,
+            asr_ms,
+            playback_start: OnceLock::new(),
+        }
+    }
+
+    fn ms_at(&self, end: Instant) -> u32 {
+        end.saturating_duration_since(self.input_ended_at)
+            .as_millis()
+            .min(u32::MAX as u128) as u32
+    }
+}
+
+struct QuestionCapture {
+    bytes: Vec<u8>,
+    path_str: Option<String>,
+    hdr: bool,
+    width: u32,
+    height: u32,
+    elapsed_ms: u64,
+    backend: String,
+    in_boss_combat: bool,
+    thumb: Option<GrayThumb>,
+}
+
+fn decode_chat_image(encoded: &str) -> Result<Arc<[u8]>, &'static str> {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
+        return Err("chat_image_too_large");
+    }
+    let bytes = BASE64.decode(encoded).map_err(|_| "chat_image_invalid")?;
+    if bytes.len() > MAX_BYTES {
+        return Err("chat_image_too_large");
+    }
+    if image_mime(&bytes).is_none() {
+        return Err("chat_image_invalid");
+    }
+    Ok(bytes.into())
+}
+
+fn capture_screenshot_blocking() -> Result<QuestionCapture, String> {
+    let dir = default_capture_dir()?;
+    load_question_capture(capture_primary_screen_png(&dir)?)
+}
+
+fn load_question_capture(cap: CaptureResult) -> Result<QuestionCapture, String> {
+    let bytes = fs::read(&cap.path).map_err(|e| format!("read capture failed: {e}"))?;
+    let path_str = cap.path.to_string_lossy().to_string();
+    Ok(QuestionCapture {
+        bytes,
+        path_str: Some(path_str),
+        hdr: cap.hdr_detected,
+        width: cap.width,
+        height: cap.height,
+        elapsed_ms: cap.elapsed_ms,
+        backend: cap.capture_backend,
+        in_boss_combat: cap.in_boss_combat,
+        thumb: cap.thumb,
+    })
+}
+
+fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
+    QuestionCapture {
+        bytes: kf.png.to_vec(),
+        path_str: None,
+        hdr: kf.hdr,
+        width: kf.width,
+        height: kf.height,
+        elapsed_ms: 0,
+        backend: "内存关键帧缓存".to_string(),
+        in_boss_combat: false,
+        thumb: Some(kf.thumb),
+    }
+}
+
+mod background;
+mod mic;
+mod qa;
+mod speech;
+
+use qa::*;
+use speech::*;
+
+#[cfg(test)]
+mod tests;
+
+impl JarvisRuntime {
+    pub fn new() -> Self {
+        #[cfg(not(test))]
+        let conversation = ConversationMemory::load_local();
+        #[cfg(test)]
+        let conversation = ConversationMemory::default();
+        let (events_tx, _) = broadcast::channel(128);
+        let persisted = load_persisted_state();
+        let hdr_active = detect_display_hdr();
+        let rag = LocalKnowledgeIndex::load_default();
+        let wiki_entry_count = rag.entry_count_for_game("elden_ring");
+        let (prewarm_cached_count, prewarm_total_count) = compute_prewarm_progress(
+            &persisted.advanced_settings.api,
+            &persisted.persona_config.tone,
+        );
+        let mic_flags = Arc::new(MicRuntimeFlags::default());
+        mic_flags.push_to_talk_mode.store(
+            persisted.audio_config.mode == ListeningMode::PushToTalk,
+            Ordering::Relaxed,
+        );
+        let hotkey_state = Arc::new(HotkeyConfigState::new(
+            &persisted.audio_config.ptt_hotkey,
+            &persisted.audio_config.stop_hotkey,
+        ));
+        let conversation_turns = conversation.turn_count(&ConversationScope::new(
+            &persisted.persona_config.tone,
+            &GameAttachStatus::NoGame,
+        ));
+
+        let mut initial = SnapshotStatus {
+            running: false,
+            game_status: GameAttachStatus::NoGame,
+            hdr_tonemap_active: hdr_active,
+            coop_voice_active: false,
+            last_capture_summary: None,
+            voice_phase: VoicePhase::Idle,
+            mic_level: 0.0,
+            cpu_percent_estimate: 0.2,
+            vram_mb: 0,
+            audio_config: persisted.audio_config,
+            persona_config: persisted.persona_config,
+            advanced_settings: persisted.advanced_settings,
+            save_summary: None,
+            live_telemetry: None,
+            wiki_entry_count,
+            death_count: 0,
+            conversation_turns,
+            conversation_revision: conversation.revision(),
+            conversation_archives: conversation.archives(),
+            memory_suggestion: None,
+            mimo_master_personas: list_available_master_persona_ids(),
+            fish_voice_options: list_fish_voice_options_by_persona(),
+            last_tts_notice: None,
+            last_launcher_notice: None,
+            prewarm_cached_count,
+            prewarm_total_count,
+            env_health: EnvironmentHealthReport::default(),
+            local_asr: crate::audio::local_asr::probe(),
+            recent_qa: conversation.restored_records(),
+        };
+        initial.env_health = compute_environment_health(&initial);
+
+        Self {
+            state: Arc::new(RwLock::new(initial)),
+            events_tx,
+            asr_session: Arc::new(Mutex::new(None)),
+            mic_handle: Arc::new(Mutex::new(None)),
+            mic_flags,
+            hotkey_state,
+            hotkey_handle: Arc::new(Mutex::new(None)),
+            ducker: Arc::new(Mutex::new(AudioDucker::default())),
+            tts: Arc::new(TtsHandle::new()),
+            rag_index: Arc::new(RwLock::new(rag)),
+            tease_engine: Arc::new(Mutex::new(TeaseEngine::default())),
+            conversation: Arc::new(Mutex::new(conversation)),
+            death_streak_frames: Arc::new(Mutex::new(0)),
+            attached_pid: Arc::new(RwLock::new(None)),
+            last_save_mtime: Arc::new(Mutex::new(None)),
+            speech_generation: Arc::new(AtomicU64::new(0)),
+            qa_in_flight: Arc::new(AtomicBool::new(false)),
+            qa_interrupts: watch::channel(()).0,
+            prewarm_in_flight: Arc::new(AtomicBool::new(false)),
+            watcher_started: Arc::new(Mutex::new(false)),
+            proactive_alert_history: Arc::new(Mutex::new(HashMap::new())),
+            last_proactive_alert_at: Arc::new(Mutex::new(None)),
+            prev_telemetry_hp: Arc::new(Mutex::new(None)),
+            prev_telemetry_runes: Arc::new(Mutex::new(None)),
+            last_rune_recovery_at: Arc::new(Mutex::new(None)),
+            prev_active_boss: Arc::new(Mutex::new(None)),
+            last_boss_victory_at: Arc::new(Mutex::new(None)),
+            prev_discovered_graces: Arc::new(Mutex::new(HashMap::new())),
+            last_grace_alert_at: Arc::new(Mutex::new(None)),
+            last_low_hp_alert_at: Arc::new(Mutex::new(None)),
+            last_activity_at: Arc::new(Mutex::new(Instant::now())),
+            last_pickup_event_ms: Arc::new(Mutex::new(0)),
+            proactive_speech_generation: Arc::new(AtomicU64::new(0)),
+            last_pickup_announce_at: Arc::new(Mutex::new(None)),
+            pending_pickup: Arc::new(Mutex::new(None)),
+            build_state: Arc::new(Mutex::new(wuthering::BuildState::default())),
+            wuwa_watch: Arc::new(Mutex::new(wuthering::watch::WatchState::default())),
+            wuwa_auto_in_flight: Arc::new(AtomicBool::new(false)),
+            wuwa_input_generation: Arc::new(AtomicU64::new(0)),
+            frame_buffer: Arc::new(std::sync::Mutex::new(FrameRingBuffer::default())),
+            search_dispatch: None,
+        }
+    }
+
+    fn clear_frame_buffer(&self) {
+        if let Ok(mut guard) = self.frame_buffer.lock() {
+            guard.clear();
+        }
+    }
+
+    fn emit_diagnostics(&self, guard: &SnapshotStatus) {
+        let _ = self.events_tx.send(CoreEvent::DiagnosticsUpdated {
+            hdr_tonemap_active: guard.hdr_tonemap_active,
+            coop_voice_active: guard.coop_voice_active,
+            last_capture_summary: guard.last_capture_summary.clone(),
+            last_tts_notice: guard.last_tts_notice.clone(),
+            prewarm_cached_count: guard.prewarm_cached_count,
+            prewarm_total_count: guard.prewarm_total_count,
+        });
+    }
+
+    async fn refresh_prewarm_progress_and_emit(&self) {
+        let (api_cfg, tone) = {
+            let guard = self.state.read().await;
+            (
+                guard.advanced_settings.api.clone(),
+                guard.persona_config.tone.clone(),
+            )
+        };
+        let (cached, total) =
+            tokio::task::spawn_blocking(move || compute_prewarm_progress(&api_cfg, &tone))
+                .await
+                .unwrap_or((0, 0));
+        let mut guard = self.state.write().await;
+        if guard.prewarm_cached_count != cached || guard.prewarm_total_count != total {
+            guard.prewarm_cached_count = cached;
+            guard.prewarm_total_count = total;
+            self.emit_diagnostics(&guard);
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.events_tx.subscribe()
+    }
+
+    /// Spawn background zero-injection process, DXGI HDR, read-only save mtime,
+    /// and Level 1 low-res death screen watcher (every 2 seconds).
+    async fn yield_proactive_speech_to_player(&self) {
+        let queued = self.proactive_speech_generation.swap(0, Ordering::AcqRel);
+        let current = self.speech_generation.load(Ordering::SeqCst);
+        if queued != 0 && (queued == current || queued == current.wrapping_add(1)) {
+            self.interrupt_active_speech().await;
+        }
+    }
+
+    async fn sync_save_snapshot(&self, game_id: &str) {
+        let save_cfg = {
+            let guard = self.state.read().await;
+            guard.advanced_settings.save.clone()
+        };
+        let gid = game_id.to_string();
+        let parsed = tokio::task::spawn_blocking(move || sync_game_save(&gid, &save_cfg))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .flatten();
+
+        if let Some(summary) = parsed {
+            let mut guard = self.state.write().await;
+            let event_summary = summary.summary_line.clone();
+            let event_gid = summary.game_id.clone();
+            guard.save_summary = Some(summary);
+            let _ = self.events_tx.send(CoreEvent::SaveSynced {
+                game_id: event_gid,
+                summary: event_summary,
+                synced_at_ms: now_epoch_ms(),
+            });
+        }
+    }
+
+    pub async fn handle_command(&self, cmd: CoreCommand) -> Result<SnapshotStatus, &'static str> {
+        let snapshot = match cmd {
+            CoreCommand::StartSession => {
+                let mut session_slot = self.asr_session.lock().await;
+                if session_slot.is_some() {
+                    return Ok(self.state.read().await.clone());
+                }
+                {
+                    let guard = self.state.read().await;
+                    self.mic_flags.push_to_talk_mode.store(
+                        guard.audio_config.mode == ListeningMode::PushToTalk,
+                        Ordering::Relaxed,
+                    );
+                    self.mic_flags
+                        .suppress_auto_vad
+                        .store(false, Ordering::Relaxed);
+                    self.hotkey_state.update(
+                        &guard.audio_config.ptt_hotkey,
+                        &guard.audio_config.stop_hotkey,
+                    );
+                }
+                self.clear_frame_buffer();
+                *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
+                let session = Arc::new(AsrSession::prewarm());
+                if let Err(err) = self.start_mic_monitor(Arc::clone(&session)).await {
+                    session.stop();
+                    return Err(command_failure("mic_unavailable", err));
+                }
+                *session_slot = Some(session);
+                self.mic_flags.recording.store(false, Ordering::Release);
+                *self.last_activity_at.lock().await = Instant::now();
+                *self.last_pickup_event_ms.lock().await = now_epoch_ms();
+                let mut guard = self.state.write().await;
+                guard.running = true;
+                guard.voice_phase = VoicePhase::Listening;
+                let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+                    phase: VoicePhase::Listening,
+                    mic_level: guard.mic_level,
+                });
+                guard.clone()
+            }
+            CoreCommand::StopSession => {
+                let mut session_slot = self.asr_session.lock().await;
+                if let Some(session) = session_slot.take() {
+                    session.stop();
+                }
+                self.state.write().await.running = false;
+                self.clear_frame_buffer();
+                {
+                    let mut watch = self.wuwa_watch.lock().await;
+                    watch.off();
+                    watch.clear_attempt();
+                }
+                *self.pending_pickup.lock().await = None;
+                self.interrupt_active_speech().await;
+                self.stop_mic_monitor().await;
+                let mut guard = self.state.write().await;
+                guard.voice_phase = VoicePhase::Idle;
+                guard.mic_level = 0.0;
+                let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+                    phase: VoicePhase::Idle,
+                    mic_level: 0.0,
+                });
+                guard.clone()
+            }
+            CoreCommand::UpdateAudioConfig(cfg) => {
+                let mut guard = self.state.write().await;
+                save_config(&cfg, &guard.persona_config, &guard.advanced_settings)
+                    .map_err(|err| command_failure("settings_write_failed", err))?;
+                self.mic_flags
+                    .push_to_talk_mode
+                    .store(cfg.mode == ListeningMode::PushToTalk, Ordering::Relaxed);
+                self.hotkey_state.update(&cfg.ptt_hotkey, &cfg.stop_hotkey);
+                guard.audio_config = cfg;
+                guard.clone()
+            }
+            command @ (CoreCommand::UpdatePersonaConfig(_)
+            | CoreCommand::SaveCustomCompanion(_)) => {
+                let api_cfg = {
+                    let mut guard = self.state.write().await;
+                    let mut cfg = match command {
+                        CoreCommand::UpdatePersonaConfig(mut cfg) => {
+                            cfg.custom_companion = guard.persona_config.custom_companion.clone();
+                            cfg
+                        }
+                        CoreCommand::SaveCustomCompanion(mut profile) => {
+                            profile.name = profile.name.trim().to_string();
+                            if !profile.is_valid() {
+                                return Err("invalid_custom_companion");
+                            }
+                            let mut cfg = guard.persona_config.clone();
+                            cfg.tone = PersonaTone::Custom;
+                            cfg.custom_companion = Some(profile);
+                            cfg
+                        }
+                        _ => unreachable!(),
+                    };
+                    cfg.normalize_selection();
+                    save_config(&guard.audio_config, &cfg, &guard.advanced_settings)
+                        .map_err(|err| command_failure("settings_write_failed", err))?;
+                    if guard.persona_config.tone != cfg.tone {
+                        self.clear_memory_suggestion(&mut guard);
+                    }
+                    guard.persona_config = cfg;
+                    (
+                        guard.advanced_settings.api.clone(),
+                        guard.persona_config.tone.clone(),
+                    )
+                };
+                let new_tone = api_cfg.1.clone();
+                let (cached, total) = tokio::task::spawn_blocking(move || {
+                    compute_prewarm_progress(&api_cfg.0, &api_cfg.1)
+                })
+                .await
+                .unwrap_or((0, 0));
+                let mut guard = self.state.write().await;
+                if guard.persona_config.tone == new_tone {
+                    guard.prewarm_cached_count = cached;
+                    guard.prewarm_total_count = total;
+                    let memory = self.conversation.lock().await;
+                    self.update_conversation_count(&mut guard, &memory);
+                }
+                self.emit_diagnostics(&guard);
+                guard.clone()
+            }
+            CoreCommand::UpdateAdvancedSettings {
+                mut settings,
+                new_api_key,
+                new_tts_api_key,
+                new_asr_api_key,
+            } => {
+                if let Some(raw_key) = new_api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+                    save_api_key_for_base_url_dpapi(&settings.api.base_url, raw_key)
+                        .map_err(|err| command_failure("model_key_write_failed", err))?;
+                }
+                if let Some(raw_tts_key) =
+                    new_tts_api_key.as_deref().filter(|k| !k.trim().is_empty())
+                {
+                    save_tts_api_key_for_provider_dpapi(&settings.api.tts_provider, raw_tts_key)
+                        .map_err(|err| command_failure("tts_key_write_failed", err))?;
+                }
+                if let Some(raw_asr_key) =
+                    new_asr_api_key.as_deref().filter(|k| !k.trim().is_empty())
+                {
+                    save_asr_api_key_dpapi(raw_asr_key)
+                        .map_err(|err| command_failure("asr_key_write_failed", err))?;
+                }
+                settings.api.api_key_configured = has_api_key_for_base_url(&settings.api.base_url);
+                settings.api.tts_api_key_configured =
+                    has_tts_api_key_for_provider(&settings.api.tts_provider);
+                settings.api.asr_api_key_configured = has_asr_api_key();
+                let tone = self.state.read().await.persona_config.tone.clone();
+                let api_for_progress = settings.api.clone();
+                let (cached, total) = tokio::task::spawn_blocking(move || {
+                    compute_prewarm_progress(&api_for_progress, &tone)
+                })
+                .await
+                .unwrap_or((0, 0));
+
+                let mut guard = self.state.write().await;
+                settings.player_preferences = guard.advanced_settings.player_preferences.clone();
+                save_config(&guard.audio_config, &guard.persona_config, &settings)
+                    .map_err(|err| command_failure("settings_write_failed", err))?;
+                guard.advanced_settings = settings;
+                guard.mimo_master_personas = list_available_master_persona_ids();
+                guard.fish_voice_options = list_fish_voice_options_by_persona();
+                guard.last_tts_notice = None;
+                guard.prewarm_cached_count = cached;
+                guard.prewarm_total_count = total;
+                guard.env_health = compute_environment_health(&guard);
+                self.emit_diagnostics(&guard);
+                guard.clone()
+            }
+            CoreCommand::UpdatePlayerPreferences(preferences) => {
+                let mut guard = self.state.write().await;
+                let mut settings = guard.advanced_settings.clone();
+                settings.player_preferences =
+                    preferences.trim().chars().take(PREFERENCE_LIMIT).collect();
+                save_config(&guard.audio_config, &guard.persona_config, &settings)
+                    .map_err(|err| command_failure("settings_write_failed", err))?;
+                guard.advanced_settings = settings;
+                guard.clone()
+            }
+            CoreCommand::ResolveMemorySuggestion { id, accept } => {
+                self.resolve_memory_suggestion(&id, accept, save_config)
+                    .await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::InterruptSpeech => {
+                self.interrupt_active_speech().await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::PreviewLocalSong { song_id } => {
+                let tone = self.state.read().await.persona_config.tone.clone();
+                let lookup_id = song_id.clone();
+                let song = tokio::task::spawn_blocking(move || {
+                    crate::audio::resolve_local_song_by_id(&lookup_id, &tone)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(song) = song {
+                    let title = song.title.clone();
+                    self.yield_proactive_speech_to_player().await;
+                    self.play_local_song_with_ducking(song).await;
+                    self.set_tts_notice(Some(format!("正在试听本地歌曲：{title}")))
+                        .await;
+                } else {
+                    self.set_tts_notice(Some(format!(
+                        "无法试听 {song_id}：未找到可用的本地 MP3 / WAV 文件，请刷新歌单。"
+                    )))
+                    .await;
+                }
+                self.state.read().await.clone()
+            }
+            command
+            @ (CoreCommand::ClearConversation | CoreCommand::OpenConversationArchive(_)) => {
+                self.clear_frame_buffer();
+                *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
+                *self.build_state.lock().await = wuthering::BuildState::default();
+                let archive = match command {
+                    CoreCommand::OpenConversationArchive(id) => Some(id),
+                    _ => None,
+                };
+                let mut guard = self.state.write().await;
+                let mut memory = self.conversation.lock().await;
+                memory.switch_topic(archive).map_err(|err| {
+                    let code = if err.kind() == std::io::ErrorKind::NotFound {
+                        "conversation_archive_unavailable"
+                    } else {
+                        "conversation_write_failed"
+                    };
+                    command_failure(code, err.to_string())
+                })?;
+                self.cancel_active_reply();
+                let scope = ConversationScope::new(&guard.persona_config.tone, &guard.game_status);
+                guard.recent_qa = memory.restored_records();
+                guard.conversation_revision = memory.revision();
+                guard.conversation_archives = memory.archives();
+                guard.conversation_turns = memory.turn_count(&scope);
+                guard.memory_suggestion = None;
+                *self.pending_pickup.lock().await = None;
+                let _ = self.events_tx.send(CoreEvent::ConversationChanged {
+                    conversation_revision: guard.conversation_revision,
+                    conversation_turns: guard.conversation_turns,
+                    conversation_archives: guard.conversation_archives.clone(),
+                    recent_qa: guard.recent_qa.clone(),
+                });
+                drop(memory);
+                drop(guard);
+                self.finish_speech_interrupt().await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::AskTextQuestion {
+                mut question,
+                include_screenshot,
+                image_base64,
+            } => {
+                if self.qa_in_flight.load(Ordering::SeqCst) {
+                    return Err("chat_question_busy");
+                }
+                let attached_image = if let Some(encoded) = image_base64 {
+                    let status = self.state.read().await;
+                    let api = &status.advanced_settings.api;
+                    if model_likely_text_only(&api.base_url, &api.vision_model) {
+                        return Err("chat_model_cannot_read_images");
+                    }
+                    drop(status);
+                    if question.trim().is_empty() {
+                        question = "这张图里有什么？".to_string();
+                    }
+                    Some(decode_chat_image(&encoded)?)
+                } else {
+                    None
+                };
+                let runtime = self.clone();
+                let input_ended_at = Instant::now();
+                tokio::spawn(async move {
+                    runtime
+                        .execute_qa_pipeline(
+                            question,
+                            include_screenshot,
+                            attached_image,
+                            None,
+                            input_ended_at,
+                        )
+                        .await;
+                });
+                self.state.read().await.clone()
+            }
+            CoreCommand::AskPreparationQuestion {
+                request_id,
+                question,
+                history,
+                report,
+                speak,
+                local_fallback,
+            } => {
+                let question = question.trim().to_string();
+                if request_id.is_empty()
+                    || request_id.len() > 64
+                    || question.is_empty()
+                    || question.chars().count() > 1500
+                {
+                    return Err("invalid_preparation_question");
+                }
+                let initial_speech_gen = self.speech_generation.load(Ordering::SeqCst);
+                let config = self.state.read().await.advanced_settings.api.clone();
+                let reply = match load_api_key_for_base_url_dpapi(&config.base_url) {
+                    Ok(Some(key)) if !key.trim().is_empty() => {
+                        let start = history.len().saturating_sub(6);
+                        let history: Vec<_> = history
+                            .into_iter()
+                            .skip(start)
+                            .map(|[user, assistant]| crate::brain::ChatTurn {
+                                user: user.chars().take(1500).collect(),
+                                assistant: assistant.chars().take(1500).collect(),
+                            })
+                            .collect();
+                        let request = tokio::task::spawn_blocking(move || {
+                            crate::brain::answer_preparation_question(
+                                &question, &history, &report, &config, &key,
+                            )
+                            .map_err(|error| model_request_failure(error).1)
+                        });
+                        match tokio::time::timeout(Duration::from_secs(35), request).await {
+                            Ok(Ok(reply)) => reply,
+                            Ok(Err(_)) => Err("准备助手暂时无法连接模型，可以重试。".into()),
+                            Err(_) => Err("模型回答超时，可以重试。".into()),
+                        }
+                    }
+                    Ok(_) => Err("这题需要模型回答。请先在「模型与语音」配置对话模型 Key。".into()),
+                    Err(_) => {
+                        Err("无法读取本机保存的模型 Key，请在「模型与语音」检查配置。".into())
+                    }
+                };
+                let speech = if speak {
+                    reply
+                        .as_ref()
+                        .ok()
+                        .or(local_fallback.as_ref())
+                        .map(|text| text.chars().take(1500).collect::<String>())
+                } else {
+                    None
+                };
+                let _ = self
+                    .events_tx
+                    .send(CoreEvent::PreparationAnswered { request_id, reply });
+                if let Some(text) = speech {
+                    let can_speak = {
+                        let status = self.state.read().await;
+                        matches!(status.voice_phase, VoicePhase::Idle | VoicePhase::Listening)
+                            && !self.qa_in_flight.load(Ordering::Acquire)
+                    };
+                    if can_speak
+                        && self.speech_generation.load(Ordering::SeqCst) == initial_speech_gen
+                    {
+                        let request = self.build_tts_request("", false).await;
+                        let timing = Arc::new(ReplyTiming::new(Instant::now(), None));
+                        let tx =
+                            self.spawn_streaming_tts_consumer(initial_speech_gen, request, timing);
+                        for sentence in split_tts_sentences(&text) {
+                            if tx.send(sentence).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                self.state.read().await.clone()
+            }
+            CoreCommand::TestEarcon => {
+                tokio::task::spawn_blocking(play_earcon_async);
+                self.state.read().await.clone()
+            }
+            CoreCommand::TestDeathTease => {
+                let (tone, cooldown) = {
+                    let guard = self.state.read().await;
+                    (
+                        guard.persona_config.tone.clone(),
+                        guard.persona_config.death_tease_cooldown_secs,
+                    )
+                };
+                self.trigger_death_tease(tone, cooldown, true).await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::PreviewPersonaVoice => {
+                let tone = self.state.read().await.persona_config.tone.clone();
+                let runtime = self.clone();
+                tokio::spawn(async move {
+                    let line = tokio::task::spawn_blocking(move || pick_sample_line(&tone))
+                        .await
+                        .unwrap_or_default();
+                    if !line.trim().is_empty() {
+                        runtime.speak_with_ducking(&line, true).await;
+                        runtime.refresh_prewarm_progress_and_emit().await;
+                    }
+                });
+                self.state.read().await.clone()
+            }
+            CoreCommand::PrewarmPersonaVoiceCache => {
+                if self
+                    .prewarm_in_flight
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    let mut guard = self.state.write().await;
+                    guard.last_tts_notice = Some("语音包预热正在进行中，请稍候…".to_string());
+                    self.emit_diagnostics(&guard);
+                    return Ok(guard.clone());
+                }
+
+                let runtime = self.clone();
+                tokio::spawn(async move {
+                    let _guard = FlagResetGuard(Arc::clone(&runtime.prewarm_in_flight));
+                    let (api_cfg, tone) = {
+                        let guard = runtime.state.read().await;
+                        (
+                            guard.advanced_settings.api.clone(),
+                            guard.persona_config.tone.clone(),
+                        )
+                    };
+                    let tone_for_collect = tone.clone();
+                    let lines = tokio::task::spawn_blocking(move || {
+                        collect_prewarm_lines(&tone_for_collect)
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                    if lines.is_empty() {
+                        return;
+                    }
+
+                    let api_for_init = api_cfg.clone();
+                    let tone_for_init = tone.clone();
+                    let (mut cached, total) = tokio::task::spawn_blocking(move || {
+                        compute_prewarm_progress(&api_for_init, &tone_for_init)
+                    })
+                    .await
+                    .unwrap_or((0, lines.len()));
+
+                    {
+                        let mut guard = runtime.state.write().await;
+                        guard.prewarm_cached_count = cached;
+                        guard.prewarm_total_count = total;
+                        guard.last_tts_notice =
+                            Some(format!("正在预热当前角色 0ms 语音包（{cached}/{total}）…"));
+                        runtime.emit_diagnostics(&guard);
+                    }
+
+                    let mut aborted_reason: Option<String> = None;
+                    for (idx, line) in lines.into_iter().enumerate() {
+                        {
+                            let guard = runtime.state.read().await;
+                            if guard.persona_config.tone != tone
+                                || guard.advanced_settings.api.tts_provider != api_cfg.tts_provider
+                            {
+                                aborted_reason =
+                                    Some("角色或 TTS 引擎已切换，预热已停止".to_string());
+                                break;
+                            }
+                        }
+
+                        let req = make_tts_request_from_config(
+                            api_cfg.clone(),
+                            tone.clone(),
+                            &line,
+                            true,
+                        );
+                        let already_cached = tokio::task::spawn_blocking({
+                            let req_check = req.clone();
+                            move || has_persistent_cache_hit(&req_check)
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if already_cached {
+                            continue;
+                        }
+
+                        let req_synth = req;
+                        let prep_res = tokio::task::spawn_blocking(move || {
+                            prepare_tts_audio(&req_synth, 900_000 + idx as u64)
+                        })
+                        .await;
+
+                        match prep_res {
+                            Ok(prep) => {
+                                if let Some(reason) = prep.fallback_reason {
+                                    if !prep.persistent {
+                                        if let Some(ref p) = prep.path {
+                                            let _ = fs::remove_file(p);
+                                        }
+                                    }
+                                    aborted_reason = Some(format!("0ms 语音包预热中止：{reason}"));
+                                    break;
+                                }
+                                if prep.path.is_none() {
+                                    aborted_reason =
+                                        Some("0ms 语音包预热中止：未能生成音频文件".to_string());
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                aborted_reason = Some(format!("0ms 语音包预热异常：{err}"));
+                                break;
+                            }
+                        }
+
+                        let api_recount = api_cfg.clone();
+                        let tone_recount = tone.clone();
+                        let (next_cached, next_total) = tokio::task::spawn_blocking(move || {
+                            compute_prewarm_progress(&api_recount, &tone_recount)
+                        })
+                        .await
+                        .unwrap_or((cached + 1, total));
+                        cached = next_cached;
+
+                        let mut guard = runtime.state.write().await;
+                        guard.prewarm_cached_count = next_cached;
+                        guard.prewarm_total_count = next_total;
+                        guard.last_tts_notice = Some(format!(
+                            "正在预热 0ms 语音包（{next_cached}/{next_total}）…"
+                        ));
+                        runtime.emit_diagnostics(&guard);
+                    }
+
+                    let mut guard = runtime.state.write().await;
+                    if let Some(reason) = aborted_reason {
+                        guard.last_tts_notice = Some(reason);
+                    } else {
+                        guard.prewarm_cached_count = total;
+                        guard.prewarm_total_count = total;
+                        guard.last_tts_notice = Some(format!(
+                            "0ms 语音包预热完成：{total}/{total} 条固定台词已缓存就绪"
+                        ));
+                    }
+                    runtime.emit_diagnostics(&guard);
+                });
+
+                self.state.read().await.clone()
+            }
+            CoreCommand::ClearPersonaVoiceCache => {
+                let (tone, api_cfg) = {
+                    let guard = self.state.read().await;
+                    (
+                        guard.persona_config.tone.clone(),
+                        guard.advanced_settings.api.clone(),
+                    )
+                };
+                let (removed, cached, total) = tokio::task::spawn_blocking(move || {
+                    let removed = clear_persistent_cache_for_persona(&tone).unwrap_or(0);
+                    let (cached, total) = compute_prewarm_progress(&api_cfg, &tone);
+                    (removed, cached, total)
+                })
+                .await
+                .unwrap_or((0, 0, 0));
+                let mut guard = self.state.write().await;
+                guard.prewarm_cached_count = cached;
+                guard.prewarm_total_count = total;
+                guard.last_tts_notice = Some(format!(
+                    "已清空当前角色 {removed} 条持久化语音缓存，下次播报将重新合成"
+                ));
+                self.emit_diagnostics(&guard);
+                guard.clone()
+            }
+            CoreCommand::TestScreenCapture => {
+                let is_pvp = {
+                    let guard = self.state.read().await;
+                    matches!(guard.game_status, GameAttachStatus::PausedForPvp { .. })
+                };
+                if is_pvp {
+                    let mut guard = self.state.write().await;
+                    guard.last_capture_summary =
+                        Some("已阻止截屏：当前检测到竞技 PvP 进程处于安全休眠".to_string());
+                    self.emit_diagnostics(&guard);
+                    return Ok(guard.clone());
+                }
+
+                let cap_res = tokio::task::spawn_blocking(|| {
+                    let dir = default_capture_dir()?;
+                    capture_primary_screen_png(&dir)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+
+                let mut guard = self.state.write().await;
+                match cap_res {
+                    Ok(cap) => {
+                        guard.hdr_tonemap_active = cap.hdr_detected;
+                        guard.last_capture_summary = Some(format!(
+                            "已静默抓帧 {}×{} · {}ms · {}{} · {}",
+                            cap.width,
+                            cap.height,
+                            cap.elapsed_ms,
+                            cap.capture_backend,
+                            if cap.in_boss_combat {
+                                " · Boss血条(战时口令)"
+                            } else {
+                                ""
+                            },
+                            cap.path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("capture.png")
+                        ));
+                    }
+                    Err(err) => {
+                        guard.last_capture_summary = Some(format!("抓帧失败：{err}"));
+                    }
+                }
+                self.emit_diagnostics(&guard);
+                guard.clone()
+            }
+            CoreCommand::SyncSaveNow => {
+                let gid = {
+                    let guard = self.state.read().await;
+                    match &guard.game_status {
+                        GameAttachStatus::Attached { game_id, .. } => game_id.clone(),
+                        _ => "auto".to_string(),
+                    }
+                };
+                self.sync_save_snapshot(&gid).await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::ReloadKnowledgeBase => {
+                let fresh = tokio::task::spawn_blocking(|| {
+                    crate::brain::boss_db::reload_from_disk();
+                    crate::brain::quest_db::reload_from_disk();
+                    crate::brain::item_db::reload_from_disk();
+                    LocalKnowledgeIndex::load_default()
+                })
+                .await
+                .unwrap_or_else(|_| LocalKnowledgeIndex::load_default());
+                let count = fresh.entry_count_for_game("elden_ring");
+                *self.rag_index.write().await = fresh;
+                let mut guard = self.state.write().await;
+                guard.wiki_entry_count = count;
+                guard.mimo_master_personas = list_available_master_persona_ids();
+                guard.fish_voice_options = list_fish_voice_options_by_persona();
+                guard.env_health = compute_environment_health(&guard);
+                guard.clone()
+            }
+            CoreCommand::LaunchEldenRingMod => {
+                let (already_attached, configured) = {
+                    let guard = self.state.read().await;
+                    let attached = matches!(
+                        guard.game_status,
+                        GameAttachStatus::Attached { ref game_id, .. } if game_id == "elden_ring"
+                    );
+                    (
+                        attached,
+                        guard
+                            .advanced_settings
+                            .save
+                            .elden_ring_mod_launcher_path
+                            .clone(),
+                    )
+                };
+                if already_attached {
+                    let mut guard = self.state.write().await;
+                    guard.last_launcher_notice =
+                        Some("《艾尔登法环》已在运行中，无需重复启动。".to_string());
+                    return Ok(guard.clone());
+                }
+
+                let launcher_path = resolve_mod_launcher_path(&configured);
+                let result =
+                    tokio::task::spawn_blocking(move || spawn_mod_launcher(&launcher_path)).await;
+                let mut guard = self.state.write().await;
+                guard.last_launcher_notice = Some(match result {
+                    Ok(Ok(())) => {
+                        "已提交离线启动请求。进入游戏后，主台显示「实时遥测」即代表 Mod 已接通。"
+                            .to_string()
+                    }
+                    Ok(Err(msg)) => msg,
+                    Err(err) => format!("启动任务异常：{}", err),
+                });
+                guard.clone()
+            }
+            CoreCommand::ProbeLocalAsr => {
+                let status = crate::audio::local_asr::probe();
+                let mut guard = self.state.write().await;
+                guard.local_asr = status;
+                guard.env_health = compute_environment_health(&guard);
+                guard.clone()
+            }
+            CoreCommand::GetSnapshotStatus => {
+                let (api_cfg, tone) = {
+                    let guard = self.state.read().await;
+                    (
+                        guard.advanced_settings.api.clone(),
+                        guard.persona_config.tone.clone(),
+                    )
+                };
+                let (cached, total) =
+                    tokio::task::spawn_blocking(move || compute_prewarm_progress(&api_cfg, &tone))
+                        .await
+                        .unwrap_or((0, 0));
+                let mut guard = self.state.write().await;
+                guard.mimo_master_personas = list_available_master_persona_ids();
+                guard.fish_voice_options = list_fish_voice_options_by_persona();
+                guard.prewarm_cached_count = cached;
+                guard.prewarm_total_count = total;
+                guard.local_asr = crate::audio::local_asr::current_status();
+                guard.env_health = compute_environment_health(&guard);
+                guard.clone()
+            }
+        };
+        Ok(snapshot)
+    }
+
+    async fn interrupt_active_speech(&self) {
+        self.cancel_active_reply();
+        self.finish_speech_interrupt().await;
+    }
+
+    fn cancel_active_reply(&self) {
+        self.speech_generation.fetch_add(1, Ordering::SeqCst);
+        self.proactive_speech_generation.store(0, Ordering::Release);
+        self.mic_flags
+            .suppress_auto_vad
+            .store(false, Ordering::Relaxed);
+        self.tts.stop_now();
+        self.qa_interrupts.send_replace(());
+    }
+
+    async fn finish_speech_interrupt(&self) {
+        self.ducker.lock().await.restore();
+
+        let mut guard = self.state.write().await;
+        guard.voice_phase = if guard.running {
+            VoicePhase::Listening
+        } else {
+            VoicePhase::Idle
+        };
+        let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+            phase: VoicePhase::Interrupted,
+            mic_level: guard.mic_level,
+        });
+    }
+
+    async fn reset_to_listening(&self) {
+        let mut guard = self.state.write().await;
+        guard.voice_phase = if guard.running {
+            VoicePhase::Listening
+        } else {
+            VoicePhase::Idle
+        };
+        let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+            phase: guard.voice_phase.clone(),
+            mic_level: guard.mic_level,
+        });
+    }
+}
+
+fn command_failure(code: &'static str, err: String) -> &'static str {
+    warn!(code, error = %err, "core command failed");
+    code
+}
+
+async fn allow_debounced(slot: &Mutex<Option<Instant>>, cooldown_secs: u64) -> bool {
+    let now = Instant::now();
+    let mut guard = slot.lock().await;
+    let ok = guard
+        .map(|t| now.duration_since(t) >= Duration::from_secs(cooldown_secs))
+        .unwrap_or(true);
+    if ok {
+        *guard = Some(now);
+    }
+    ok
+}
+
+fn proactive_voice_ready(
+    status: &SnapshotStatus,
+    mic: &MicRuntimeFlags,
+    qa_in_flight: bool,
+) -> bool {
+    status.running
+        && (matches!(&status.game_status, GameAttachStatus::Attached { game_id, display_name, .. }
+            if game_id == "elden_ring" || is_wuthering_waves(game_id) || is_wuthering_waves(display_name))
+            || (status.game_status == GameAttachStatus::NoGame
+                && foreground_wuthering_cloud_pid().is_some()))
+        && status.voice_phase == VoicePhase::Listening
+        && !qa_in_flight
+        && !mic.recording.load(Ordering::Acquire)
+        && !mic.ptt_held.load(Ordering::Relaxed)
+        && !(status.coop_voice_active && status.audio_config.auto_protect_coop_voice)
+}
+
+fn pickup_item(
+    pickup: &crate::telemetry::EquipmentPickup,
+) -> Option<crate::brain::item_db::ItemEntry> {
+    let item_db = crate::brain::item_db::item_by_param_id;
+    let base_id = crate::telemetry::equipment_announce_key(pickup.category, pickup.item_id);
+    item_db(pickup.item_id, pickup.category).or_else(|| {
+        (base_id != pickup.item_id)
+            .then(|| item_db(base_id, pickup.category))
+            .flatten()
+    })
+}
+
+/// Only follow an explicit reference to the pickup, not generic words like "it" or "weapon".
+fn question_touches_pickup(question: &str) -> bool {
+    ["刚捡", "刚拿到", "刚拾取", "刚获得", "刚得到"]
+        .iter()
+        .any(|cue| question.contains(cue))
+        && ["讲讲", "介绍", "作用", "什么用", "好用", "怎么样", "是什么"]
+            .iter()
+            .any(|cue| question.contains(cue))
+}
+
+fn detect_boss_defeated(
+    prev: Option<&(String, f32)>,
+    cur_boss: Option<&str>,
+    cur_ratio: Option<f32>,
+    player_hp: Option<i32>,
+) -> Option<String> {
+    if player_hp.unwrap_or(1) <= 0 {
+        return None;
+    }
+    let (prev_name, prev_ratio) = prev?;
+    if let (Some(name), Some(ratio)) = (cur_boss, cur_ratio) {
+        if name == prev_name && *prev_ratio > 0.0 && ratio <= 0.001 {
+            return Some(prev_name.clone());
+        }
+        return None;
+    }
+    if cur_boss.is_none() && *prev_ratio <= 0.25 {
+        return Some(prev_name.clone());
+    }
+    None
+}
+
+fn detect_newly_discovered_grace(
+    prev: &HashMap<i32, bool>,
+    graces: &[crate::telemetry::NearbyGraceInfo],
+) -> Option<String> {
+    graces
+        .iter()
+        .find(|g| g.discovered && prev.get(&g.text_id) == Some(&false))
+        .map(|g| g.name.clone())
+}
+
+fn detect_low_hp_edge(prev_hp: Option<i32>, cur_hp: Option<i32>, max_hp: Option<i32>) -> bool {
+    let (Some(prev), Some(cur), Some(max)) = (prev_hp, cur_hp, max_hp) else {
+        return false;
+    };
+    if cur <= 0 || max <= 0 {
+        return false;
+    }
+    let threshold = (max as f32 * 0.28).round() as i32;
+    prev > threshold && cur <= threshold
+}
+
+fn detect_telemetry_death(prev_hp: Option<i32>, cur_hp: Option<i32>, max_hp: Option<i32>) -> bool {
+    prev_hp.unwrap_or(0) > 0 && cur_hp == Some(0) && max_hp.unwrap_or(0) > 0
+}
+
+fn detect_rune_recovery(prev: Option<(u32, u32)>, cur: Option<(u32, u32)>) -> Option<u32> {
+    let (prev_count, prev_mem) = prev?;
+    let (cur_count, cur_mem) = cur?;
+    if cur_count <= prev_count {
+        return None;
+    }
+    let delta_count = cur_count - prev_count;
+    let delta_mem = cur_mem.saturating_sub(prev_mem);
+    if delta_count > delta_mem {
+        Some(delta_count - delta_mem)
+    } else {
+        None
+    }
+}
+
+fn compute_environment_health(guard: &SnapshotStatus) -> EnvironmentHealthReport {
+    let launcher_path =
+        resolve_mod_launcher_path(&guard.advanced_settings.save.elden_ring_mod_launcher_path);
+    let mod_launcher_ready = mod_engine_files_present(&launcher_path);
+    let mod_dll_ready = mod_launcher_has_dll(&launcher_path);
+    EnvironmentHealthReport {
+        api_key_ready: guard.advanced_settings.api.api_key_configured,
+        mod_launcher_ready,
+        mod_dll_ready,
+        telemetry_live: guard.live_telemetry.is_some(),
+        save_synced: guard.save_summary.is_some(),
+        voice_cache_ready: guard.prewarm_cached_count > 0,
+        boss_db_count: crate::brain::boss_db::boss_counter_count(),
+        quest_db_count: crate::brain::quest_db::questline_count(),
+        item_db_count: crate::brain::item_db::item_db_count(),
+    }
+}
+
+impl JarvisRuntime {
+    async fn prune_spatial_history_on_region_change(&self) {
+        let mut status = self.state.write().await;
+        let mut memory = self.conversation.lock().await;
+        memory.invalidate_live_context();
+        self.update_conversation_count(&mut status, &memory);
+    }
+}
+
+fn is_spatial_or_local_turn(question: &str, answer: &str) -> bool {
+    if is_location_question(question) || is_exploration_question(question) {
+        return true;
+    }
+    const SPATIAL_MARKERS: &[&str] = &[
+        "附近",
+        "前面",
+        "左边",
+        "右边",
+        "这里",
+        "这儿",
+        "赐福",
+        "大树守卫",
+        "门后",
+        "怎么进去",
+        "往哪走",
+        "藏着",
+        "正门",
+        "台阶",
+        "草坡",
+        "地牢",
+    ];
+    SPATIAL_MARKERS
+        .iter()
+        .any(|kw| question.contains(kw) || answer.contains(kw))
+}
+
+fn telemetry_region_changed(
+    prev: &Option<crate::telemetry::LiveTelemetrySnapshot>,
+    next: &Option<crate::telemetry::LiveTelemetrySnapshot>,
+) -> bool {
+    match (
+        prev.as_ref().and_then(|t| t.region_name.as_deref()),
+        next.as_ref().and_then(|t| t.region_name.as_deref()),
+    ) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
+}
+
+const DEFAULT_ELDEN_RING_MOD_LAUNCHER: &str = r"D:\ModEngine-2.1.0.0-win64\launchmod_eldenring.bat";
+
+fn resolve_mod_launcher_path(configured: &str) -> std::path::PathBuf {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        std::path::PathBuf::from(DEFAULT_ELDEN_RING_MOD_LAUNCHER)
+    } else {
+        std::path::PathBuf::from(trimmed)
+    }
+}
+
+fn mod_engine_files_present(path: &std::path::Path) -> bool {
+    path.is_absolute()
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("launchmod_eldenring.bat"))
+        && path.is_file()
+        && path.parent().is_some_and(|dir| {
+            dir.join("modengine2_launcher.exe").is_file()
+                && dir.join("config_eldenring.toml").is_file()
+        })
+}
+
+fn mod_launcher_has_dll(path: &std::path::Path) -> bool {
+    path.parent()
+        .is_some_and(|dir| dir.join("gamemate_er_telemetry.dll").is_file())
+}
+
+fn spawn_mod_launcher(path: &std::path::Path) -> Result<(), String> {
+    if !mod_engine_files_present(path) {
+        return Err("未找到启动脚本或完整的 Mod Engine 2 文件。请在「游戏启动台 → 安装与配置 Mod」重新选择脚本。".into());
+    }
+    if !mod_launcher_has_dll(path) {
+        return Err("缺少法环离线伴随 Mod。请按安装说明把 DLL 放进启动脚本所在文件夹。".into());
+    }
+    if !crate::watcher::enumerate_processes()
+        .iter()
+        .any(|(_, name)| name.eq_ignore_ascii_case("steam.exe"))
+    {
+        return Err("请先打开并登录 Steam，再启动离线伴随。".into());
+    }
+    let parent = path.parent().ok_or("启动脚本缺少所在目录。")?;
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.args(["/D", "/C", "launchmod_eldenring.bat"])
+        .current_dir(parent);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("启动 ModEngine 2 失败：{}", err))
+}
