@@ -118,14 +118,22 @@ impl ConversationMemory {
     }
 
     pub(crate) fn casual_history(&self, scope: &ConversationScope) -> Vec<ChatTurn> {
+        let mut context: Vec<_> = self.casual_turns(scope)
+            .map(|turn| ChatTurn { user: turn.question.clone(), assistant: turn.answer.clone() })
+            .collect();
+        context.reverse();
+        context
+    }
+
+    fn casual_turns<'a>(&'a self, scope: &'a ConversationScope) -> impl Iterator<Item = &'a SavedTurn> {
         let mut remaining = CASUAL_CONTEXT_CHARS;
-        let mut context: Vec<_> = self.turns.iter().rev()
-            .filter(|turn| turn.topic == self.active_topic && turn.scope.tone == scope.tone
+        self.turns.iter().rev()
+            .filter(move |turn| turn.topic == self.active_topic && turn.scope.tone == scope.tone
                 && turn.casual.unwrap_or(&turn.scope == scope)
                 && !turn.requires_live_context && !turn.refused
                 && turn.news_references.is_empty())
             .take(CASUAL_CONTEXT_TURNS)
-            .take_while(|turn| {
+            .take_while(move |turn| {
                 let size = turn.question.chars().count() + turn.answer.chars().count();
                 if size > remaining {
                     return false;
@@ -133,10 +141,6 @@ impl ConversationMemory {
                 remaining -= size;
                 true
             })
-            .map(|turn| ChatTurn { user: turn.question.clone(), assistant: turn.answer.clone() })
-            .collect();
-        context.reverse();
-        context
     }
 
     /// Narrative pronouns must not revive a named character from an old saved conversation.
@@ -162,6 +166,7 @@ impl ConversationMemory {
             .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope))
             .take(CONTEXT_TURNS)
             .count()
+            .max(self.casual_turns(scope).count())
     }
 
     /// Only scoped, recent turns with attached citations can supply reusable factual evidence.
@@ -452,6 +457,8 @@ mod tests {
             memory.record_with_context(game.clone(), &record(n), false, true).unwrap();
         }
         assert_eq!(memory.casual_history(&game).len(), 8);
+        assert_eq!(memory.turn_count(&game), 8);
+        assert_eq!(memory.history(&game).len(), 4);
         let mut long = record(15);
         long.question = "甲".repeat(3_000);
         long.answer = "乙".repeat(3_000);

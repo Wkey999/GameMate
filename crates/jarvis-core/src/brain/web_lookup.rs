@@ -894,6 +894,25 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "uses the configured DeepSeek Search & Fetch key"]
+    async fn named_major_latest_results_live_lookup_returns_public_sources() {
+        let question = "哎，帮我看看新加坡 majorjor最新的战况。";
+        let event = super::super::search::resolve_esports_fact(question, []).unwrap();
+        let api = crate::secrets::load_persisted_state().advanced_settings.api;
+        let response = search_deepseek(
+            question.to_owned(),
+            Vec::new(),
+            event.event_search_terms(),
+            None,
+            None,
+            LookupPurpose::Required,
+            api.base_url,
+        ).await.expect("live Major lookup failed").expect("no Major answer");
+        assert!(!response.sources.is_empty());
+        println!("{} | {:?}", response.answer, response.sources.iter().map(|source| &source.url).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the configured DeepSeek Search & Fetch key"]
     async fn wuthering_named_character_chain_live() {
         let config = crate::secrets::load_persisted_state().advanced_settings.api;
         for (question, cue) in [

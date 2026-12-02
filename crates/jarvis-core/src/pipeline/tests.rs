@@ -73,6 +73,26 @@ async fn spoken_stage_result_and_retry_reach_search_with_the_same_event_and_stag
     }
 }
 
+#[tokio::test]
+async fn direct_major_results_and_scoped_result_followups_dispatch_with_auto_lookup() {
+    for (prior, spoken) in [
+        (vec![], "哎，帮我看看新加坡 majorjor最新的战况。"),
+        (vec![], "新加坡 Major 最新赛果"),
+        (vec!["我说的是 PGL 新加坡 Major"], "那最新战况呢？"),
+    ] {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(), "离线赛事查证样例", true, GameAttachStatus::NoGame, None,
+        ).await;
+        seed_lore_history(&runtime, &prior, now_epoch_ms()).await;
+        execute_voice_question(&runtime, spoken).await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{spoken}");
+        assert_eq!(calls[0].event_terms, Some("PGL Singapore Major 2026 CS2"));
+        assert!(matches!(calls[0].purpose, crate::brain::web_lookup::LookupPurpose::Required));
+    }
+}
+
 fn lookup_test_call(question: &str) -> SearchCall {
     SearchCall {
         question: question.to_owned(),

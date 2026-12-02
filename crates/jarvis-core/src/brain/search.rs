@@ -178,7 +178,11 @@ impl EsportsContext {
         let intent = if lvg && text.contains("还在打") {
             Some(EsportsIntent::TeamStatus)
         } else {
-            esports_intent(&text)
+            esports_intent(&text).or_else(|| {
+                let scoped_results = (named_edition.is_some() && asks_for_match_results(&text))
+                    || (self.edition.is_some() && is_match_results_followup(&text));
+                (!lvg && scoped_results).then_some(EsportsIntent::Other)
+            })
         };
         let lookup_followup = is_news_lookup_followup(&text)
             || (self.edition.is_some() && self.intent == Some(EsportsIntent::Other)
@@ -656,10 +660,24 @@ pub(super) fn mentions_lynn_vision(text: &str) -> bool {
 }
 
 fn asks_for_match_results(text: &str) -> bool {
-    ["战绩", "战果", "赛果", "比分", "比赛结果", "战况", "战过怎么样", "赢了吗", "输了吗",
+    ["战绩", "战果", "赛果", "赛况", "比分", "比赛结果", "战况", "战过怎么样", "赢了吗", "输了吗",
         "打得怎么样", "打的怎么样", "打得怎样", "打的怎样", "打怎么样", "打得如何", "打的如何"]
         .iter()
         .any(|cue| text.contains(cue))
+}
+
+fn is_match_results_followup(text: &str) -> bool {
+    let text = text.trim_end_matches(['。', '！', '!', '？', '?', '呢', '啊', '呀']);
+    let text = ["那这届", "这届", "本届", "那"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text)
+        .trim_start_matches([' ', '，', ',']);
+    matches!(
+        text,
+        "最新战况" | "最新的战况" | "最新赛果" | "最新的赛果" | "赛况怎么样了"
+            | "战况怎么样了" | "比分是多少" | "打得怎么样了" | "打的怎么样了"
+    )
 }
 
 fn asks_for_recent_lvg_form(text: &str) -> bool {
