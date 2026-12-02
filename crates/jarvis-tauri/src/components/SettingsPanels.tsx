@@ -160,7 +160,7 @@ export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotic
         <Divider />
         <Heading level={4}>{ABOUT_CONTENT.storyHeading}</Heading>
         {ABOUT_CONTENT.storyParagraphs.map((paragraph, index) => (
-          <Text key={index} as="p" size="sm" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
+          <Text key={index} as="p" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
         ))}
         <span
           style={{ position: 'relative', display: 'inline-block', width: 'fit-content' }}
@@ -181,6 +181,7 @@ export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotic
                 bottom: 'calc(100% + 10px)',
                 left: 0,
                 zIndex: 30,
+                width: 300,
                 filter: 'drop-shadow(0 6px 16px rgba(0, 0, 0, 0.25))',
               }}
             >
@@ -189,11 +190,11 @@ export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotic
                   <img
                     src={sponsorQr}
                     alt={ABOUT_CONTENT.sponsorQrAlt}
-                    width={168}
+                    width={180}
                     style={{ borderRadius: 10, display: 'block' }}
                   />
                   {ABOUT_CONTENT.sponsorLines.map((line, index) => (
-                    <Text key={index} size="sm" style={{ whiteSpace: 'pre-wrap' }}>{line}</Text>
+                    <Text key={index} size="sm" style={{ whiteSpace: 'pre-wrap', textAlign: 'center' }}>{line}</Text>
                   ))}
                 </VStack>
               </Card>
@@ -203,7 +204,7 @@ export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotic
         <Divider />
         <Heading level={4}>{ABOUT_CONTENT.creditsHeading}</Heading>
         {ABOUT_CONTENT.creditsParagraphs.map((paragraph, index) => (
-          <Text key={index} as="p" size="sm" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
+          <Text key={index} as="p" style={{ whiteSpace: 'pre-wrap' }}>{paragraph}</Text>
         ))}
         <Divider />
         <Text type="supporting" size="sm">{ABOUT_CONTENT.footerNote}</Text>
