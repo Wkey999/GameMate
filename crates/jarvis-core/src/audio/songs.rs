@@ -102,9 +102,17 @@ fn candidate_song_dirs() -> Vec<PathBuf> {
 }
 
 fn read_song_catalog_in_dir(dir: &Path) -> Option<SongCatalog> {
+    read_song_catalog_status(dir).ok().flatten()
+}
+
+fn read_song_catalog_status(dir: &Path) -> Result<Option<SongCatalog>, String> {
     let path = dir.join("songs.json");
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<SongCatalog>(&raw).ok()
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw).map(Some)
+            .map_err(|e| format!("{}：songs.json 解析失败：{e}", dir.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}：songs.json 无法读取：{e}", dir.display())),
+    }
 }
 
 pub fn default_user_song_dir() -> Option<PathBuf> {
@@ -293,6 +301,10 @@ fn library_entries(dir: &Path) -> Option<Vec<SongEntry>> {
     if let Some(catalog) = read_song_catalog_in_dir(dir) {
         return Some(catalog.songs);
     }
+    filename_entries(dir)
+}
+
+fn filename_entries(dir: &Path) -> Option<Vec<SongEntry>> {
     let mut paths: Vec<_> = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
     paths.sort();
     let songs: Vec<_> = paths.into_iter().filter_map(|path| {
@@ -315,16 +327,38 @@ pub fn inspect_local_song_library(tone: &PersonaTone) -> LocalSongLibraryInfo {
 pub(crate) fn inspect_local_song_library_in_dirs(
     dirs: &[PathBuf], default_dir: Option<&Path>, tone: &PersonaTone,
 ) -> LocalSongLibraryInfo {
-    let active = dirs.iter().find_map(|dir| library_entries(dir).map(|entries| (dir, entries)));
+    let mut active = None;
     let mut info = LocalSongLibraryInfo {
         active_dir: None,
         default_dir: default_dir.map(|d| d.to_string_lossy().into_owned()),
         catalog_exists: false,
+        catalog_error: None,
+        fallback_filename_mode: true,
         songs: Vec::new(),
     };
-    if let Some((dir, entries)) = active {
+    // Keep the first broken higher-priority catalog visible even if a later library works.
+    for dir in dirs {
+        let (entries, filename_mode) = match read_song_catalog_status(dir) {
+            Ok(Some(catalog)) => (Some(catalog.songs), false),
+            Ok(None) => (filename_entries(dir), true),
+            Err(error) => {
+                if info.catalog_error.is_none() {
+                    info.catalog_error = Some(error);
+                    info.active_dir = Some(dir.to_string_lossy().into_owned());
+                    info.catalog_exists = true;
+                }
+                (filename_entries(dir), true)
+            }
+        };
+        if let Some(entries) = entries {
+            active = Some((dir, entries, filename_mode));
+            break;
+        }
+    }
+    if let Some((dir, entries, filename_mode)) = active {
         info.active_dir = Some(dir.to_string_lossy().into_owned());
         info.catalog_exists = dir.join("songs.json").exists();
+        info.fallback_filename_mode = filename_mode || info.catalog_error.is_some();
         info.songs = entries.into_iter().map(|entry| {
             let audio = resolve_entry_audio_in_dir(dir, &entry, tone);
             let expected = entry.persona_files.get(tone.as_id())
@@ -346,7 +380,7 @@ pub(crate) fn inspect_local_song_library_in_dirs(
             }
         }).collect();
     } else {
-        info.catalog_exists = default_dir.is_some_and(|d| d.join("songs.json").exists());
+        info.catalog_exists |= default_dir.is_some_and(|d| d.join("songs.json").exists());
     }
     info
 }
@@ -1033,6 +1067,70 @@ mod tests {
     }
 
     #[test]
+    fn damaged_catalog_reports_filename_fallback_and_preserves_original() {
+        let dir = temp_song_dir("damaged_status");
+        let tone = PersonaTone::PureTool;
+        // Invalid JSON and unreadable UTF-8 both preserve the user's bytes.
+        for original in [b"{broken".as_slice(), &[0xff, 0xfe]] {
+            fs::write(dir.join("songs.json"), original).unwrap();
+            let empty = inspect_local_song_library_in_dirs(&[dir.clone()], Some(&dir), &tone);
+            assert!(empty.catalog_exists);
+            assert!(empty.fallback_filename_mode);
+            let error = empty.catalog_error.unwrap();
+            assert!(error.contains(dir.to_str().unwrap()));
+            assert!(error.contains("songs.json"));
+            assert!(empty.songs.is_empty());
+            write_fake_mp3(&dir, "track.mp3");
+            let info = inspect_local_song_library_in_dirs(&[dir.clone()], Some(&dir), &tone);
+            assert!(info.catalog_error.is_some());
+            assert!(info.fallback_filename_mode);
+            assert_eq!(info.songs[0].title, "track");
+            assert!(info.songs[0].audio_ready);
+            assert!(!ensure_song_dir_and_template_in(&dir).unwrap().1);
+            assert!(upsert_local_song_entry_in_dir(song_upsert_request(), &tone, &dir).is_err());
+            assert!(delete_local_song_entry_in_dir("track", &tone, &dir).is_err());
+            assert_eq!(fs::read(dir.join("songs.json")).unwrap(), original);
+            fs::remove_file(dir.join("track.mp3")).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn earlier_broken_catalog_remains_visible_when_later_library_loads() {
+        let first = temp_song_dir("broken_priority");
+        let second = temp_song_dir("working_priority");
+        fs::write(first.join("songs.json"), "{").unwrap();
+        ensure_song_dir_and_template_in(&second).unwrap();
+        let info = inspect_local_song_library_in_dirs(
+            &[first.clone(), second.clone()], Some(&second), &PersonaTone::PureTool,
+        );
+        assert!(info.catalog_error.unwrap().contains(first.to_str().unwrap()));
+        assert!(info.fallback_filename_mode);
+        assert_eq!(info.active_dir, Some(second.to_string_lossy().into_owned()));
+        assert_eq!(info.songs.len(), 2);
+        fs::remove_dir_all(first).unwrap();
+        fs::remove_dir_all(second).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_catalog_reports_read_failure_without_overwriting() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_song_dir("locked_status");
+        let original = b"{\"songs\":[]}";
+        fs::write(dir.join("songs.json"), original).unwrap();
+        let locked = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("songs.json")).unwrap();
+        let info = inspect_local_song_library_in_dirs(&[dir.clone()], Some(&dir), &PersonaTone::PureTool);
+        assert!(info.catalog_error.unwrap().contains("无法读取"));
+        assert!(info.fallback_filename_mode);
+        assert!(info.catalog_exists);
+        assert!(!ensure_song_dir_and_template_in(&dir).unwrap().1);
+        drop(locked);
+        assert_eq!(fs::read(dir.join("songs.json")).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn studio_template_is_visible_and_never_overwrites_existing_catalog() {
         let dir = temp_song_dir("studio_template");
         assert!(ensure_song_dir_and_template_in(&dir).unwrap().1);
@@ -1040,6 +1138,8 @@ mod tests {
         let info = inspect_local_song_library_in_dirs(&[dir.clone()], Some(&dir), &PersonaTone::ThanosBro);
         assert_eq!(info.active_dir, info.default_dir);
         assert!(info.catalog_exists);
+        assert!(info.catalog_error.is_none());
+        assert!(!info.fallback_filename_mode);
         assert_eq!(info.songs.len(), 2);
         assert!(info.songs.iter().all(|s| !s.audio_ready && s.resolved_file_name.is_none()));
         assert_eq!(info.songs[0].expected_file_name.as_deref(), Some("365_miles.mp3"));
@@ -1079,6 +1179,8 @@ mod tests {
         fs::remove_file(second.join("songs.json")).unwrap();
         let bare = inspect_local_song_library_in_dirs(&[second.clone()], None, &tone);
         assert!(!bare.catalog_exists);
+        assert!(bare.catalog_error.is_none());
+        assert!(bare.fallback_filename_mode);
         assert!(bare.songs[0].audio_ready);
         assert!(resolve_local_song_by_id_in_dirs(&[second.clone()], "RAIN_LOVE", &tone).is_some());
         for dir in dirs { fs::remove_dir_all(dir).unwrap(); }

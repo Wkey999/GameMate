@@ -86,7 +86,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
 
-const EMPTY_SONG_LIBRARY: LocalSongLibraryInfo = { active_dir: null, default_dir: null, catalog_exists: false, songs: [] };
+const EMPTY_SONG_LIBRARY: LocalSongLibraryInfo = { active_dir: null, default_dir: null, catalog_exists: false, catalog_error: null, fallback_filename_mode: false, songs: [] };
 
 export async function inspectLocalSongs(): Promise<LocalSongLibraryInfo> {
   return isTauri() ? invoke('inspect_local_songs') : structuredClone(EMPTY_SONG_LIBRARY);

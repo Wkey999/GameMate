@@ -649,9 +649,46 @@ impl JarvisRuntime {
                 if let Some(song) = song {
                     let title = song.title.clone();
                     self.yield_proactive_speech_to_player().await;
-                    self.play_local_song_with_ducking(song).await;
-                    self.set_tts_notice(Some(format!("正在试听本地歌曲：{title}")))
-                        .await;
+                    let speech_gen = self.begin_speaking_with_ducking().await;
+                    self.tts.stop_bgm();
+                    let tts = Arc::clone(&self.tts);
+                    let play_gen = tts.playback_generation();
+                    // Unlike automatic songs, preview must return the actual player result.
+                    // A SAPI fallback (with empty text) cannot count as song playback.
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        tts.play_prepared_audio(crate::audio::PreparedTtsAudio {
+                            path: Some(song.path),
+                            is_wav: song.is_wav,
+                            engine_label: format!("本地真唱曲库({})", song.title),
+                            voice_used: song.id,
+                            persistent: true,
+                            fallback_est_ms: 45_000,
+                            cleaned_text: String::new(),
+                            fallback_reason: None,
+                        }, Some(play_gen))
+                    }).await;
+                    if self.speech_generation.load(Ordering::SeqCst) == speech_gen {
+                        match outcome {
+                            Ok(outcome) if outcome.fallback_reason.is_none()
+                                && outcome.playback_started_at.is_some() => {
+                                self.set_tts_notice(Some(format!("正在试听本地歌曲：{title}"))).await;
+                                let runtime = self.clone();
+                                tokio::spawn(async move {
+                                    speech::sleep_unless_cancelled(
+                                        &runtime.speech_generation, speech_gen,
+                                        (outcome.duration_ms + 300).clamp(1_000, 420_000),
+                                    ).await;
+                                    runtime.finish_speaking_if_current(speech_gen).await;
+                                });
+                            }
+                            _ => {
+                                self.set_tts_notice(Some(format!(
+                                    "无法试听 {title}：音频播放失败，文件可能已移除、损坏或格式不受支持，请刷新歌单。"
+                                ))).await;
+                                self.finish_speaking_if_current(speech_gen).await;
+                            }
+                        }
+                    }
                 } else {
                     self.set_tts_notice(Some(format!(
                         "无法试听 {song_id}：未找到可用的本地 MP3 / WAV 文件，请刷新歌单。"

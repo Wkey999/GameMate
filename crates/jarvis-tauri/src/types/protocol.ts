@@ -60,6 +60,8 @@ export interface LocalSongLibraryInfo {
   active_dir: string | null;
   default_dir: string | null;
   catalog_exists: boolean;
+  catalog_error: string | null;
+  fallback_filename_mode: boolean;
   songs: LocalSongSummary[];
 }
 
