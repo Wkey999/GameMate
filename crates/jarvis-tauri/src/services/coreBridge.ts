@@ -4,6 +4,7 @@ import { isTauri } from '../theme/native';
 import type {
   AppUpdateInfo,
   LocalSongLibraryInfo,
+  LocalSongUpsertRequest,
   ConversationArchive,
   CoreCommand,
   CoreEvent,
@@ -97,6 +98,21 @@ export async function openLocalSongsDir(): Promise<string> {
 
 export async function initLocalSongsTemplate(): Promise<LocalSongLibraryInfo> {
   return isTauri() ? invoke('init_local_songs_template') : structuredClone(EMPTY_SONG_LIBRARY);
+}
+
+export async function pickAndImportLocalSongAudio(): Promise<string | null> {
+  if (!isTauri()) throw new Error('请在 Windows 桌面端选择并导入本地 MP3 / WAV。');
+  return invoke('pick_and_import_local_song_audio');
+}
+
+export async function saveLocalSongEntry(entry: LocalSongUpsertRequest): Promise<LocalSongLibraryInfo> {
+  if (!isTauri()) throw new Error('浏览器预览无法写入歌单，请在桌面端保存曲目。');
+  return invoke('save_local_song_entry', { entry });
+}
+
+export async function deleteLocalSongEntry(songId: string): Promise<LocalSongLibraryInfo> {
+  if (!isTauri()) throw new Error('浏览器预览无法写入歌单，请在桌面端删除曲目。');
+  return invoke('delete_local_song_entry', { songId });
 }
 
 export async function checkAppUpdate(): Promise<AppUpdateInfo> {

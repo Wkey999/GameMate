@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { isTauri } from '../theme/native';
 
 /** 自绘窗口控制按钮（主窗口去掉了系统标题栏，标题栏区域透明以露出材质）。 */
 export function WindowControls() {
@@ -6,11 +8,11 @@ export function WindowControls() {
   const [supported, setSupported] = useState(false);
 
   useEffect(() => {
+    if (!isTauri()) return;
     let unlisten: (() => void) | undefined;
     let active = true;
     void (async () => {
       try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const win = getCurrentWindow();
         const [flag, fn] = await Promise.all([
           win.isMaximized(),
@@ -38,8 +40,8 @@ export function WindowControls() {
   if (!supported) return null;
 
   async function run(action: 'minimize' | 'toggleMaximize' | 'close') {
+    if (!isTauri()) return;
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
       const win = getCurrentWindow();
       if (action === 'minimize') await win.minimize();
       else if (action === 'toggleMaximize') await win.toggleMaximize();
