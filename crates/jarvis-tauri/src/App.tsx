@@ -597,7 +597,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       onLaunchEldenRingMod={handleLaunchEldenRingMod}
       onCheckGameInstallation={handleCheckGameInstallation}
       onTestDeathTease={handleTestDeathTease}
-      onPreviewVoice={handlePreviewPersonaVoice}
+      onPreviewVoice={() => handlePreviewPersonaVoice()}
       onPreviewVoiceFor={handlePreviewPersonaVoice}
       onAskQuestion={handleAskQuestion}
       onHideToTray={handleHideToTray}
