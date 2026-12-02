@@ -3,7 +3,7 @@
 use super::http::{parse_http_url, winhttp_post_bytes};
 use super::search::{
     COLOGNE_SEARCH_CONTEXT, LVG_SEARCH_CONTEXT, SINGAPORE_SEARCH_CONTEXT,
-    format_day, mentions_lynn_vision, mentions_non_cs2_esport,
+    esports_stage, format_day, mentions_lynn_vision, mentions_non_cs2_esport,
 };
 use crate::protocol::NewsReference;
 use crate::secrets::{load_api_key_for_base_url_dpapi, load_registered_api_key};
@@ -158,7 +158,7 @@ struct Document {
     text: String,
 }
 
-fn matches_esports_context(title: &str, body: &str, context: &str) -> bool {
+fn matches_esports_context(title: &str, body: &str, context: &str, stage: Option<&[&str]>) -> bool {
     let locations: &[&str] = match context {
         SINGAPORE_SEARCH_CONTEXT => &["singapore", "新加坡"],
         COLOGNE_SEARCH_CONTEXT => &["cologne", "köln", "科隆"],
@@ -170,6 +170,9 @@ fn matches_esports_context(title: &str, body: &str, context: &str) -> bool {
         return false;
     }
     let text = format!("{title} {}", body.to_ascii_lowercase());
+    if stage.is_some_and(|aliases| !aliases.iter().any(|alias| text.contains(alias))) {
+        return false;
+    }
     if context == LVG_SEARCH_CONTEXT {
         return mentions_lynn_vision(&text);
     }
@@ -180,13 +183,16 @@ fn matches_esports_context(title: &str, body: &str, context: &str) -> bool {
 
 #[test]
 fn esports_source_fallback_rejects_the_wrong_event_and_game() {
-    assert!(matches_esports_context("赛程", "PGL Singapore Major 2026", SINGAPORE_SEARCH_CONTEXT));
-    assert!(!matches_esports_context("2026 科隆 Major", "CS2 赛程", SINGAPORE_SEARCH_CONTEXT));
-    assert!(!matches_esports_context("100T Valorant", "PGL Singapore Major 2026", SINGAPORE_SEARCH_CONTEXT));
-    assert!(!matches_esports_context("旧赛果", "Singapore Major 2019", SINGAPORE_SEARCH_CONTEXT));
-    assert!(matches_esports_context("林视对阵赛果", "CS2", LVG_SEARCH_CONTEXT));
-    assert!(!matches_esports_context("Valorant 周报", "LVG 对阵", LVG_SEARCH_CONTEXT));
-    assert!(!matches_esports_context("另一支队伍的赛果", "CS2", LVG_SEARCH_CONTEXT));
+    assert!(matches_esports_context("赛程", "PGL Singapore Major 2026", SINGAPORE_SEARCH_CONTEXT, None));
+    assert!(!matches_esports_context("2026 科隆 Major", "CS2 赛程", SINGAPORE_SEARCH_CONTEXT, None));
+    assert!(!matches_esports_context("100T Valorant", "PGL Singapore Major 2026", SINGAPORE_SEARCH_CONTEXT, None));
+    assert!(!matches_esports_context("旧赛果", "Singapore Major 2019", SINGAPORE_SEARCH_CONTEXT, None));
+    assert!(matches_esports_context("林视对阵赛果", "CS2", LVG_SEARCH_CONTEXT, None));
+    assert!(!matches_esports_context("Valorant 周报", "LVG 对阵", LVG_SEARCH_CONTEXT, None));
+    assert!(!matches_esports_context("另一支队伍的赛果", "CS2", LVG_SEARCH_CONTEXT, None));
+    let stage = esports_stage("我说的第三阶段打的怎么样了？");
+    assert!(matches_esports_context("阶段战况", "PGL Singapore Major 2026 Stage 3", SINGAPORE_SEARCH_CONTEXT, stage));
+    assert!(!matches_esports_context("阶段战况", "PGL Singapore Major 2026 Stage 2", SINGAPORE_SEARCH_CONTEXT, stage));
 }
 
 struct CancelLookup(Arc<AtomicBool>);
@@ -698,20 +704,16 @@ fn search_and_verify(
     } else {
         &plan.query
     };
+    let stage = event_terms.and_then(|_| esports_stage(&question.to_ascii_lowercase()));
     let anchored = |text: &str| {
-        event_terms.map_or_else(
-            || normalized_search_query(text),
-            |event| {
-                if text
-                    .to_ascii_lowercase()
-                    .contains(&event.to_ascii_lowercase())
-                {
-                    normalized_search_query(text)
-                } else {
-                    normalized_search_query(&format!("{event} {text}"))
-                }
-            },
-        )
+        let lower = text.to_ascii_lowercase();
+        let event = event_terms.filter(|event| !lower.contains(&event.to_ascii_lowercase()));
+        let stage = stage.filter(|aliases| !aliases.iter().any(|alias| lower.contains(alias)));
+        let terms = event.into_iter()
+            .chain(stage.map(|aliases| aliases[0]))
+            .chain(std::iter::once(text))
+            .collect::<Vec<_>>();
+        normalized_search_query(&terms.join(" "))
     };
     let without_site = anchored(planned);
     let query = if npc_guide && !without_site.is_empty() {
@@ -784,7 +786,7 @@ fn search_and_verify(
         return Err(LookupError::NoReadablePages);
     }
     if let Some(context) = event_terms {
-        docs.retain(|doc| matches_esports_context(&doc.source.title, &doc.text, context));
+        docs.retain(|doc| matches_esports_context(&doc.source.title, &doc.text, context, stage));
         if docs.is_empty() {
             return Err(LookupError::NoEvidence);
         }

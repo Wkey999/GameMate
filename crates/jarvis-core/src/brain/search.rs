@@ -78,6 +78,10 @@ pub(super) const COLOGNE_SEARCH_CONTEXT: &str = "IEM Cologne Major 2026 CS2";
 pub(super) const LVG_SEARCH_CONTEXT: &str = "Lynn Vision LVG CS2";
 
 impl NewsTopic {
+    pub(crate) fn is_esports_match_details(self) -> bool {
+        matches!(self, Self::Esports(EsportsFact::MatchDetails(_)))
+    }
+
     pub(crate) fn event_search_terms(self) -> Option<&'static str> {
         match self {
             Self::MajorOverview(MajorEdition::Singapore2026)
@@ -176,7 +180,9 @@ impl EsportsContext {
         } else {
             esports_intent(&text)
         };
-        let lookup_followup = is_news_lookup_followup(&text);
+        let lookup_followup = is_news_lookup_followup(&text)
+            || (self.edition.is_some() && self.intent == Some(EsportsIntent::Other)
+                && is_esports_retry_request(&text));
 
         if mentions_non_cs2_esport(corrected_subject)
             || (!esports && !(self.active && (intent.is_some() || lookup_followup)))
@@ -278,7 +284,11 @@ pub fn asks_for_unverified_game_fact(text: &str) -> bool {
 }
 
 fn esports_intent(text: &str) -> Option<EsportsIntent> {
-    if contains_any(text, &["淘汰", "晋级", "出线", "出局", "进下一阶段"]) {
+    if esports_stage(text).is_some() && (asks_for_match_results(text)
+        || contains_any(text, &["赛况", "谁赢", "谁输", "出线", "晋级", "淘汰", "对阵", "赛程", "什么时候", "呢"]))
+    {
+        Some(EsportsIntent::Other)
+    } else if contains_any(text, &["淘汰", "晋级", "出线", "出局", "进下一阶段"]) {
         Some(EsportsIntent::TeamStatus)
     } else if contains_any(text, &["世界第一", "全球第一", "世界排名", "全球排名", "vrs榜", "vrs 排名"]) {
         Some(EsportsIntent::GlobalRanking)
@@ -291,6 +301,21 @@ fn esports_intent(text: &str) -> Option<EsportsIntent> {
     } else {
         None
     }
+}
+
+pub(super) fn esports_stage(text: &str) -> Option<&'static [&'static str]> {
+    const STAGES: &[&[&str]] = &[
+        &["stage 1", "stage one", "first stage", "第一阶段", "第1阶段", "第 1 阶段"],
+        &["stage 2", "stage two", "second stage", "第二阶段", "第2阶段", "第 2 阶段"],
+        &["stage 3", "stage three", "third stage", "第三阶段", "第3阶段", "第 3 阶段"],
+    ];
+    STAGES.iter().copied().find(|stage| contains_any(text, stage))
+}
+
+pub(crate) fn is_esports_retry_request(question: &str) -> bool {
+    let text = question.trim().trim_end_matches(['。', '！', '!', '？', '?', '呢', '吧']);
+    let text = text.strip_prefix('你').unwrap_or(text);
+    matches!(text, "怎么又没法查了" | "怎么查不到" | "再查一次" | "再查一下")
 }
 
 fn epoch_seconds() -> u64 {

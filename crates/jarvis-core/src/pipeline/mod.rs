@@ -28,7 +28,7 @@ use crate::brain::http::parse_http_url;
 use crate::brain::rag::{LocalKnowledgeIndex, RagHit, RagSearchResult};
 use crate::brain::search::{
     NewsTopic, WebEvidenceSnippet, asks_for_unverified_game_fact, declined_web_lookup,
-    esports_fact_reply, explicit_news_lookup, game_news_topic, is_news_lookup_followup,
+    esports_fact_reply, explicit_news_lookup, game_news_topic, is_esports_retry_request, is_news_lookup_followup,
     lynn_vision_results_reply, normalize_elden_ring_patch_question, normalize_lvg_lookup,
     official_gta_release_reply, official_patch_reply, resolve_esports_fact,
     search_recent_game_news, search_whitelisted_guides,

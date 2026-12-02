@@ -1893,7 +1893,7 @@ impl JarvisRuntime {
         let previous_news_question = history
             .iter()
             .rev()
-            .find(|turn| !is_news_lookup_followup(&turn.user))
+            .find(|turn| !is_news_lookup_followup(&turn.user) && !is_esports_retry_request(&turn.user))
             .map(|turn| turn.user.as_str());
         let cleaned_question = normalize_lvg_lookup(&cleaned_question, previous_news_question)
             .unwrap_or(cleaned_question);
@@ -2123,9 +2123,11 @@ impl JarvisRuntime {
                 GameAttachStatus::Attached { game_id, .. }
                     if topic.is_available_while_playing() || (topic.is_elden_ring_announcement() && game_id == "elden_ring")
             ));
-        let explicit_lookup = explicit_news_lookup(&cleaned_question);
         // 否定词表统一由 search.rs 提供，资讯/攻略/通用/鸣潮各入口共用同一份判断。
         let declined_lookup = declined_web_lookup(&cleaned_question);
+        let esports_retry = !declined_lookup && news_topic.is_some_and(NewsTopic::is_esports_match_details)
+            && (is_news_lookup_followup(&cleaned_question) || is_esports_retry_request(&cleaned_question));
+        let explicit_lookup = explicit_news_lookup(&cleaned_question) || esports_retry;
         let wuwa_recent_lookup = wuwa_recent_lookup_decision(
             &cleaned_question,
             explicit_lookup,
@@ -2796,6 +2798,7 @@ impl JarvisRuntime {
                     None
                 };
                 let search_question = match &npc_question {
+                    _ if esports_retry => previous_news_question.unwrap_or(&cleaned_question).to_owned(),
                     _ if event_terms.is_some() => cleaned_question.clone(),
                     _ if lore_question.is_some() => lore_question.clone().unwrap_or_default(),
                     Some(NpcQuestion::Search(query)) => query.clone(),

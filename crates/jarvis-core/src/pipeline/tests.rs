@@ -37,6 +37,42 @@ async fn esports_followup_dispatches_with_the_current_event_and_team_question() 
     assert!(calls[0].question.contains("100T"));
 }
 
+#[tokio::test]
+async fn spoken_stage_result_and_retry_reach_search_with_the_same_event_and_stage() {
+    let event = "我说新加坡 majorr。";
+    let stage = "我说的第三阶段打的怎么样了？";
+    for (prior, spoken, auto) in [
+        (vec![event], stage, true),
+        (vec![event, stage], "你怎么又没法查了？", false),
+        (vec![event, stage], "联网查一下。", false),
+    ] {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(), "同赛事第三阶段查证夹具", auto, GameAttachStatus::NoGame, None,
+        ).await;
+        seed_lore_history(&runtime, &prior, now_epoch_ms()).await;
+        execute_voice_question(&runtime, spoken).await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{spoken}");
+        assert_eq!(calls[0].event_terms, Some("PGL Singapore Major 2026 CS2"));
+        assert!(calls[0].question.contains("第三阶段"), "{spoken}: {}", calls[0].question);
+        assert!(matches!(calls[0].purpose, crate::brain::web_lookup::LookupPurpose::Required));
+    }
+    for (prior, spoken) in [
+        (vec![], "你怎么又没法查了？"),
+        (vec![event, stage], "别联网，再查一次"),
+        (vec![event, stage, "我得去吃饭了"], "你怎么又没法查了？"),
+    ] {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(), "不应触发查证", true, GameAttachStatus::NoGame, None,
+        ).await;
+        seed_lore_history(&runtime, &prior, now_epoch_ms()).await;
+        execute_voice_question(&runtime, spoken).await;
+        assert!(calls.lock().unwrap().is_empty(), "{spoken}");
+    }
+}
+
 fn lookup_test_call(question: &str) -> SearchCall {
     SearchCall {
         question: question.to_owned(),
