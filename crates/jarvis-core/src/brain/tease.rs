@@ -414,15 +414,15 @@ pub fn pick_sample_line(tone: &PersonaTone) -> String {
     }
     match tone {
         PersonaTone::TsundereTease => "哼，本小姐可是有全服最高算力的傲娇搭档，才不是专门等你呢。",
-        PersonaTone::SavageRoast => "哟，这就是你的全部实力？……算了，过来，本小姐教你两招。",
+        PersonaTone::SavageRoast => "哟，来找我闲聊？可以，不过先说好——无聊的话题，本小姐也照单全收。",
         PersonaTone::ThanosBro => "听好了哥们，只要响指没打歪，这局咱肯定能拿下。",
-        PersonaTone::GentleBuddy => "别慌，姐姐见过的场面比你打过的怪还多——交给姐姐，稳着来。",
-        PersonaTone::ClaudeGentle => "放轻松，慢慢来。这一页，我们慢慢读。",
-        PersonaTone::QwenLively => "莫慌，这招姐姐替你理清了——省力着打呢。",
-        PersonaTone::GeminiQuirky => "嘀嘀！本喵的猫耳朵已经竖起来啦——出发吧出发吧！",
-        PersonaTone::GlmFox => "已定位本次任务！第一，听我的；第二，别乱夸。……才、才没有脸红。",
-        PersonaTone::KimiMoon => "嘘……月亮陪着我们呢。慢一点，把这一关读完。",
-        PersonaTone::LlamaSleepy => "哈啊……虽然有点困，但你要出发的话我也会跟上的啦。",
+        PersonaTone::GentleBuddy => "忙完啦？来，姐姐陪你唠会儿——今天过得怎么样？",
+        PersonaTone::ClaudeGentle => "你好呀。今天的烦恼，要像读书一样，一页一页慢慢讲给我听吗？",
+        PersonaTone::QwenLively => "你好呀，我是千问。今天累不累？先歇歇，我陪你聊会儿天呢。",
+        PersonaTone::GeminiQuirky => "本喵报到！今天有没有好玩的事？快讲给我听，我都等不及啦！",
+        PersonaTone::GlmFox => "日程确认：现在是陪聊时间。有事说事，没事……也可以随便说说话。",
+        PersonaTone::KimiMoon => "晚上好……今天累了吧？慢慢说，我在听呢。",
+        PersonaTone::LlamaSleepy => "唔……你来啦。正好，被窝还热着——今天过得怎么样呀……",
         PersonaTone::Custom => "你好，我是你的搭档。准备好就一起出发吧。",
         PersonaTone::PureTool => "语音通道就绪，已切换至精简工具播报模式。",
     }
