@@ -1,0 +1,829 @@
+use super::*;
+
+/// Pure routing policy: file caches and unsupported platforms keep file playback.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FishPlaybackPolicy {
+    pub(super) uses_fish_pcm: bool,
+    pub(super) skip_stop_all_for_bgm: bool,
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn fish_playback_policy(
+    provider: &str,
+    persistent_cache: bool,
+    windows: bool,
+    has_bgm: bool,
+) -> FishPlaybackPolicy {
+    let uses_fish_pcm =
+        windows && !persistent_cache && provider.trim().eq_ignore_ascii_case("fish-tts");
+    FishPlaybackPolicy {
+        uses_fish_pcm,
+        skip_stop_all_for_bgm: uses_fish_pcm && has_bgm,
+    }
+}
+
+pub(super) fn companion_tts_config(
+    mut api: ApiProviderConfig,
+    persona: &crate::protocol::PersonaConfig,
+) -> ApiProviderConfig {
+    if persona.tone == PersonaTone::Custom {
+        if let Some(companion) = &persona.custom_companion {
+            if !api.tts_provider.trim().eq_ignore_ascii_case("fish-tts") {
+                api.tts_provider = "fish-tts".to_string();
+                api.tts_base_url.clear();
+                api.tts_model = "s2.1-pro-free".to_string();
+            }
+            api.character_voice_overrides
+                .insert("custom".to_string(), companion.fish_voice_id.clone());
+        }
+    }
+    api
+}
+
+pub(super) fn make_tts_request_from_config(
+    api_cfg: ApiProviderConfig,
+    tone: PersonaTone,
+    text: &str,
+    persistent_cache: bool,
+) -> TtsSpeakRequest {
+    let is_minimax = api_cfg
+        .tts_provider
+        .trim()
+        .eq_ignore_ascii_case("minimax-tts");
+    let is_mimo = api_cfg.tts_provider.trim().eq_ignore_ascii_case("mimo-tts");
+    let is_fish = api_cfg.tts_provider.trim().eq_ignore_ascii_case("fish-tts");
+    let effective_tts_base_url = if is_minimax || is_mimo || is_fish {
+        api_cfg.tts_base_url.clone()
+    } else if api_cfg.tts_base_url.trim().is_empty() {
+        api_cfg.base_url.clone()
+    } else {
+        api_cfg.tts_base_url.clone()
+    };
+
+    let api_key = match load_tts_api_key_for_provider_dpapi(&api_cfg.tts_provider) {
+        Ok(Some(k)) if !k.trim().is_empty() => Some(k),
+        _ if is_minimax => {
+            if api_cfg.base_url.to_ascii_lowercase().contains("minimax") {
+                load_api_key_for_base_url_dpapi(&api_cfg.base_url)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            }
+        }
+        _ if is_mimo => {
+            if api_cfg.base_url.to_ascii_lowercase().contains("xiaomimimo") {
+                load_api_key_for_base_url_dpapi(&api_cfg.base_url)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            }
+        }
+        _ if is_fish => None,
+        _ if api_cfg.tts_base_url.trim().is_empty() => {
+            load_api_key_for_base_url_dpapi(&api_cfg.base_url)
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    };
+
+    let voice_override = resolve_effective_voice_override(&api_cfg, &tone);
+    TtsSpeakRequest {
+        text: text.to_string(),
+        provider: api_cfg.tts_provider,
+        voice: voice_override,
+        base_url: effective_tts_base_url,
+        model: api_cfg.tts_model,
+        api_key,
+        tone,
+        persistent_cache,
+    }
+}
+
+pub(super) fn compute_prewarm_progress(
+    api_cfg: &ApiProviderConfig,
+    tone: &PersonaTone,
+) -> (usize, usize) {
+    let lines = collect_prewarm_lines(tone);
+    let total = lines.len();
+    let cached = lines
+        .iter()
+        .filter(|line| {
+            let req = make_tts_request_from_config(api_cfg.clone(), tone.clone(), line, true);
+            has_persistent_cache_hit(&req)
+        })
+        .count();
+    (cached, total)
+}
+
+pub(super) async fn sleep_unless_cancelled(
+    gen_ref: &AtomicU64,
+    expected: u64,
+    total_ms: u64,
+) -> bool {
+    let mut remaining = total_ms;
+    while remaining > 0 {
+        if gen_ref.load(Ordering::SeqCst) != expected {
+            return false;
+        }
+        let step = remaining.min(60);
+        tokio::time::sleep(Duration::from_millis(step)).await;
+        remaining = remaining.saturating_sub(step);
+    }
+    gen_ref.load(Ordering::SeqCst) == expected
+}
+
+impl JarvisRuntime {
+    pub(super) async fn record_qa_playback(
+        &self,
+        timing: &ReplyTiming,
+        started_at: Instant,
+        fish_streaming: bool,
+    ) {
+        let mut guard = self.state.write().await;
+        let playback_start_ms = timing.ms_at(started_at);
+        if timing
+            .playback_start
+            .set((playback_start_ms, fish_streaming))
+            .is_err()
+        {
+            return;
+        }
+        if let Some(latency) = guard
+            .recent_qa
+            .iter_mut()
+            .find(|record| record.id == timing.id)
+            .and_then(|record| record.latency.as_mut())
+        {
+            latency.playback_start_ms = Some(playback_start_ms);
+            latency.fish_streaming = fish_streaming;
+            let _ = self.events_tx.send(CoreEvent::QaPlaybackStarted {
+                id: timing.id.clone(),
+                playback_start_ms,
+                fish_streaming,
+            });
+        }
+    }
+
+    pub(super) async fn set_tts_notice(&self, notice: Option<String>) {
+        let mut guard = self.state.write().await;
+        if guard.last_tts_notice == notice {
+            return;
+        }
+        guard.last_tts_notice = notice;
+        self.emit_diagnostics(&guard);
+    }
+
+    pub(super) async fn build_tts_request(
+        &self,
+        text: &str,
+        persistent_cache: bool,
+    ) -> TtsSpeakRequest {
+        let (api_cfg, tone) = {
+            let guard = self.state.read().await;
+            (
+                companion_tts_config(guard.advanced_settings.api.clone(), &guard.persona_config),
+                guard.persona_config.tone.clone(),
+            )
+        };
+        make_tts_request_from_config(api_cfg, tone, text, persistent_cache)
+    }
+
+    pub(super) async fn begin_speaking_with_ducking(&self) -> u64 {
+        let speech_gen = self.speech_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.activate_speaking(speech_gen).await;
+        speech_gen
+    }
+
+    pub(super) async fn activate_speaking(&self, speech_gen: u64) -> bool {
+        let (duck_enabled, duck_pct) = {
+            let mut guard = self.state.write().await;
+            if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+                return false;
+            }
+            self.mic_flags
+                .suppress_auto_vad
+                .store(true, Ordering::Relaxed);
+            guard.voice_phase = VoicePhase::Speaking;
+            let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+                phase: VoicePhase::Speaking,
+                mic_level: guard.mic_level,
+            });
+            (
+                guard.audio_config.audio_ducking_enabled,
+                guard.audio_config.ducking_percent,
+            )
+        };
+
+        if duck_enabled {
+            if let Some(pid) = *self.attached_pid.read().await {
+                let _ = self.ducker.lock().await.duck_pid(pid, duck_pct);
+            }
+        }
+        self.speech_generation.load(Ordering::SeqCst) == speech_gen
+    }
+
+    pub(super) async fn finish_speaking_if_current(&self, speech_gen: u64) {
+        if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+            return;
+        }
+        let _ = self.proactive_speech_generation.compare_exchange(
+            speech_gen,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        *self.last_activity_at.lock().await = Instant::now();
+        self.mic_flags
+            .suppress_auto_vad
+            .store(false, Ordering::Relaxed);
+        self.ducker.lock().await.restore();
+        self.reset_to_listening().await;
+    }
+
+    pub(super) async fn play_prepared_audio_and_wait_bounds(
+        &self,
+        prep: crate::audio::PreparedTtsAudio,
+        speech_gen: u64,
+        pad_ms: u64,
+        min_wait_ms: u64,
+        max_wait_ms: u64,
+        clear_notice_on_ok: bool,
+        log_tag: &str,
+        timing: Option<&ReplyTiming>,
+    ) -> bool {
+        let tts = Arc::clone(&self.tts);
+        let play_gen = tts.playback_generation();
+        if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+            if let Some(path) = prep.path.filter(|_| !prep.persistent) {
+                let _ = fs::remove_file(path);
+            }
+            return false;
+        }
+        let outcome =
+            tokio::task::spawn_blocking(move || tts.play_prepared_audio(prep, Some(play_gen)))
+                .await
+                .unwrap_or_else(|e| crate::audio::TtsPlayOutcome {
+                    engine_label: "error".to_string(),
+                    voice_used: String::new(),
+                    duration_ms: 1200,
+                    playback_started_at: None,
+                    fallback_reason: Some(e.to_string()),
+                });
+        if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+            return false;
+        }
+
+        if let (Some(timing), Some(started_at)) = (timing, outcome.playback_started_at) {
+            if timing.playback_start.get().is_none() {
+                self.record_qa_playback(timing, started_at, false).await;
+            }
+        }
+
+        if let Some(ref reason) = outcome.fallback_reason {
+            warn!("{log_tag} note ({}): {reason}", outcome.engine_label);
+            self.set_tts_notice(Some(reason.clone())).await;
+        } else {
+            info!(
+                "{log_tag} via {} [{}] ({}ms)",
+                outcome.engine_label, outcome.voice_used, outcome.duration_ms
+            );
+            if clear_notice_on_ok {
+                self.set_tts_notice(None).await;
+            }
+        }
+
+        let wait_ms = (outcome.duration_ms + pad_ms).clamp(min_wait_ms, max_wait_ms);
+        sleep_unless_cancelled(&self.speech_generation, speech_gen, wait_ms).await
+    }
+
+    pub(super) async fn play_prepared_audio_and_wait(
+        &self,
+        prep: crate::audio::PreparedTtsAudio,
+        speech_gen: u64,
+        pad_ms: u64,
+        clear_notice_on_ok: bool,
+        log_tag: &str,
+    ) -> bool {
+        self.play_prepared_audio_and_wait_bounds(
+            prep,
+            speech_gen,
+            pad_ms,
+            450,
+            30_000,
+            clear_notice_on_ok,
+            log_tag,
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn play_local_song_with_ducking(&self, song: ResolvedLocalSong) {
+        let speech_gen = self.begin_speaking_with_ducking().await;
+        // Kill any leftover background music so it never stacks with the local song.
+        self.tts.stop_bgm();
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let tag = format!("Local song {}", song.id);
+            let prep = crate::audio::PreparedTtsAudio {
+                path: Some(song.path),
+                is_wav: song.is_wav,
+                engine_label: format!("本地真唱曲库({})", song.title),
+                voice_used: song.id,
+                persistent: true,
+                fallback_est_ms: 45_000,
+                cleaned_text: String::new(),
+                fallback_reason: None,
+            };
+            let _ = runtime
+                .play_prepared_audio_and_wait_bounds(
+                    prep, speech_gen, 300, 1_000, 420_000, true, &tag, None,
+                )
+                .await;
+            runtime.finish_speaking_if_current(speech_gen).await;
+        });
+    }
+
+    pub(super) fn spawn_streaming_tts_consumer(
+        &self,
+        expected_initial_gen: u64,
+        base_req: TtsSpeakRequest,
+        timing: Arc<ReplyTiming>,
+    ) -> tokio::sync::mpsc::UnboundedSender<String> {
+        let (sentence_tx, mut sentence_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let runtime = self.clone();
+
+        tokio::spawn(async move {
+            let Some(first_sentence) = sentence_rx.recv().await else {
+                return;
+            };
+            let speech_gen = expected_initial_gen.wrapping_add(1);
+            if runtime
+                .speech_generation
+                .compare_exchange(
+                    expected_initial_gen,
+                    speech_gen,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_err()
+            {
+                return;
+            }
+            {
+                let mut guard = runtime.state.write().await;
+                if runtime.speech_generation.load(Ordering::SeqCst) != speech_gen {
+                    return;
+                }
+                guard.voice_phase = VoicePhase::PreparingSpeech;
+                let _ = runtime.events_tx.send(CoreEvent::VoicePhaseChanged {
+                    phase: VoicePhase::PreparingSpeech,
+                    mic_level: guard.mic_level,
+                });
+            }
+
+            #[cfg(windows)]
+            if fish_playback_policy(
+                &base_req.provider,
+                base_req.persistent_cache,
+                cfg!(windows),
+                false,
+            )
+            .uses_fish_pcm
+            {
+                runtime
+                    .play_fish_reply(base_req, first_sentence, sentence_rx, speech_gen, &timing)
+                    .await;
+                runtime.finish_speaking_if_current(speech_gen).await;
+                return;
+            }
+            let (prep_tx, mut prep_rx) = tokio::sync::mpsc::channel::<
+                tokio::task::JoinHandle<crate::audio::PreparedTtsAudio>,
+            >(1);
+
+            let gen_ref = Arc::clone(&runtime.speech_generation);
+            let producer_req = base_req.clone();
+            tokio::spawn(async move {
+                let spawn_prep = |idx: u64, text: String| {
+                    let req = TtsSpeakRequest {
+                        text,
+                        ..producer_req.clone()
+                    };
+                    let file_id = speech_gen.saturating_mul(100).saturating_add(idx);
+                    tokio::task::spawn_blocking(move || prepare_tts_audio(&req, file_id))
+                };
+
+                if gen_ref.load(Ordering::SeqCst) != speech_gen {
+                    return;
+                }
+                if prep_tx.send(spawn_prep(0, first_sentence)).await.is_err() {
+                    return;
+                }
+
+                let mut idx = 1u64;
+                while let Some(next_sentence) = sentence_rx.recv().await {
+                    if gen_ref.load(Ordering::SeqCst) != speech_gen {
+                        break;
+                    }
+                    if prep_tx.send(spawn_prep(idx, next_sentence)).await.is_err() {
+                        break;
+                    }
+                    idx += 1;
+                }
+            });
+
+            let mut chunk_idx = 0usize;
+            let mut output_active = false;
+            while let Some(handle) = prep_rx.recv().await {
+                let Ok(prep) = handle.await else {
+                    chunk_idx += 1;
+                    continue;
+                };
+                let can_play = if output_active {
+                    runtime.speech_generation.load(Ordering::SeqCst) == speech_gen
+                } else {
+                    runtime.activate_speaking(speech_gen).await
+                };
+                if !can_play {
+                    if !prep.persistent {
+                        if let Some(ref path) = prep.path {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
+                    break;
+                }
+
+                output_active = true;
+
+                let is_last_known = prep_rx.is_empty();
+                let pad_ms = if is_last_known { 180 } else { 70 };
+                let tag = format!("TTS stream #{}", chunk_idx + 1);
+                if !runtime
+                    .play_prepared_audio_and_wait_bounds(
+                        prep,
+                        speech_gen,
+                        pad_ms,
+                        450,
+                        30_000,
+                        chunk_idx == 0,
+                        &tag,
+                        Some(&timing),
+                    )
+                    .await
+                {
+                    break;
+                }
+                chunk_idx += 1;
+            }
+
+            runtime.finish_speaking_if_current(speech_gen).await;
+        });
+
+        sentence_tx
+    }
+
+    #[cfg(windows)]
+    pub(super) async fn play_fish_reply(
+        &self,
+        base_req: TtsSpeakRequest,
+        first: String,
+        sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+        speech_gen: u64,
+        timing: &ReplyTiming,
+    ) {
+        self.play_fish_sentences(base_req, first, sentences, speech_gen, Some(timing), false)
+            .await;
+    }
+
+    #[cfg(windows)]
+    async fn play_fish_sentences(
+        &self,
+        base_req: TtsSpeakRequest,
+        first: String,
+        mut sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+        speech_gen: u64,
+        timing: Option<&ReplyTiming>,
+        has_bgm: bool,
+    ) {
+        use crate::audio::fish_stream::{self, CancelCheck, PcmPackets};
+
+        let policy = fish_playback_policy(
+            &base_req.provider,
+            base_req.persistent_cache,
+            cfg!(windows),
+            has_bgm,
+        );
+        // Start at most one following request while the current sentence is playing.
+        let (segments, mut pending) =
+            tokio::sync::mpsc::channel::<(TtsSpeakRequest, Option<PcmPackets>)>(1);
+        let streaming = Arc::new(AtomicBool::new(true));
+        let allow_prefetch = Arc::clone(&streaming);
+        let generation = Arc::clone(&self.speech_generation);
+        let playback_cancelled: CancelCheck =
+            Arc::new(move || generation.load(Ordering::SeqCst) != speech_gen);
+        let producer_cancelled = Arc::clone(&playback_cancelled);
+        let network = Arc::new(tokio::sync::Semaphore::new(1));
+        tokio::spawn(async move {
+            let mut sentence = first;
+            while let Ok(permit) = segments.reserve().await {
+                if producer_cancelled() {
+                    break;
+                }
+                let req = TtsSpeakRequest {
+                    text: sentence,
+                    ..base_req.clone()
+                };
+                let packets = if allow_prefetch.load(Ordering::Acquire) {
+                    let generation_cancelled = Arc::clone(&producer_cancelled);
+                    let still_streaming = Arc::clone(&allow_prefetch);
+                    Some(fish_stream::start(
+                        req.clone(),
+                        Arc::new(move || {
+                            generation_cancelled() || !still_streaming.load(Ordering::Acquire)
+                        }),
+                        Arc::clone(&network),
+                    ))
+                } else {
+                    None
+                };
+                permit.send((req, packets));
+                let Some(next) = sentences.recv().await else {
+                    break;
+                };
+                sentence = next;
+            }
+        });
+
+        let mut chunk = 0u64;
+        // Narration already activated ducking before starting the BGM lane.
+        let mut activated = has_bgm;
+        while let Some((req, packets)) = pending.recv().await {
+            if playback_cancelled() {
+                return;
+            }
+            let mut backup = true;
+            if let Some(mut packets) = packets.filter(|_| streaming.load(Ordering::Acquire)) {
+                let first_packet = packets.recv().await;
+                if playback_cancelled() {
+                    return;
+                }
+                let fault = match first_packet {
+                    Some(Ok(first_audio)) => {
+                        if !activated {
+                            if !self.activate_speaking(speech_gen).await {
+                                return;
+                            }
+                            if !policy.skip_stop_all_for_bgm {
+                                self.tts.stop_now();
+                            }
+                            activated = true;
+                        }
+                        let cancelled = Arc::clone(&playback_cancelled);
+                        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+                        let player = tokio::task::spawn_blocking(move || {
+                            fish_stream::play(first_audio, packets, cancelled, |at| {
+                                let _ = started_tx.send(at);
+                            })
+                        });
+                        if let Ok(at) = started_rx.await {
+                            backup = false;
+                            if let Some(timing) = timing {
+                                self.record_qa_playback(timing, at, true).await;
+                            }
+                        }
+                        match player.await {
+                            Ok(Ok(())) if !backup => None,
+                            Ok(Ok(())) => Some("PCM 播放没有开始".to_string()),
+                            Ok(Err(reason)) => Some(reason),
+                            Err(err) => Some(err.to_string()),
+                        }
+                    }
+                    Some(Err(reason)) => Some(reason),
+                    None => Some("没有收到 PCM 音频".to_string()),
+                };
+                if playback_cancelled() {
+                    return;
+                }
+                if let Some(fault) = fault {
+                    streaming.store(false, Ordering::Release);
+                    warn!(%fault, "Fish Audio PCM stream failed");
+                    let notice = if backup {
+                        "Fish Audio 流式播报失败，已切回常规语音。"
+                    } else {
+                        "Fish Audio 流式播报中断，后续内容改用常规语音。"
+                    };
+                    self.set_tts_notice(Some(notice.to_string())).await;
+                } else if chunk == 0 {
+                    self.set_tts_notice(None).await;
+                }
+            }
+
+            if backup {
+                let file_id = speech_gen.saturating_mul(100).saturating_add(chunk);
+                let cancelled = Arc::clone(&playback_cancelled);
+                let Ok(Some(prepared)) = tokio::task::spawn_blocking(move || {
+                    (!cancelled()).then(|| prepare_tts_audio(&req, file_id))
+                })
+                .await
+                else {
+                    return;
+                };
+                let can_play = if activated {
+                    !playback_cancelled()
+                } else {
+                    self.activate_speaking(speech_gen).await
+                };
+                if !can_play {
+                    if !prepared.persistent {
+                        if let Some(path) = &prepared.path {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
+                    return;
+                }
+                activated = true;
+                if !self
+                    .play_prepared_audio_and_wait_bounds(
+                        prepared,
+                        speech_gen,
+                        70,
+                        450,
+                        30_000,
+                        false,
+                        "Fish Audio file fallback",
+                        timing,
+                    )
+                    .await
+                {
+                    return;
+                }
+            }
+            chunk += 1;
+        }
+    }
+
+    pub(super) async fn speak_with_ducking(&self, text: &str, persistent_cache: bool) {
+        self.speak_with_ducking_and_bgm(text, persistent_cache, None)
+            .await;
+    }
+
+    pub(super) async fn speak_with_ducking_and_bgm(
+        &self,
+        text: &str,
+        persistent_cache: bool,
+        bgm: Option<(std::path::PathBuf, u16)>,
+    ) {
+        // 任何语音播报都算一次「活跃」：闲置闲聊靠它自然拉开两次搭话的间隔。
+        *self.last_activity_at.lock().await = Instant::now();
+        let speech_gen = self.begin_speaking_with_ducking().await;
+        let has_bgm = if let Some((bgm_path, bgm_vol)) = bgm {
+            self.tts.start_bgm(bgm_path, bgm_vol);
+            true
+        } else {
+            false
+        };
+        let base_req = self.build_tts_request(text, persistent_cache).await;
+        let chunks = if persistent_cache {
+            vec![text.to_string()]
+        } else {
+            let parts = split_tts_sentences(text);
+            if parts.is_empty() {
+                vec![text.to_string()]
+            } else {
+                parts
+            }
+        };
+
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            #[cfg(windows)]
+            let uses_fish_pcm =
+                fish_playback_policy(&base_req.provider, persistent_cache, cfg!(windows), has_bgm)
+                    .uses_fish_pcm;
+            #[cfg(not(windows))]
+            let uses_fish_pcm = false;
+
+            if uses_fish_pcm {
+                #[cfg(windows)]
+                {
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                    let mut chunks = chunks.into_iter();
+                    let first = chunks.next().expect("narration always contains a chunk");
+                    for chunk in chunks {
+                        let _ = tx.send(chunk);
+                    }
+                    drop(tx);
+                    runtime
+                        .play_fish_sentences(base_req, first, rx, speech_gen, None, has_bgm)
+                        .await;
+                }
+            } else if chunks.len() <= 1 {
+                // Keep the BGM lane alive, just as in chunked narration. The general
+                // synthesize_and_play helper sends Stop and would close both aliases.
+                let prepared =
+                    tokio::task::spawn_blocking(move || prepare_tts_audio(&base_req, speech_gen))
+                        .await;
+                let Ok(prepared) = prepared else {
+                    if runtime.speech_generation.load(Ordering::SeqCst) == speech_gen {
+                        runtime.tts.stop_bgm();
+                        runtime.finish_speaking_if_current(speech_gen).await;
+                    }
+                    return;
+                };
+                if !runtime
+                    .play_prepared_audio_and_wait_bounds(
+                        prepared,
+                        speech_gen,
+                        300,
+                        900,
+                        30_000,
+                        true,
+                        "TTS narration",
+                        None,
+                    )
+                    .await
+                {
+                    return;
+                }
+            } else {
+                // Pipelined sentence-chunked playback: prefetch chunk[i+1] while chunk[i] plays.
+                let first_req = TtsSpeakRequest {
+                    text: chunks[0].clone(),
+                    ..base_req.clone()
+                };
+                let first_id = speech_gen.saturating_mul(100);
+                let mut current_prepared = match tokio::task::spawn_blocking(move || {
+                    prepare_tts_audio(&first_req, first_id)
+                })
+                .await
+                {
+                    Ok(p) => Some(p),
+                    Err(_) => None,
+                };
+
+                for idx in 0..chunks.len() {
+                    if runtime.speech_generation.load(Ordering::SeqCst) != speech_gen {
+                        if let Some(ref p) = current_prepared {
+                            if !p.persistent {
+                                if let Some(ref path) = p.path {
+                                    let _ = fs::remove_file(path);
+                                }
+                            }
+                        }
+                        return;
+                    }
+
+                    let next_handle = if idx + 1 < chunks.len() {
+                        let next_req = TtsSpeakRequest {
+                            text: chunks[idx + 1].clone(),
+                            ..base_req.clone()
+                        };
+                        let next_id = speech_gen
+                            .saturating_mul(100)
+                            .saturating_add((idx + 1) as u64);
+                        Some(tokio::task::spawn_blocking(move || {
+                            prepare_tts_audio(&next_req, next_id)
+                        }))
+                    } else {
+                        None
+                    };
+
+                    if let Some(prep) = current_prepared.take() {
+                        let pad_ms = if idx + 1 == chunks.len() { 260 } else { 90 };
+                        let tag = format!("TTS chunk {}/{}", idx + 1, chunks.len());
+                        if !runtime
+                            .play_prepared_audio_and_wait(prep, speech_gen, pad_ms, idx == 0, &tag)
+                            .await
+                        {
+                            if let Some(nh) = next_handle {
+                                if let Ok(p) = nh.await {
+                                    if !p.persistent {
+                                        if let Some(ref path) = p.path {
+                                            let _ = fs::remove_file(path);
+                                        }
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                    }
+
+                    if let Some(nh) = next_handle {
+                        current_prepared = nh.await.ok();
+                    }
+                }
+            }
+
+            if has_bgm {
+                if !sleep_unless_cancelled(&runtime.speech_generation, speech_gen, 1_200).await {
+                    return;
+                }
+                runtime.tts.stop_bgm_fade();
+            }
+            runtime.finish_speaking_if_current(speech_gen).await;
+        });
+    }
+}
