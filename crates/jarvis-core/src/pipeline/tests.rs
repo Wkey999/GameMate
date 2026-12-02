@@ -1,5 +1,42 @@
 use super::*;
 
+#[tokio::test]
+async fn leaving_guide_talk_for_company_reaches_chat_without_search() {
+    for question in [
+        "先别说攻略了，我今天挺累的，就陪我说两句",
+        "别说攻略了陪我聊两句",
+        "先别查配装，陪我聊聊",
+    ] {
+        assert!(redirects_to_casual_chat(question), "{question}");
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = route_runtime_with_canary(
+            calls.clone(), "不应调用查证", true, lore_test_game(), Some("景燃"),
+        ).await;
+        execute_voice_question(&runtime, question).await;
+        assert!(calls.lock().unwrap().is_empty(), "{question}");
+        let status = runtime.state.read().await;
+        let record = status.recent_qa.first().expect("chat route reaches the loopback model path");
+        assert!(matches!(record.failure, Some(QaFailure::MissingKey | QaFailure::Connection)));
+    }
+    for question in ["陪我聊聊这个 Boss 怎么打", "别说攻略，联网查一下赛程，陪我聊聊"] {
+        assert!(!redirects_to_casual_chat(question), "{question}");
+    }
+}
+
+#[tokio::test]
+async fn esports_followup_dispatches_with_the_current_event_and_team_question() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let runtime = route_runtime_with_canary(
+        calls.clone(), "同赛事夹具", false, GameAttachStatus::NoGame, None,
+    ).await;
+    seed_lore_history(&runtime, &["你知道科隆 Major 吗", "我说的是 PGL 新加坡 Major"], now_epoch_ms()).await;
+    execute_voice_question(&runtime, "那100T还有出现的可能性吗？你联网查一下").await;
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].event_terms, Some("PGL Singapore Major 2026 CS2"));
+    assert!(calls[0].question.contains("100T"));
+}
+
 fn lookup_test_call(question: &str) -> SearchCall {
     SearchCall {
         question: question.to_owned(),
@@ -2005,7 +2042,7 @@ async fn fish_pcm_starts_before_eof_and_interrupt_closes_the_request() {
 }
 
 #[tokio::test]
-#[ignore = "requires access to the public Rockstar and GLHF sources"]
+#[ignore = "requires the public Rockstar source and fresh LVG evidence"]
 async fn spoken_news_questions_take_the_real_lookup_path() {
     let runtime = JarvisRuntime::new();
     {
@@ -2016,9 +2053,9 @@ async fn spoken_news_questions_take_the_real_lookup_path() {
         status.advanced_settings.api.tts_provider = "local-sapi".to_string();
     }
     for (question, source) in [
-        ("那GTA6发布了吗?", "Rockstar"),
-        ("那你帮我查查看呢。", "Rockstar"),
-        ("你现在去搜搜看LVG最近战绩怎么样呗。", "GLHF"),
+        ("那GTA6发布了吗?", Some("Rockstar")),
+        ("那你帮我查查看呢。", Some("Rockstar")),
+        ("你现在去搜搜看LVG最近战绩怎么样呗。", None),
     ] {
         let generation = runtime.speech_generation.load(Ordering::SeqCst);
         runtime
@@ -2047,14 +2084,21 @@ async fn spoken_news_questions_take_the_real_lookup_path() {
         let reference = record
             .news_references
             .first()
-            .unwrap_or_else(|| panic!("missing {source} reference: {}", record.answer));
-        assert!(reference.source.contains(source));
-        if source == "GLHF" {
+            .unwrap_or_else(|| panic!("missing reference for {question}: {}", record.answer));
+        if let Some(source) = source {
+            assert!(reference.source.contains(source));
+        } else {
             assert!(
-                !reference.cached,
+                !reference.cached && reference.fetched_at != 0,
                 "the explicit LVG query must fetch live results"
             );
-            assert!(record.answer.contains("比"));
+            assert!(
+                reference.source.contains("GLHF")
+                    || record.evidence_sources.iter().any(|source| {
+                        source == "DeepSeek Search & Fetch · 原文查证"
+                    }),
+                "the fallback must return evidence validated against the LVG scope"
+            );
         }
         println!("{} | {} | {}", question, reference.source, record.answer);
     }

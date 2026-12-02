@@ -12,6 +12,8 @@ use crate::protocol::{
 use crate::secrets::replace_file;
 
 const CONTEXT_TURNS: usize = 4;
+const CASUAL_CONTEXT_TURNS: usize = 8;
+const CASUAL_CONTEXT_CHARS: usize = 6_000;
 const STORED_TURNS: usize = 120;
 const STORED_TEXT_CHARS: usize = 3_000;
 const ARCHIVE_LIMIT: usize = 3;
@@ -50,6 +52,8 @@ struct SavedTurn {
     news_references: Vec<NewsReference>,
     #[serde(default)]
     requires_live_context: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    casual: Option<bool>,
     #[serde(skip)]
     live_context_available: bool,
 }
@@ -111,6 +115,28 @@ impl ConversationMemory {
 
     pub(crate) fn history(&self, scope: &ConversationScope) -> Vec<ChatTurn> {
         self.history_since(scope, 0)
+    }
+
+    pub(crate) fn casual_history(&self, scope: &ConversationScope) -> Vec<ChatTurn> {
+        let mut remaining = CASUAL_CONTEXT_CHARS;
+        let mut context: Vec<_> = self.turns.iter().rev()
+            .filter(|turn| turn.topic == self.active_topic && turn.scope.tone == scope.tone
+                && turn.casual.unwrap_or(&turn.scope == scope)
+                && !turn.requires_live_context && !turn.refused
+                && turn.news_references.is_empty())
+            .take(CASUAL_CONTEXT_TURNS)
+            .take_while(|turn| {
+                let size = turn.question.chars().count() + turn.answer.chars().count();
+                if size > remaining {
+                    return false;
+                }
+                remaining -= size;
+                true
+            })
+            .map(|turn| ChatTurn { user: turn.question.clone(), assistant: turn.answer.clone() })
+            .collect();
+        context.reverse();
+        context
     }
 
     /// Narrative pronouns must not revive a named character from an old saved conversation.
@@ -193,6 +219,16 @@ impl ConversationMemory {
         record: &QaEvidenceRecord,
         requires_live_context: bool,
     ) -> io::Result<bool> {
+        self.record_with_context(scope, record, requires_live_context, false)
+    }
+
+    pub(crate) fn record_with_context(
+        &mut self,
+        scope: ConversationScope,
+        record: &QaEvidenceRecord,
+        requires_live_context: bool,
+        casual: bool,
+    ) -> io::Result<bool> {
         if record.answer.trim().is_empty() {
             return Ok(false);
         }
@@ -206,6 +242,7 @@ impl ConversationMemory {
             refused: record.refused,
             news_references: record.news_references.clone(),
             requires_live_context,
+            casual: Some(casual),
             live_context_available: true,
         };
         self.turns.push(turn.clone());
@@ -371,6 +408,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn casual_history_keeps_six_turns_across_games_and_respects_context_limits() {
+        let tone = PersonaTone::TsundereTease;
+        let idle = ConversationScope::new(&tone, &GameAttachStatus::NoGame);
+        let game = ConversationScope::new(&tone, &GameAttachStatus::Attached {
+            game_id: "elden_ring".to_owned(),
+            display_name: "法环".to_owned(),
+            save_tier: "T0".to_owned(),
+        });
+        let other = ConversationScope::new(&PersonaTone::ThanosBro, &GameAttachStatus::NoGame);
+        let mut memory = ConversationMemory::default();
+        let record = |n: u64| QaEvidenceRecord {
+            id: format!("chat-{n}"),
+            timestamp_ms: n,
+            question: format!("闲聊 {n}"),
+            answer: format!("回答 {n}"),
+            screenshot_thumb_path: None,
+            evidence_sources: Vec::new(),
+            first_token_ms: 0,
+            refused: false,
+            failure: None,
+            news_references: Vec::new(),
+            persona_tone: Some(tone.clone()),
+            latency: None,
+        };
+        for n in 1..=6 {
+            let scope = if n <= 3 { &idle } else { &game };
+            memory.record_with_context(scope.clone(), &record(n), false, true).unwrap();
+        }
+        memory.record(game.clone(), &record(7), false).unwrap();
+        memory.record_with_context(game.clone(), &record(8), true, true).unwrap();
+        memory.record_with_context(other.clone(), &record(9), false, true).unwrap();
+
+        let context = memory.casual_history(&game);
+        assert_eq!(context.len(), 6);
+        assert_eq!(context[0].user, "闲聊 1");
+        assert_eq!(context[5].user, "闲聊 6");
+        assert_eq!(memory.casual_history(&other).len(), 1);
+        assert_eq!(memory.history(&game).len(), 4);
+        assert!(memory.history(&game).iter().all(|turn| turn.user != "闲聊 1"));
+
+        for n in 10..=14 {
+            memory.record_with_context(game.clone(), &record(n), false, true).unwrap();
+        }
+        assert_eq!(memory.casual_history(&game).len(), 8);
+        let mut long = record(15);
+        long.question = "甲".repeat(3_000);
+        long.answer = "乙".repeat(3_000);
+        memory.record_with_context(game.clone(), &long, false, true).unwrap();
+        assert_eq!(memory.casual_history(&game).len(), 1);
+        memory.switch_topic(None).unwrap();
+        assert!(memory.casual_history(&game).is_empty());
+    }
+
+    #[test]
     fn resumes_recent_turns_and_keeps_cleared_topics_cleared_after_restart() {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -412,11 +503,15 @@ mod tests {
         };
         memory.record(idle.clone(), &record(0), false).unwrap();
         let mut legacy_turns = serde_json::to_value(&memory.turns).unwrap();
-        legacy_turns[0].as_object_mut().unwrap().remove("topic");
+        let legacy_turn = legacy_turns[0].as_object_mut().unwrap();
+        legacy_turn.remove("topic");
+        legacy_turn.remove("casual");
         let legacy_bytes = serde_json::to_vec(&legacy_turns).unwrap();
         fs::write(&legacy_path, &legacy_bytes).unwrap();
         let mut memory = ConversationMemory::load(path.clone()).unwrap();
         assert_eq!(memory.restored_records()[0].id, "qa-0");
+        assert_eq!(memory.casual_history(&idle)[0].user, "问题 0");
+        assert!(memory.casual_history(&attached).is_empty());
         let write_guard = write_lock(&path).unwrap();
         assert!(memory.record(idle.clone(), &record(1), false).is_err());
         drop(write_guard);

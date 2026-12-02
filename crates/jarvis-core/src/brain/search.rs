@@ -42,6 +42,7 @@ pub enum EsportsFact {
     TeamStatus,
     Progress(MajorEdition),
     Champion(MajorEdition),
+    MatchDetails(MajorEdition),
     GlobalRanking,
     Unsupported(EsportsUnavailable),
 }
@@ -72,16 +73,22 @@ struct EsportsContext {
     ranking_hltv: bool,
 }
 
+pub(super) const SINGAPORE_SEARCH_CONTEXT: &str = "PGL Singapore Major 2026 CS2";
+pub(super) const COLOGNE_SEARCH_CONTEXT: &str = "IEM Cologne Major 2026 CS2";
+pub(super) const LVG_SEARCH_CONTEXT: &str = "Lynn Vision LVG CS2";
+
 impl NewsTopic {
     pub(crate) fn event_search_terms(self) -> Option<&'static str> {
         match self {
             Self::MajorOverview(MajorEdition::Singapore2026)
             | Self::Esports(EsportsFact::Progress(MajorEdition::Singapore2026) | EsportsFact::Champion(MajorEdition::Singapore2026))
+            | Self::Esports(EsportsFact::MatchDetails(MajorEdition::Singapore2026))
             | Self::LynnVisionSingaporeResults | Self::Esports(EsportsFact::TeamStatus) =>
-                Some("PGL Singapore Major 2026 CS2"),
+                Some(SINGAPORE_SEARCH_CONTEXT),
             Self::MajorOverview(MajorEdition::Cologne2026)
-            | Self::Esports(EsportsFact::Progress(MajorEdition::Cologne2026) | EsportsFact::Champion(MajorEdition::Cologne2026)) =>
-                Some("IEM Cologne Major 2026 CS2"),
+            | Self::Esports(EsportsFact::Progress(MajorEdition::Cologne2026) | EsportsFact::Champion(MajorEdition::Cologne2026) | EsportsFact::MatchDetails(MajorEdition::Cologne2026)) =>
+                Some(COLOGNE_SEARCH_CONTEXT),
+            Self::LynnVisionResults => Some(LVG_SEARCH_CONTEXT),
             _ => None,
         }
     }
@@ -151,7 +158,7 @@ impl EsportsContext {
             .unwrap_or(&text);
         let named_edition = major_edition(corrected_subject, None);
         let major_name = contains_any(&text, &["major", "特锦赛", "特级锦标赛", "妹劲", "妹勁", "妹竞"]);
-        let lvg = mentions_lynn_vision(&text);
+        let lvg = mentions_lynn_vision(corrected_subject);
         let esports = named_edition.is_some() || major_name || lvg
             || contains_any(&text, &["cs2", "反恐精英", "vrs", "hltv"]);
         let correction = contains_any(&text, &["我说的是", "我问的是", "说的是", "不是科隆", "不是新加坡"]);
@@ -171,7 +178,7 @@ impl EsportsContext {
         };
         let lookup_followup = is_news_lookup_followup(&text);
 
-        if contains_any(&text, &["nba", "英超", "足球", "篮球", "fifa", "世界杯"])
+        if mentions_non_cs2_esport(corrected_subject)
             || (!esports && !(self.active && (intent.is_some() || lookup_followup)))
         {
             self.active = false;
@@ -194,7 +201,7 @@ impl EsportsContext {
             self.lvg = true;
         } else if !was_active || contains_any(&text, &["战队", "队伍"])
             || text.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|word| {
-                matches!(word, "g2" | "navi" | "mouz" | "faze" | "falcons" | "furia" | "vitality")
+                matches!(word, "100t" | "g2" | "navi" | "mouz" | "faze" | "falcons" | "furia" | "vitality")
             })
         {
             self.lvg = false;
@@ -215,7 +222,11 @@ impl EsportsContext {
 
         let edition = named_edition.or_else(|| {
             if relative && (major_name || intent == Some(EsportsIntent::TeamStatus)) {
-                active_major(today).or(self.edition)
+                if lvg && !points_to_event && !text.starts_with('那') {
+                    active_major(today).or(self.edition)
+                } else {
+                    self.edition.or_else(|| active_major(today))
+                }
             } else {
                 self.edition.or_else(|| (lvg && !major_name).then(|| active_major(today)).flatten())
             }
@@ -226,6 +237,8 @@ impl EsportsContext {
         match intent? {
             EsportsIntent::TeamStatus => Some(if self.lvg && edition == Some(MajorEdition::Singapore2026) {
                 EsportsFact::TeamStatus
+            } else if !self.lvg && let Some(edition) = edition {
+                EsportsFact::MatchDetails(edition)
             } else {
                 EsportsFact::Unsupported(if edition.is_some() { EsportsUnavailable::Team } else { EsportsUnavailable::Event })
             }),
@@ -236,7 +249,12 @@ impl EsportsContext {
             } else {
                 EsportsFact::GlobalRanking
             }),
-            EsportsIntent::Other if previous_edition.is_some() || esports => Some(EsportsFact::Unsupported(EsportsUnavailable::MatchDetails)),
+            EsportsIntent::Other if previous_edition.is_some() || esports => Some(
+                edition.map_or(
+                    EsportsFact::Unsupported(EsportsUnavailable::MatchDetails),
+                    EsportsFact::MatchDetails,
+                )
+            ),
             EsportsIntent::Other => None,
         }
     }
@@ -244,6 +262,13 @@ impl EsportsContext {
 
 fn contains_any(text: &str, terms: &[&str]) -> bool {
     terms.iter().any(|term| text.contains(term))
+}
+
+pub(super) fn mentions_non_cs2_esport(text: &str) -> bool {
+    contains_any(text, &[
+        "nba", "英超", "足球", "篮球", "fifa", "世界杯", "valorant", "无畏契约",
+        "dota", "英雄联盟", "lpl", "lck",
+    ])
 }
 
 pub fn asks_for_unverified_game_fact(text: &str) -> bool {
@@ -259,10 +284,10 @@ fn esports_intent(text: &str) -> Option<EsportsIntent> {
         Some(EsportsIntent::GlobalRanking)
     } else if contains_any(text, &["冠军", "夺冠", "谁赢了这届", "捧杯", "决赛比分", "谁赢了决赛"]) {
         Some(EsportsIntent::Champion)
+    } else if contains_any(text, &["下一场", "下一个对手", "接下来打谁", "首战", "首轮", "参赛吗", "开始打比赛", "还有出现的可能", "还会出现", "实时比分", "正在比赛", "现在的比分", "谁在打", "对阵", "阵容"]) {
+        Some(EsportsIntent::Other)
     } else if contains_any(text, &["赛程", "打到哪", "什么阶段", "哪个阶段", "现在在打", "正在打", "还在打", "目前打到", "还没开打", "什么时候打", "几号开打"]) {
         Some(EsportsIntent::Progress)
-    } else if contains_any(text, &["实时比分", "正在比赛", "现在的比分", "谁在打", "对阵", "阵容"]) {
-        Some(EsportsIntent::Other)
     } else {
         None
     }
@@ -485,15 +510,20 @@ pub fn game_news_topic(question: &str, previous_question: Option<&str>) -> Optio
     let singapore = lower.contains("新加坡") || lower.contains("singapore");
     let singapore_major = singapore
         && ["major", "特锦赛", "特级锦标赛"].iter().any(|term| lower.contains(term));
-    let edition = major_edition(&lower, previous);
+    let edition = if mentions_non_cs2_esport(&lower) {
+        None
+    } else {
+        major_edition(&lower, previous)
+    };
     let lvg_followup = ["它", "他们", "这队", "这个队", "那战绩", "最近战绩"]
         .iter()
         .any(|cue| lower.starts_with(cue))
         || lower.contains("它的战绩")
         || lower.contains("他们的战绩");
-    if ((scores || asks_for_recent_lvg_form(&lower)) && mentions_lynn_vision(&lower))
+    if !mentions_non_cs2_esport(&lower)
+        && (((scores || asks_for_recent_lvg_form(&lower)) && mentions_lynn_vision(&lower))
         || (scores && lvg_followup && previous_question.is_some_and(|text| mentions_lynn_vision(&text.to_ascii_lowercase())))
-    {
+    ) {
         if edition == Some(MajorEdition::Cologne2026) {
             return None;
         }
@@ -595,7 +625,7 @@ fn major_edition(text: &str, previous: Option<NewsTopic>) -> Option<MajorEdition
     (year.is_none_or(|year| year == 2026)).then_some(named_edition)
 }
 
-fn mentions_lynn_vision(text: &str) -> bool {
+pub(super) fn mentions_lynn_vision(text: &str) -> bool {
     text.contains("lynn vision") || text.contains("林视")
         || text.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|word| word == "lvg")
 }
@@ -1099,7 +1129,7 @@ pub async fn search_recent_game_news(
         NewsTopic::Esports(fact @ (EsportsFact::Progress(edition) | EsportsFact::Champion(edition))) => {
             return vec![major_fact(edition, fact, now / DAY_SECONDS)];
         }
-        NewsTopic::Esports(EsportsFact::Unsupported(_)) => return Vec::new(),
+        NewsTopic::Esports(EsportsFact::MatchDetails(_) | EsportsFact::Unsupported(_)) => return Vec::new(),
         _ => {}
     }
     let cache_dir = if cfg!(test) {
@@ -1263,6 +1293,8 @@ pub fn esports_fact_reply(fact: EsportsFact, evidence: &[WebEvidenceSnippet], ca
             "这次没有取得可核实的 Valve 全球 VRS 榜单，现有缓存也不足以确认榜首。".to_string(),
         (EsportsFact::TeamStatus, None) if can_fetch =>
             "这次没有取到可以核实阶段和胜负的 LVG 赛果，无法确认是否晋级或淘汰。".to_string(),
+        (EsportsFact::MatchDetails(_), None) =>
+            "手头没有能确认这届赛事具体赛程或对阵的资料。可以说「联网查一下」核实。".to_string(),
         _ => "这次未联网，手头没有能确认这个问题的资料。".to_string(),
     }
 }
@@ -1951,6 +1983,22 @@ mod tests {
         assert!(major_fact(singapore, EsportsFact::Progress(singapore), today).snippet.contains("第二阶段"));
         assert!(major_fact(singapore, EsportsFact::Champion(singapore), today).snippet.contains("还未产生"));
         assert!(major_fact(singapore, EsportsFact::Champion(singapore), date_2026(12, 13)).snippet.contains("无法确认冠军"));
+    }
+
+    #[test]
+    fn esports_followups_follow_the_last_event_until_a_new_game_or_topic_is_named() {
+        let mut context = EsportsContext::default();
+        let today = date_2026(12, 2);
+        context.resolve("新加坡 Major 是什么赛事？", today);
+        for question in ["那100T还有出现的可能性吗？", "他们已经打完 Falcons，下一个对手是谁？", "联网查一下"] {
+            assert_eq!(context.resolve(question, today),
+                Some(EsportsFact::MatchDetails(MajorEdition::Singapore2026)), "{question}");
+        }
+        assert_eq!(context.resolve("我改问 100T 无畏契约的阵容", today), None);
+        assert_eq!(context.resolve("那下一场呢？", today), None);
+        context.resolve("新加坡 Major 呢？", today);
+        context.resolve("今天晚饭吃什么？", today);
+        assert_eq!(context.resolve("那下一场呢？", today), None);
     }
 
     #[test]

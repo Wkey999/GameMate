@@ -1035,6 +1035,33 @@ pub(super) fn asks_for_game_guide(question: &str) -> bool {
             .any(|cue| question.contains(cue))
 }
 
+pub(super) fn redirects_to_casual_chat(question: &str) -> bool {
+    let mut clauses = question.split(['，', ',', '。', '！', '!', '；', ';']).map(str::trim);
+    let Some(first) = clauses.find(|clause| !clause.is_empty()) else {
+        return false;
+    };
+    let first = first.strip_prefix('先').unwrap_or(first);
+    let Some(topic) = ["别", "不要", "不聊", "不谈", "不说", "不看", "不讲"]
+        .iter()
+        .find_map(|prefix| first.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    let topic = topic.trim_start_matches(['说', '聊', '谈', '讲', '查', '看', '搜']);
+    ["攻略", "配装", "配队", "打游戏", "游戏"].iter().any(|name| topic.starts_with(name))
+        && !explicit_news_lookup(question)
+        && std::iter::once(topic).chain(clauses).any(|clause| {
+            ["陪我聊", "陪我说", "聊点别的", "聊聊别的", "聊点日常", "换个话题"]
+                .iter().any(|cue| {
+                    clause.split_once(cue).is_some_and(|(before, rest)| {
+                        !["别", "不要", "不用", "不必"]
+                            .iter().any(|negation| before.trim_end().ends_with(negation))
+                            && !asks_for_game_guide(rest)
+                    })
+                })
+        })
+}
+
 pub(super) fn asks_about_game_context(question: &str) -> bool {
     let lower = question.to_ascii_lowercase();
     is_location_question(question)
@@ -1850,7 +1877,7 @@ impl JarvisRuntime {
             self.prune_spatial_history_on_region_change().await;
         }
 
-        let (history, recent_lore_history, sourced_lore_history) = {
+        let (history, recent_lore_history, sourced_lore_history, casual_history) = {
             let memory = self.conversation.lock().await;
             if memory.revision() != conversation_revision {
                 return;
@@ -1860,6 +1887,7 @@ impl JarvisRuntime {
                 memory.history(&conversation_scope),
                 memory.history_since(&conversation_scope, since_ms),
                 memory.sourced_history_since(&conversation_scope, since_ms),
+                memory.casual_history(&conversation_scope),
             )
         };
         let previous_news_question = history
@@ -1869,6 +1897,7 @@ impl JarvisRuntime {
             .map(|turn| turn.user.as_str());
         let cleaned_question = normalize_lvg_lookup(&cleaned_question, previous_news_question)
             .unwrap_or(cleaned_question);
+        let casual_redirect = attached_image.is_none() && redirects_to_casual_chat(&cleaned_question);
         let cloud_pid =
             if no_game && include_screenshot && voice_input.is_some() && attached_image.is_none() {
                 foreground_wuthering_cloud_pid()
@@ -1886,7 +1915,7 @@ impl JarvisRuntime {
                 snapshot_before.game_status,
                 GameAttachStatus::PausedForPvp { .. }
             ) && wuthering::lore_scope_allowed(&cleaned_question, &lore_users, active_wuwa);
-        let lore_request = (attached_image.is_none()
+        let lore_request = (!casual_redirect && attached_image.is_none()
             && !image_lookup_is_out_of_scope(&cleaned_question)
             && !["画面", "屏幕", "图里", "截图", "截屏", "看图"]
                 .iter()
@@ -1896,7 +1925,7 @@ impl JarvisRuntime {
         let lore_question = lore_request
             .as_ref()
             .and_then(|request| request.question(&cleaned_question));
-        let unscoped_lore_clarify = no_game
+        let unscoped_lore_clarify = !casual_redirect && no_game
             && history.is_empty()
             && lore_request.is_none()
             && wuthering::lore_intent(&cleaned_question).is_some()
@@ -1936,7 +1965,7 @@ impl JarvisRuntime {
             .as_deref()
             .or(chain_followup.as_deref())
             .unwrap_or(&cleaned_question);
-        let wuthering_context = wuthering_question_context(
+        let wuthering_context = !casual_redirect && wuthering_question_context(
             wuthering_input,
             wuthering_context_id,
             &active_game_name,
@@ -1964,12 +1993,16 @@ impl JarvisRuntime {
         } else {
             None
         };
-        let (wuthering_visual, wuthering_lookup) = wuthering_waves_question(
-            wuthering_input,
-            wuthering_context_id,
-            &active_game_name,
-            attached_image.is_some(),
-        );
+        let (wuthering_visual, wuthering_lookup) = if casual_redirect {
+            (false, false)
+        } else {
+            wuthering_waves_question(
+                wuthering_input,
+                wuthering_context_id,
+                &active_game_name,
+                attached_image.is_some(),
+            )
+        };
         let in_wuthering = wuthering_context_id
             .is_some_and(|id| is_wuthering_waves(id) || is_wuthering_waves(&active_game_name));
         let build_review = if wuthering_visual && !image_lookup_is_out_of_scope(&cleaned_question) {
@@ -2068,7 +2101,7 @@ impl JarvisRuntime {
             && include_screenshot
             && in_wuthering
             && (cloud_pid.is_none() || build_review.is_some() || frame_changed_upgrade);
-        let game_context_requested = asks_about_game_context(&cleaned_question)
+        let game_context_requested = !casual_redirect && (asks_about_game_context(&cleaned_question)
             || wuthering_visual
             || wuthering_lookup
             || (attached_game_id.is_some()
@@ -2076,12 +2109,14 @@ impl JarvisRuntime {
             || (is_followup_rag_query(&cleaned_question)
                 && history
                     .last()
-                    .is_some_and(|turn| asks_about_game_context(&turn.user)));
+                    .is_some_and(|turn| asks_about_game_context(&turn.user))));
         let generic_guide =
             is_generic_game && game_context_requested && asks_for_game_guide(&cleaned_question);
         let patch_check = recent_patch_change_request(&cleaned_question, attached_image.is_some());
-        let news_topic = resolve_esports_fact(&cleaned_question, history.iter().map(|turn| turn.user.as_str()))
+        let news_topic = (!casual_redirect).then(|| {
+            resolve_esports_fact(&cleaned_question, history.iter().map(|turn| turn.user.as_str()))
             .or_else(|| game_news_topic(&cleaned_question, previous_news_question))
+        }).flatten()
             .filter(|topic| attached_image.is_none() && !(patch_check && topic.is_elden_ring_announcement()))
             .filter(|topic| no_game || matches!(
                 &snapshot_before.game_status,
@@ -2197,10 +2232,6 @@ impl JarvisRuntime {
                 sources.push(format!("存档只读快照({})", save.game_id));
             }
         }
-        if !history.is_empty() {
-            sources.push(format!("连续上下文({}轮)", history.len()));
-        }
-
         let look_up_guide = lore_request.is_none()
             && !unscoped_lore_clarify
             && game_context_requested
@@ -2216,7 +2247,7 @@ impl JarvisRuntime {
                         .last()
                         .is_some_and(|turn| is_idle_guide_request(&turn.user))));
 
-        let npc_question = if attached_game_id == Some("elden_ring")
+        let npc_question = if !casual_redirect && attached_game_id == Some("elden_ring")
             && !wuthering_lookup
             && !patch_check
             && news_topic.is_none()
@@ -2336,7 +2367,7 @@ impl JarvisRuntime {
                 .iter()
                 .any(|cue| cleaned_question.contains(cue))
             && previous_news_question.is_some_and(needs_web_evidence);
-        let external_fact = lore_request.is_some()
+        let external_fact = !casual_redirect && (lore_request.is_some()
             || wuthering_lookup
             || image_context_lookup
             || generic_guide
@@ -2344,7 +2375,14 @@ impl JarvisRuntime {
             || explicit_lookup
             || needs_web_evidence(&cleaned_question)
             || asks_for_unverified_game_fact(&cleaned_question)
-            || lookup_followup;
+            || lookup_followup);
+        let casual_turn = !external_fact && !game_context_requested && attached_image.is_none()
+            && !wuthering_context && news_topic.is_none() && npc_question.is_none()
+            && (!declined_lookup || casual_redirect);
+        let context_turns = if casual_turn { casual_history.len() } else { history.len() };
+        if context_turns != 0 {
+            sources.push(format!("连续上下文({context_turns}轮)"));
+        }
         let attach_screenshot = lore_request.is_none()
             && !verified_unchanged
             && game_context_requested
@@ -2702,37 +2740,7 @@ impl JarvisRuntime {
                 .map(|turn| turn.user.chars().take(160).collect::<String>())
                 .collect();
             context.reverse();
-            let sports_followup = [
-                "比赛", "赛程", "参赛", "出场", "上场", "战队", "首战", "淘汰",
-            ]
-            .iter()
-            .any(|cue| cleaned_question.contains(cue));
-            let scope_text = cleaned_question.to_ascii_lowercase();
-            let new_scope = [
-                "major",
-                "dota",
-                "valorant",
-                "无畏契约",
-                "英雄联盟",
-                "lpl",
-                "lck",
-                "nba",
-                "世界杯",
-            ]
-            .iter()
-            .any(|term| scope_text.contains(term));
-            let event_terms = news_topic
-                .and_then(NewsTopic::event_search_terms)
-                .or_else(|| {
-                    (sports_followup && !new_scope)
-                        .then(|| {
-                            history.iter().rev().find_map(|turn| {
-                                game_news_topic(&turn.user, None)
-                                    .and_then(NewsTopic::event_search_terms)
-                            })
-                        })
-                        .flatten()
-                });
+            let event_terms = news_topic.and_then(NewsTopic::event_search_terms);
             let lookup = async {
                 let api = &snapshot_before.advanced_settings.api;
                 let lookup_image = attached_image.as_deref().or_else(|| {
@@ -2778,7 +2786,9 @@ impl JarvisRuntime {
                     None
                 };
                 let event_terms = if image_subject.is_some() { None } else { event_terms };
-                let game_context = if use_wuwa_lookup {
+                let game_context = if event_terms.is_some() {
+                    None
+                } else if use_wuwa_lookup {
                     Some("鸣潮".to_string())
                 } else if game_context_requested {
                     attached_game_id.map(|_| active_game_name.clone())
@@ -2786,6 +2796,7 @@ impl JarvisRuntime {
                     None
                 };
                 let search_question = match &npc_question {
+                    _ if event_terms.is_some() => cleaned_question.clone(),
                     _ if lore_question.is_some() => lore_question.clone().unwrap_or_default(),
                     Some(NpcQuestion::Search(query)) => query.clone(),
                     Some(NpcQuestion::IdentifyImage) => format!(
@@ -2801,7 +2812,9 @@ impl JarvisRuntime {
                     ),
                 };
                 // 鸣潮上下文同时走 game_context=鸣潮 与 WutheringWaves，查证词才不会丢游戏指代。
-                let purpose = if use_wuwa_lookup {
+                let purpose = if event_terms.is_some() {
+                    crate::brain::web_lookup::LookupPurpose::Required
+                } else if use_wuwa_lookup {
                     crate::brain::web_lookup::LookupPurpose::WutheringWaves
                 } else if npc_lookup {
                     crate::brain::web_lookup::LookupPurpose::NpcGuide
@@ -3210,7 +3223,7 @@ impl JarvisRuntime {
             q_clone.push_str("\n按鸣潮玩家用语展开后的问题：");
             q_clone.push_str(&wuthering_question);
         }
-        let history_clone = history.clone();
+        let history_clone = if casual_turn { casual_history } else { history.clone() };
         let mut rag_clone = rag_hits.clone();
         if wuthering_context {
             let recent_users: Vec<&str> = history
@@ -3277,11 +3290,12 @@ impl JarvisRuntime {
                     latency: None,
                 };
                 if !self
-                    .finish_conversation_turn(
+                    .finish_conversation_turn_with_context(
                         conversation_scope,
                         conversation_revision,
                         record,
                         &timing,
+                        casual_turn,
                     )
                     .await
                 {
@@ -3319,8 +3333,19 @@ impl JarvisRuntime {
         &self,
         scope: ConversationScope,
         revision: u64,
+        record: QaEvidenceRecord,
+        timing: &ReplyTiming,
+    ) -> bool {
+        self.finish_conversation_turn_with_context(scope, revision, record, timing, false).await
+    }
+
+    async fn finish_conversation_turn_with_context(
+        &self,
+        scope: ConversationScope,
+        revision: u64,
         mut record: QaEvidenceRecord,
         timing: &ReplyTiming,
+        casual: bool,
     ) -> bool {
         let mut status = self.state.write().await;
         let mut memory = self.conversation.lock().await;
@@ -3353,7 +3378,12 @@ impl JarvisRuntime {
                 && has_visual_cue(&record.question))
             || is_spatial_or_local_turn(&record.question, &record.answer);
         Self::set_record_latency(&mut record, timing);
-        match memory.record(scope, &record, requires_live_context) {
+        let result = if casual {
+            memory.record_with_context(scope, &record, requires_live_context, true)
+        } else {
+            memory.record(scope, &record, requires_live_context)
+        };
+        match result {
             Ok(true) => {
                 let _ = self.events_tx.send(CoreEvent::ConversationStorageRecovered);
             }
