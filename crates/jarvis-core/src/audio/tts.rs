@@ -19,12 +19,16 @@ use std::thread::JoinHandle;
 use tracing::{info, warn};
 
 use crate::audio::masters::{load_master_entry, persona_to_master_key, resolve_master_wav};
-use crate::brain::http::{base64_decode, base64_encode, winhttp_post_bytes, winhttp_post_bytes_with_headers};
+use crate::brain::http::{base64_decode, base64_encode, winhttp_post_bytes};
+#[cfg(not(windows))]
+use crate::brain::http::winhttp_post_bytes_with_headers;
 use crate::protocol::{ApiProviderConfig, PersonaTone};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+pub(crate) const FISH_FIRST_AUDIO_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Debug, Clone)]
 pub struct TtsSpeakRequest {
@@ -561,11 +565,10 @@ pub fn resolve_effective_voice_override(api: &ApiProviderConfig, tone: &PersonaT
     let global_voice = api.tts_voice.trim();
     if is_fish && (global_voice.is_empty() || global_voice.eq_ignore_ascii_case("auto"))
     {
-        if let Some(entry) = load_master_entry(tone) {
-            let fish_id = entry.fish_reference_id.trim();
-            if !fish_id.is_empty() {
-                return fish_id.to_string();
-            }
+        if let Some(entry) = load_master_entry(tone)
+            && let Some(fish_id) = entry.first_fish_reference_id()
+        {
+            return fish_id.to_string();
         }
     }
     api.tts_voice.clone()
@@ -1353,6 +1356,57 @@ fn compact_error_snippet(raw: &[u8]) -> String {
     out
 }
 
+#[cfg(windows)]
+fn fetch_fish_audio(
+    endpoint: &str,
+    token: &str,
+    content_type: &str,
+    model: &str,
+    body: Vec<u8>,
+) -> Result<(u16, Vec<u8>), String> {
+    let start = Instant::now();
+    let received = std::cell::Cell::new(false);
+    let waiting_too_long = || !received.get() && start.elapsed() >= FISH_FIRST_AUDIO_TIMEOUT;
+    let mut status = 0;
+    let mut audio = Vec::new();
+    crate::brain::http::post_stream(
+        endpoint,
+        token,
+        content_type,
+        model,
+        body,
+        waiting_too_long,
+        |code, _| {
+            status = code;
+            Ok(())
+        },
+        |chunk| {
+            received.set(true);
+            audio.extend_from_slice(chunk);
+            Ok(())
+        },
+    )
+    .map_err(|err| {
+        if waiting_too_long() {
+            "Fish Audio 等待音频超时".to_string()
+        } else {
+            err
+        }
+    })?;
+    Ok((status, audio))
+}
+
+#[cfg(not(windows))]
+fn fetch_fish_audio(
+    endpoint: &str,
+    token: &str,
+    content_type: &str,
+    model: &str,
+    body: Vec<u8>,
+) -> Result<(u16, Vec<u8>), String> {
+    winhttp_post_bytes_with_headers(endpoint, token, content_type, &[("model", model)], &body, |_| {})
+}
+
 fn synthesize_fish_or_fallback(
     text: &str,
     req: &TtsSpeakRequest,
@@ -1365,9 +1419,7 @@ fn synthesize_fish_or_fallback(
         .filter(|k| !k.is_empty())
         .unwrap_or("");
     if token.is_empty() && req.base_url.trim().is_empty() {
-        let note = "Fish Audio API Key 未配置，已自动降级 Edge 语音".to_string();
-        warn!("{note}");
-        return synthesize_edge_fallback(text, req, play_gen, note);
+        return Err("Fish Audio API Key 未配置，改用 Windows 离线语音".to_string());
     }
 
     let endpoint = resolve_fish_tts_endpoint(&req.base_url);
@@ -1375,29 +1427,17 @@ fn synthesize_fish_or_fallback(
     let FishRequestBody { content_type, bytes: body, label: source_tag, voice_key } = match fish_request_body(text, req, false) {
         Ok(body) => body,
         Err(err) => {
-            let note = format!("{err}，Fish Audio 已自动降级 Edge 语音");
-            warn!("{note}");
-            return synthesize_edge_fallback(text, req, play_gen, note);
+            return Err(format!("Fish Audio 请求失败（{err}），改用 Windows 离线语音"));
         }
     };
 
-    let extra_headers = [("model", model_id.as_str())];
-    match winhttp_post_bytes_with_headers(
-        &endpoint,
-        token,
-        content_type,
-        &extra_headers,
-        &body,
-        |_| {},
-    ) {
+    match fetch_fish_audio(&endpoint, token, content_type, &model_id, body) {
         Ok((status, audio_bytes)) if (200..300).contains(&status) => {
             if audio_bytes.len() < 128 {
-                let note = format!(
-                    "Fish Audio 返回音频过短 ({} bytes)，已自动降级 Edge",
+                return Err(format!(
+                    "Fish Audio 返回音频过短（{} 字节），改用 Windows 离线语音",
                     audio_bytes.len()
-                );
-                warn!("{note}");
-                return synthesize_edge_fallback(text, req, play_gen, note);
+                ));
             }
             let is_wav = is_wav_bytes(&audio_bytes);
             let ext = if is_wav { "wav" } else { "mp3" };
@@ -1412,14 +1452,10 @@ fn synthesize_fish_or_fallback(
         }
         Ok((status, raw)) => {
             let snippet = compact_error_snippet(&raw);
-            let note = format!("Fish Audio HTTP {status}（{snippet}），已自动降级 Edge");
-            warn!("{note}");
-            synthesize_edge_fallback(text, req, play_gen, note)
+            Err(format!("Fish Audio HTTP {status}（{snippet}），改用 Windows 离线语音"))
         }
         Err(err) => {
-            let note = format!("Fish Audio 网络异常（{err}），已自动降级 Edge");
-            warn!("{note}");
-            synthesize_edge_fallback(text, req, play_gen, note)
+            Err(format!("Fish Audio 网络异常（{err}），改用 Windows 离线语音"))
         }
     }
 }
@@ -2296,6 +2332,63 @@ mod tests {
         );
         let auto_desc = describe_tts_engine("fish-tts", "auto", "", &PersonaTone::SavageRoast);
         assert!(auto_desc.starts_with("Fish Audio("));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_fish_file_request_uses_offline_voice() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + FISH_FIRST_AUDIO_TIMEOUT;
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                    Err(error) => panic!("Fish test server could not accept a request: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let prepared = prepare_tts_audio(
+            &TtsSpeakRequest {
+                text: "本地播报测试".to_string(),
+                provider: "fish-tts".to_string(),
+                voice: "fixture".to_string(),
+                base_url,
+                model: String::new(),
+                api_key: None,
+                tone: PersonaTone::PureTool,
+                persistent_cache: false,
+            },
+            1,
+        );
+        server.join().unwrap();
+        assert!(prepared.path.is_none());
+        assert_eq!(prepared.voice_used, "SAPI5");
+        assert!(prepared.fallback_reason.unwrap().contains("Fish Audio HTTP 503"));
     }
 
     #[test]

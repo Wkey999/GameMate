@@ -531,6 +531,7 @@ impl JarvisRuntime {
         has_bgm: bool,
     ) {
         use crate::audio::fish_stream::{self, CancelCheck, PcmPackets};
+        use crate::audio::tts::FISH_FIRST_AUDIO_TIMEOUT;
 
         let policy = fish_playback_policy(
             &base_req.provider,
@@ -580,6 +581,7 @@ impl JarvisRuntime {
         });
 
         let mut chunk = 0u64;
+        let mut offline_reason: Option<String> = None;
         // Narration already activated ducking before starting the BGM lane.
         let mut activated = has_bgm;
         while let Some((req, packets)) = pending.recv().await {
@@ -588,12 +590,12 @@ impl JarvisRuntime {
             }
             let mut backup = true;
             if let Some(mut packets) = packets.filter(|_| streaming.load(Ordering::Acquire)) {
-                let first_packet = packets.recv().await;
+                let first_packet = tokio::time::timeout(FISH_FIRST_AUDIO_TIMEOUT, packets.recv()).await;
                 if playback_cancelled() {
                     return;
                 }
                 let fault = match first_packet {
-                    Some(Ok(first_audio)) => {
+                    Ok(Some(Ok(first_audio))) => {
                         if !activated {
                             if !self.activate_speaking(speech_gen).await {
                                 return;
@@ -623,8 +625,19 @@ impl JarvisRuntime {
                             Err(err) => Some(err.to_string()),
                         }
                     }
-                    Some(Err(reason)) => Some(reason),
-                    None => Some("没有收到 PCM 音频".to_string()),
+                    Ok(Some(Err(reason))) => {
+                        if !reason.starts_with("Fish Audio 返回了非 PCM 类型")
+                            && !reason.starts_with("Fish Audio 响应带有非 PCM 音频头")
+                        {
+                            offline_reason = Some(reason.clone());
+                        }
+                        Some(reason)
+                    }
+                    Ok(None) | Err(_) => {
+                        let reason = "Fish Audio 未及时返回音频".to_string();
+                        offline_reason = Some(reason.clone());
+                        Some(reason)
+                    }
                 };
                 if playback_cancelled() {
                     return;
@@ -632,7 +645,9 @@ impl JarvisRuntime {
                 if let Some(fault) = fault {
                     streaming.store(false, Ordering::Release);
                     warn!(%fault, "Fish Audio PCM stream failed");
-                    let notice = if backup {
+                    let notice = if offline_reason.is_some() {
+                        "Fish Audio 暂不可用，改用 Windows 离线语音。"
+                    } else if backup {
                         "Fish Audio 流式播报失败，已切回常规语音。"
                     } else {
                         "Fish Audio 流式播报中断，后续内容改用常规语音。"
@@ -646,8 +661,18 @@ impl JarvisRuntime {
             if backup {
                 let file_id = speech_gen.saturating_mul(100).saturating_add(chunk);
                 let cancelled = Arc::clone(&playback_cancelled);
+                let fallback = offline_reason.clone();
                 let Ok(Some(prepared)) = tokio::task::spawn_blocking(move || {
-                    (!cancelled()).then(|| prepare_tts_audio(&req, file_id))
+                    (!cancelled()).then(|| {
+                        if let Some(reason) = fallback {
+                            let local_req = TtsSpeakRequest { provider: "local-sapi".to_string(), ..req };
+                            let mut prepared = prepare_tts_audio(&local_req, file_id);
+                            prepared.fallback_reason = Some(format!("{reason}，改用 Windows 离线语音"));
+                            prepared
+                        } else {
+                            prepare_tts_audio(&req, file_id)
+                        }
+                    })
                 })
                 .await
                 else {

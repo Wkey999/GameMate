@@ -22,10 +22,11 @@ static STATUS: Mutex<Option<LocalAsrStatus>> = Mutex::new(None);
 static INTERPRETER: OnceLock<Option<&'static str>> = OnceLock::new();
 
 pub fn current_status() -> LocalAsrStatus {
-    match STATUS.lock() {
-        Ok(slot) => slot.clone().unwrap_or_else(probe),
-        Err(_) => probe(),
-    }
+    cached_status().unwrap_or_else(probe)
+}
+
+fn cached_status() -> Option<LocalAsrStatus> {
+    STATUS.lock().ok().and_then(|slot| slot.clone())
 }
 
 pub fn set_status(status: LocalAsrStatus) {
@@ -53,8 +54,8 @@ fn status_for(state: LocalAsrState, detail: impl Into<String>) -> LocalAsrStatus
 /// 只做文件存在性 + 解释器探测，不启动进程。供引导页「重新检测」使用。
 pub fn probe() -> LocalAsrStatus {
     // 下载进行中不要用静态探测覆盖实时进度。
-    if super::model_fetch::is_running() {
-        return current_status();
+    if super::model_fetch::is_running() && let Some(status) = cached_status() {
+        return status;
     }
     if !cfg!(windows) {
         return LocalAsrStatus {

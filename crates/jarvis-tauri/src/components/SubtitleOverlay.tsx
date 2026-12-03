@@ -6,6 +6,7 @@ import {
   DEFAULT_SUBTITLE_STYLE,
   dispatchCoreCommand,
   loadSubtitleStyle,
+  setSubtitleOverlayVisible,
   subscribeCoreEvents,
   type SubtitleStyleConfig,
 } from '../services/coreBridge';
@@ -26,6 +27,9 @@ const EVENT_TAG_LABELS: Record<string, string> = {
   '[发现新赐福]': '发现新赐福',
   '[低血量预警]': '低血量提醒',
 };
+
+// Allow the CSS fade-out (220 ms) to finish before hiding the native window.
+const HIDE_WINDOW_DELAY_MS = 240;
 
 function formatSubtitleMetaLabel(question: string): string {
   const trimmed = question.trim();
@@ -53,10 +57,22 @@ export function SubtitleOverlay() {
   const hideTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (visible) {
+      void setSubtitleOverlayVisible(true).catch(console.warn);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void setSubtitleOverlayVisible(false).catch(console.warn);
+    }, HIDE_WINDOW_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [visible, subtitle]);
+
+  useEffect(() => {
     document.documentElement.classList.add('gm-subtitle-mode');
     document.body.classList.add('gm-subtitle-mode');
 
     let active = true;
+    let displayGeneration = 0;
     let unlisten: (() => void) | undefined;
     let unlistenPreview: (() => void) | undefined;
     let unlistenStyle: (() => void) | undefined;
@@ -84,6 +100,10 @@ export function SubtitleOverlay() {
     };
 
     const showSubtitleRecord = async (rec: QaEvidenceRecord) => {
+      const cleanAnswer = stripPerformanceTags(rec.answer);
+      if (!cleanAnswer) return;
+
+      const generation = ++displayGeneration;
       let currentTone = toneRef.current;
       try {
         const snap = await dispatchCoreCommand({ cmd: 'get_snapshot_status' });
@@ -95,14 +115,14 @@ export function SubtitleOverlay() {
         // Keep last cached tone if snapshot refresh fails.
       }
 
-      const cleanAnswer = stripPerformanceTags(rec.answer);
-      if (!cleanAnswer) return;
+      if (!active || generation !== displayGeneration) return;
 
       const durationMs = Math.min(12_000, Math.max(5_000, cleanAnswer.length * 180 + 2_500));
       displayLine(formatSubtitleMetaLabel(rec.question), cleanAnswer, rec.persona_tone ?? currentTone, durationMs);
     };
 
     const showPreviewLine = async () => {
+      const generation = ++displayGeneration;
       let currentTone = toneRef.current;
       try {
         const snap = await dispatchCoreCommand({ cmd: 'get_snapshot_status' });
@@ -113,7 +133,9 @@ export function SubtitleOverlay() {
       } catch {
         // Keep last cached tone.
       }
-      displayLine('字幕已开启', '底部电影字幕已开启（无底色穿透显示）', currentTone, 2_500);
+      if (active && generation === displayGeneration) {
+        displayLine('字幕已开启', '底部电影字幕已开启（无底色穿透显示）', currentTone, 2_500);
+      }
     };
 
     void subscribeCoreEvents((ev) => {
@@ -121,6 +143,7 @@ export function SubtitleOverlay() {
       if (ev.event === 'qa_completed') {
         void showSubtitleRecord(ev.payload);
       } else if (ev.event === 'voice_phase_changed' && ev.payload.phase === 'interrupted') {
+        ++displayGeneration;
         if (hideTimerRef.current !== null) {
           window.clearTimeout(hideTimerRef.current);
           hideTimerRef.current = null;

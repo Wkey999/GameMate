@@ -50,6 +50,9 @@ fn tts_provider_key_filename(provider: &str) -> &'static str {
 }
 
 fn llm_provider_key_filename(base_url: &str) -> &'static str {
+    if crate::brain::http::is_siliconflow_api_url(base_url) {
+        return "api_key_siliconflow.dpapi";
+    }
     let lower = base_url.trim().to_ascii_lowercase();
     if lower.contains("generativelanguage.googleapis.com") {
         "api_key_gemini.dpapi"
@@ -68,7 +71,7 @@ fn llm_provider_key_file_path(base_url: &str) -> Result<PathBuf, String> {
 
 fn legacy_key_matches_base_url(base_url: &str, key: &str) -> bool {
     let trimmed = key.trim();
-    if is_masked_or_empty_secret(trimmed) {
+    if is_masked_or_empty_secret(trimmed) || crate::brain::http::is_siliconflow_api_url(base_url) {
         return false;
     }
     let is_gemini_key = trimmed.starts_with("AIza");
@@ -468,6 +471,18 @@ mod tests {
             llm_provider_key_filename("https://api.deepseek.com/v1"),
             "api_key_deepseek.dpapi"
         );
+        assert_eq!(
+            llm_provider_key_filename("https://api.siliconflow.cn/v1"),
+            "api_key_siliconflow.dpapi"
+        );
+        assert_eq!(
+            llm_provider_key_filename("https://api.siliconflow.cn.example.com/v1"),
+            "api_key_custom.dpapi"
+        );
+        assert!(!legacy_key_matches_base_url(
+            "https://api.siliconflow.cn/v1",
+            "sk-deepseek-key"
+        ));
         assert_eq!(
             llm_provider_key_filename("https://api.openai.com/v1"),
             "api_key_openai.dpapi"

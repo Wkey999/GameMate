@@ -3642,6 +3642,23 @@ async fn reports_environment_health_with_embedded_dbs() {
     assert_eq!(snap.env_health.quest_db_count, 31);
 }
 
+#[tokio::test]
+async fn cloud_only_snapshot_reports_local_recognition_disabled() {
+    let runtime = JarvisRuntime::new();
+    {
+        let mut state = runtime.state.write().await;
+        state.advanced_settings.api.asr_mode = AsrRuntimeMode::CloudOnly;
+        state.local_asr = LocalAsrStatus::default();
+    }
+    let snapshot = runtime
+        .handle_command(CoreCommand::GetSnapshotStatus)
+        .await
+        .unwrap();
+    assert!(matches!(snapshot.local_asr.state, LocalAsrState::Disabled));
+    assert!(snapshot.local_asr.worker_path.is_none());
+    assert!(snapshot.local_asr.model_path.is_none());
+}
+
 #[test]
 fn detects_telemetry_death_and_bloodstain_rune_recovery() {
     assert!(detect_telemetry_death(Some(1200), Some(0), Some(1581)));

@@ -1,5 +1,6 @@
 import {
   Badge,
+  Banner,
   Button,
   Card,
   Dialog,
@@ -306,7 +307,7 @@ export const MINIMAX_VOICE_OPTIONS = [
 const ASR_MODE_OPTIONS = [
   {
     value: 'cloud_light_fallback',
-    label: '本地优先，云端兜底（推荐）',
+    label: '本地优先，云端兜底',
     description: '后台预热 SenseVoice，本地未就绪或识别失败时才上传录音',
   },
   {
@@ -314,13 +315,18 @@ const ASR_MODE_OPTIONS = [
     label: '本地离线识别',
     description: '无需联网与 Key，全本地运行',
   },
+  {
+    value: 'cloud_only',
+    label: '仅云端识别',
+    description: '将检测到的语音发送给所选服务商，不加载本地识别模型',
+  },
 ];
 
 const ASR_ENDPOINT_PRESETS = [
   {
     id: 'siliconflow',
-    label: '硅基流动免费 SenseVoice（推荐 · 默认联动）',
-    description: '免费、高准度中文与游戏黑话识别',
+    label: '硅基流动 SenseVoice（推荐）',
+    description: 'SenseVoiceSmall 中文语音识别',
     baseUrl: 'https://api.siliconflow.cn/v1',
     model: 'FunAudioLLM/SenseVoiceSmall',
   },
@@ -344,7 +350,7 @@ const TTS_OPTIONS = [
   {
     value: 'fish-tts',
     label: 'Fish Audio（角色声线克隆推荐）',
-    description: '表现力强，内置预置声线直接出声',
+    description: '内置角色声线，连接失败时使用 Windows 离线语音',
   },
   {
     value: 'mimo-tts',
@@ -442,10 +448,14 @@ interface ModelsAndVoicePanelProps {
   onOpenApiKey: (provider: 'deepseek' | 'siliconflow' | 'fishaudio') => void;
 }
 
-/** 三家 Key 的注册入口：省掉用户自己找「哪儿能拿 Key」这一步。 */
+const CHAT_MODEL_PRESETS = [
+  { label: 'DeepSeek 官方 API', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
+  { label: '硅基流动 API（支持代金券）', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V4.1-Flash' },
+];
+
 const KEY_SHORTCUTS: { id: 'deepseek' | 'siliconflow' | 'fishaudio'; label: string; hint: string }[] = [
   { id: 'deepseek', label: 'DeepSeek', hint: '后台大模型' },
-  { id: 'siliconflow', label: '硅基流动', hint: '免费 ASR / 小模型' },
+  { id: 'siliconflow', label: '硅基流动', hint: '后台大模型 / 语音识别' },
   { id: 'fishaudio', label: 'Fish Audio', hint: '角色声线' },
 ];
 
@@ -513,8 +523,6 @@ export function ModelsAndVoicePanel({
       ...initialSettings,
       api: {
         ...initialSettings.api,
-        base_url: 'https://api.deepseek.com/v1',
-        vision_model: 'deepseek-flash',
         tts_provider: normalizeTtsProvider(initialSettings.api.tts_provider),
       },
     });
@@ -525,6 +533,19 @@ export function ModelsAndVoicePanel({
   const activeTtsProvider = normalizeTtsProvider(draft.api.tts_provider);
   const isSameSavedTtsProvider =
     normalizeTtsProvider(initialSettings.api.tts_provider) === activeTtsProvider;
+  const isSameSavedChatProvider = draft.api.base_url === initialSettings.api.base_url;
+  const usesSiliconFlow = draft.api.base_url === 'https://api.siliconflow.cn/v1';
+  const chatKeySaved = isSameSavedChatProvider && initialSettings.api.api_key_configured;
+
+  function handleChatProviderChange(baseUrl: string | null) {
+    const preset = CHAT_MODEL_PRESETS.find((item) => item.baseUrl === baseUrl);
+    if (!preset || preset.baseUrl === draft.api.base_url) return;
+    setApiKeyInput('');
+    setDraft((prev) => ({
+      ...prev,
+      api: { ...prev.api, base_url: preset.baseUrl, vision_model: preset.model },
+    }));
+  }
 
   function handleAsrPresetChange(nextId: string | null) {
     if (!nextId) return;
@@ -566,16 +587,8 @@ export function ModelsAndVoicePanel({
         if (!t || /^[•*·]+$/.test(t)) return null;
         return t;
       };
-      const normalizedDraft: AdvancedSettings = {
-        ...draft,
-        api: {
-          ...draft.api,
-          base_url: 'https://api.deepseek.com/v1',
-          vision_model: 'deepseek-flash',
-        },
-      };
       const saved = await onSaveSettings(
-        normalizedDraft,
+        draft,
         stripMasked(apiKeyInput),
         stripMasked(ttsApiKeyInput),
         stripMasked(asrApiKeyInput),
@@ -628,25 +641,39 @@ export function ModelsAndVoicePanel({
       <Card padding={4}>
         <VStack gap={2}>
           <HStack justify="between" align="center">
-            <Heading level={4}>后台大模型 · DeepSeek 4.1 Flash</Heading>
-            <Badge
-              variant={draft.api.api_key_configured ? 'success' : 'warning'}
-              label={draft.api.api_key_configured ? 'API Key 已加密保存' : '尚未填写 API Key'}
-            />
+            <Heading level={4}>后台大模型 · DeepSeek V4.1 Flash</Heading>
+            {isSameSavedChatProvider && (
+              <Badge
+                variant={chatKeySaved ? 'success' : 'warning'}
+                label={chatKeySaved ? 'API Key 已加密保存' : '尚未填写 API Key'}
+              />
+            )}
           </HStack>
-          <Text type="supporting" size="sm">
-            固定使用 DeepSeek 官方 `deepseek-flash` 模型，原生支持游戏抓帧识图与低延迟语音对话。
+          <Selector
+            label="后台大模型服务商"
+            options={CHAT_MODEL_PRESETS.map(({ baseUrl, label }) => ({ value: baseUrl, label }))}
+            value={draft.api.base_url}
+            onChange={handleChatProviderChange}
+            width="100%"
+          />
+          <Text type="supporting" size="xsm">
+            {usesSiliconFlow
+              ? '使用硅基流动账号的 API Key。已领取的 16 元通用券会自动优先抵扣符合条件的用量，余额为 0 也可先用券。券用完或过期后，按平台账户余额和计费规则结算。'
+              : '使用 DeepSeek 官方账号的 API Key。对话和识图按 DeepSeek 官方账户计费，硅基流动的代金券仅适用于硅基流动的用量。'}
           </Text>
+          {usesSiliconFlow && (
+            <Text type="supporting" size="xsm">
+              通用联网查证仍通过 DeepSeek 官方 API，需单独配置官方 Key，并由 DeepSeek 官方结算。
+            </Text>
+          )}
           <TextInput
             type="password"
-            label="DeepSeek API Key（必填 · 本机 DPAPI 加密保存）"
+            label={usesSiliconFlow ? '硅基流动 API Key' : '大模型 API Key'}
             value={apiKeyInput}
             placeholder={
-              draft.api.api_key_configured
-                ? '••••••••（已保存，留空则保持不变；输入新 Key 将覆盖）'
-                : '请输入 sk-... 开头的 DeepSeek API Key'
+              chatKeySaved ? '••••••••（已保存）' : '填写所选平台的 API Key'
             }
-            description="凭据仅存储在当前 Windows 用户本地系统加密区，切勿泄露或上传第三方。"
+            description="两家 Key 分开加密保存在本机。留空会使用所选平台已保存的 Key。"
             width="100%"
             onChange={setApiKeyInput}
           />
@@ -660,7 +687,7 @@ export function ModelsAndVoicePanel({
             <HStack gap={1.5} align="center">
               <Heading level={4}>语音识别（ASR）</Heading>
               <span
-                title="开启语音伴随后，本地 SenseVoice 在后台加载。关闭伴随时释放模型内存。"
+                title="本地模式开启语音伴随后会加载 SenseVoice。选择仅云端识别可跳过本地模型。"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -677,10 +704,10 @@ export function ModelsAndVoicePanel({
                 ?
               </span>
             </HStack>
-            {draft.api.asr_mode === 'cloud_light_fallback' && (
+            {draft.api.asr_mode !== 'local_cpu_low_priority' && (
               <Badge
                 variant={draft.api.asr_api_key_configured ? 'success' : 'warning'}
-                label={draft.api.asr_api_key_configured ? '云端 Key 已保存' : '可配置云端 Key'}
+                label={draft.api.asr_api_key_configured ? '云端 Key 已保存' : '云端 Key 未保存'}
               />
             )}
           </HStack>
@@ -700,10 +727,10 @@ export function ModelsAndVoicePanel({
             }}
           />
 
-          {draft.api.asr_mode === 'cloud_light_fallback' ? (
+          {draft.api.asr_mode !== 'local_cpu_low_priority' ? (
             <>
               <Selector
-                label="云端兜底方案"
+                label="语音识别服务商"
                 options={ASR_ENDPOINT_PRESETS.map((p) => ({
                   value: p.id,
                   label: p.label,
@@ -725,6 +752,11 @@ export function ModelsAndVoicePanel({
                 width="100%"
                 onChange={setAsrApiKeyInput}
               />
+              {draft.api.asr_mode === 'cloud_only' && (
+                <Text type="supporting" size="sm">
+                  录到的语音会上传到所选服务商。断网时可改用文字，或切回本地识别。
+                </Text>
+              )}
             </>
           ) : (
             <Text type="supporting" size="sm">
@@ -982,7 +1014,7 @@ export function ModelsAndVoicePanel({
             }))}
           />
           <Text type="supporting" size="sm">
-            开启后，遇到赛程、补丁等需要查证的问题会自动查资料，并在答案下显示来源和日期。需要通用搜索时会使用 DeepSeek API。关闭后仍可说「联网查一下」单次查询。点击上方「保存配置」生效。
+            开启后，遇到赛程、补丁等需要查证的问题会自动查资料，并在答案下显示来源和日期。通用搜索使用 DeepSeek 官方 API 和官方 Key。关闭后仍可说「联网查一下」单次查询。点击上方「保存配置」生效。
           </Text>
         </VStack>
       </Card>
@@ -1058,6 +1090,10 @@ export function SubtitleSettingsPanel({
           </HStack>
         </HStack>
 
+        <Banner
+          status="error"
+          title="实测部分游戏在播报时开启电影字幕可掉帧约 30%，因此默认关闭。"
+        />
         <Switch
           label="开启屏幕底部居中电影字幕"
           value={subtitleEnabled}

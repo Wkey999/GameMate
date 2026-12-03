@@ -151,8 +151,12 @@ export function PreFlight({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const asr = status.local_asr;
-  const kind = localAsrKind(asr?.state);
-  const asrBadge = ASR_BADGE[kind] ?? ASR_BADGE.worker_missing;
+  const api = status.advanced_settings.api;
+  const cloudOnly = api.asr_mode === 'cloud_only';
+  const kind = cloudOnly ? 'disabled' : localAsrKind(asr?.state);
+  const asrBadge = cloudOnly
+    ? { label: api.asr_api_key_configured ? '仅云端 · Key 已保存' : '仅云端 · 待配置 Key', variant: api.asr_api_key_configured ? 'info' : 'warning' } as const
+    : ASR_BADGE[kind] ?? ASR_BADGE.worker_missing;
   const downloading = kind === 'model_downloading' || kind === 'model_verifying';
   const needDownload = kind === 'model_missing' || kind === 'model_corrupted' || kind === 'worker_missing';
   const percent =
@@ -196,8 +200,9 @@ export function PreFlight({
     };
   }, [isDesktop]);
 
-  const api = status.advanced_settings.api;
   const apiKeyReady = api.api_key_configured;
+  const chatProvider = api.base_url === 'https://api.siliconflow.cn/v1' ? 'siliconflow' : 'deepseek';
+  const chatProviderLabel = chatProvider === 'siliconflow' ? '硅基流动' : 'DeepSeek';
   const usingEdge = api.tts_provider === 'edge-tts';
   const ttsReady = usingEdge || api.tts_api_key_configured;
   const telemetryReady =
@@ -224,6 +229,8 @@ export function PreFlight({
   const todos = useMemo(() => {
     const list: { label: string; fail: boolean }[] = [];
     if (!apiKeyReady) list.push({ label: '对话模型 Key', fail: true });
+    if (cloudOnly && !api.asr_api_key_configured)
+      list.push({ label: '云端语音识别 Key', fail: true });
     if (needDownload) list.push({ label: '语音模型下载', fail: false });
     if (asrHasFault)
       list.push({ label: '语音组件修复', fail: true });
@@ -237,7 +244,7 @@ export function PreFlight({
     if (disk?.state === 'fail') list.push({ label: '清理数据盘空间', fail: true });
     else if (disk?.state === 'warn') list.push({ label: '磁盘空间偏紧', fail: false });
     return list;
-  }, [apiKeyReady, needDownload, asrHasFault, ttsReady, telemetryReady, sysChecks]);
+  }, [apiKeyReady, cloudOnly, api.asr_api_key_configured, needDownload, asrHasFault, ttsReady, telemetryReady, sysChecks]);
 
   const summaryText = useMemo(() => {
     if (downloading) return kind === 'model_verifying' ? '正在校验语音模型' : `语音模型下载中 · ${percent}%`;
@@ -286,6 +293,10 @@ export function PreFlight({
         : '缺对话模型 Key——没有它 AI 说不了话。展开报告，第一张卡里贴上 Key 或点链接去拿。';
     }
     if (/语音组件|语音模型|语音识别|语音合成|声线.(好|可)用/.test(q)) {
+      if (cloudOnly && !api.asr_api_key_configured)
+        return '去「模型与语音」填写云端语音识别 Key，使用仅云端识别无需下载模型。';
+      if (cloudOnly)
+        return '已保存云端语音识别 Key，开启语音伴随后可说一句测试转写。';
       if (needDownload) return '本地语音还差一个 229 MB 的模型，报告里点「下载语音模型」即可，可暂停续传。';
       if (kind !== 'ready' && kind !== 'disabled') return '语音组件有点问题，报告里有修复提示。';
       return ttsReady ? '语音没问题，识别和发声都就绪了。' : '发声还没配声线，先用免费音色顶着也行，报告里一键切换。';
@@ -301,7 +312,7 @@ export function PreFlight({
     ]);
     report.push(
       ['法环遥测', telemetryReady ? '已检测到配套组件就绪' : '未检测到组件就绪'],
-      ['本地语音识别', asrBadge.label],
+      ['语音识别', asrBadge.label],
       ['语音合成', ttsReady ? '已配置' : '未配置'],
       ['启动准备待办', todos.map(({ label }) => label).join('、') || '暂无'],
     );
@@ -546,12 +557,12 @@ export function PreFlight({
                 <Text size="sm">已加密保存在本机，可以直接问答。</Text>
               ) : (
                 <>
-                  <Text size="sm">没有它，问什么都不会回答；语音识别只是把你的话变成字。</Text>
+                  <Text size="sm">填写对话模型的 API Key 后即可问答。可在「模型与语音」切换服务商。</Text>
                   <HStack gap={2} wrap="wrap" align="end">
                     <div style={{ flex: 1, minWidth: 260 }}>
                       <TextInput
                         type="password"
-                        label="DeepSeek API Key"
+                        label={`${chatProviderLabel} API Key`}
                         value={keyInput}
                         placeholder="sk-... 开头的 Key"
                         description="只在当前 Windows 用户下加密保存，不会上传。"
@@ -566,7 +577,7 @@ export function PreFlight({
                       isDisabled={!isDesktop}
                       onClick={() => void handleSaveKey()}
                     />
-                    <Button variant="ghost" size="sm" label="拿 Key：DeepSeek ↗" onClick={() => onOpenApiKey('deepseek')} />
+                    <Button variant="ghost" size="sm" label={`获取 ${chatProviderLabel} Key ↗`} onClick={() => onOpenApiKey(chatProvider)} />
                   </HStack>
                   {keyError && <span className="gm-inline-error">{keyError}</span>}
                 </>
@@ -594,7 +605,9 @@ export function PreFlight({
                     />
                   )}
                   {downloading && !paused && <Button variant="secondary" size="sm" label="暂停" onClick={handlePause} />}
-                  {!downloading && !needDownload && (
+                  {cloudOnly ? (
+                    <Button variant="secondary" size="sm" label="识别设置" onClick={onOpenModels} />
+                  ) : !downloading && !needDownload && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -607,7 +620,9 @@ export function PreFlight({
                 </HStack>
               </HStack>
 
-              <Text size="sm">{asr?.detail ?? '本地语音组件缺失，请重新安装或点击修复'}</Text>
+              <Text size="sm">
+                {cloudOnly ? '仅使用云端转写，无需加载本地识别模型。' : asr?.detail ?? '本地语音组件缺失，请重新安装或点击修复'}
+              </Text>
 
               {downloading && (
                 <VStack gap={1}>
@@ -630,7 +645,7 @@ export function PreFlight({
                 </VStack>
               )}
 
-              {!downloading && kind !== 'ready' && (
+              {!cloudOnly && !downloading && kind !== 'ready' && (
                 <HStack gap={2} wrap="wrap" align="center">
                   <Button
                     variant="ghost"
@@ -652,7 +667,7 @@ export function PreFlight({
               )}
 
               <HStack gap={1} wrap="wrap" align="center">
-                <Text type="supporting" size="xsm">云端识别兜底（可选）：</Text>
+                <Text type="supporting" size="xsm">云端识别服务：</Text>
                 <Button variant="ghost" size="sm" label="硅基流动 ↗" onClick={() => onOpenApiKey('siliconflow')} />
               </HStack>
             </VStack>

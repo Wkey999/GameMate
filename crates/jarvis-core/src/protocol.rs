@@ -99,6 +99,8 @@ pub enum AsrRuntimeMode {
     LocalCpuLowPriority,
     /// Use local SenseVoice first during a session, and cloud ASR when it is unavailable or fails.
     CloudLightFallback,
+    /// Send captured speech to cloud ASR without starting a local recognition engine.
+    CloudOnly,
 }
 
 /// 本地识别（SenseVoice sidecar）可用性状态。

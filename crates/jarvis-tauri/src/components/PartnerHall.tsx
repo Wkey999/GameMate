@@ -22,8 +22,6 @@ interface PartnerHallProps {
 }
 
 const MANUAL_FISH_VOICE = 'custom-voice';
-const CN_ORDINALS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
-const cnOrdinal = (index: number): string => CN_ORDINALS[index] ?? '更多';
 
 function formatBoundVoiceSummary(status: SnapshotStatus): {
   label: string;
@@ -45,14 +43,14 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
     if (override && override !== 'auto' && !override.startsWith('zh-')) {
       const matched = fishOptions.find((o) => o.id === override);
       return {
-        label: matched ? `Fish Audio · ${matched.label}` : 'Fish Audio · 自定义音色',
+        label: matched?.label ?? 'Fish Audio · 自定义音色',
         tierBadge: 'Fish 音色',
         tierVariant: 'success',
       };
     }
     if (override !== 'auto' && defaultFishOpt) {
       return {
-        label: `Fish Audio · ${defaultFishOpt.label}`,
+        label: defaultFishOpt.label,
         tierBadge: 'Fish 音色',
         tierVariant: 'success',
       };
@@ -182,7 +180,7 @@ export function PartnerHall({
   const provider = normalizeTtsProvider(status.advanced_settings.api.tts_provider);
   const roleFishOptions = status.fish_voice_options?.[tone] ?? [];
   const savedVoice = status.advanced_settings.api.character_voice_overrides?.[tone]?.trim() ?? '';
-  // 手填的 Fish 音色 ID 也进入选择器列表，按同一套序号命名，不再单独回落到裸输入框。
+  // Keep a manually bound voice visible separately from the community preset.
   const manualFishVoiceRaw = parseFishVoiceId(savedVoice) ?? '';
   const manualFishVoice =
     manualFishVoiceRaw && !roleFishOptions.some((option) => option.id === manualFishVoiceRaw)
@@ -191,7 +189,7 @@ export function PartnerHall({
   const boundCustomOption = manualFishVoice
     ? {
         value: manualFishVoice,
-        label: `社区精选${cnOrdinal(roleFishOptions.length)}`,
+        label: '自定义音色（已绑定）',
       }
     : null;
   // 只有点「自定义」时才展开输入框；已绑定的 ID 作为一个正常选项显示。

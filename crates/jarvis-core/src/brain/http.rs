@@ -56,6 +56,12 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, String> {
     })
 }
 
+pub(crate) fn is_siliconflow_api_url(url: &str) -> bool {
+    parse_http_url(url).is_ok_and(|url| {
+        url.is_https && url.port == 443 && url.host.eq_ignore_ascii_case("api.siliconflow.cn")
+    })
+}
+
 pub fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);

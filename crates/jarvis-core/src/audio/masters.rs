@@ -50,6 +50,31 @@ pub struct VoiceMasterEntry {
     pub fish_reference_options: Vec<FishVoiceOption>,
 }
 
+impl VoiceMasterEntry {
+    pub(crate) fn first_fish_reference_id(&self) -> Option<&str> {
+        self.fish_reference_options
+            .iter()
+            .map(|option| option.id.trim())
+            .find(|id| !id.is_empty())
+            .or_else(|| {
+                let id = self.fish_reference_id.trim();
+                (!id.is_empty()).then_some(id)
+            })
+    }
+
+    fn normalize_fish_preset_override(&self, selected: &mut String) {
+        if let Some(first) = self.first_fish_reference_id()
+            && !first.eq_ignore_ascii_case(selected.trim())
+            && self
+                .fish_reference_options
+                .iter()
+                .any(|option| option.id.trim().eq_ignore_ascii_case(selected.trim()))
+        {
+            *selected = first.to_string();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedMasterWav {
     pub path: PathBuf,
@@ -217,82 +242,29 @@ pub fn list_available_master_persona_ids() -> Vec<String> {
     ready.into_iter().collect()
 }
 
-/// 中文序号：预置音色按顺序编号，保证所有角色、所有界面的写法一致。
-const CN_ORDINALS: &[&str] = &["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
-
-/// 提取原标签括号内的备注，剔除「推荐 / 备选」这类由徽标表达的噪声。
-pub fn preset_note(label: &str) -> String {
-    let inner = label
-        .rsplit_once('（')
-        .and_then(|(_, rest)| rest.split_once('）').map(|(inner, _)| inner))
-        .or_else(|| {
-            label
-                .rsplit_once('(')
-                .and_then(|(_, rest)| rest.split_once(')').map(|(inner, _)| inner))
-        });
-    let inner = match inner {
-        Some(value) => value,
-        None => return String::new(),
-    };
-    inner
-        .split(['·', '、', '|', '/'])
-        .map(str::trim)
-        .filter(|seg| !seg.is_empty() && !seg.contains("推荐") && !seg.contains("备选"))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// 把平台原始音色标签统一成「社区精选N（备注）」。
-pub fn normalize_preset_label(index: usize, original: &str) -> String {
-    let ordinal = CN_ORDINALS.get(index).copied().unwrap_or("更多");
-    let note = preset_note(original);
-    if note.is_empty() {
-        format!("社区精选{ordinal}")
-    } else {
-        format!("社区精选{ordinal}（{note}）")
+pub(crate) fn normalize_fish_preset_overrides(overrides: &mut HashMap<String, String>) {
+    for (persona_id, selected) in overrides {
+        if let Some(entry) = PersonaTone::from_id(persona_id).as_ref().and_then(load_master_entry) {
+            entry.normalize_fish_preset_override(selected);
+        }
     }
 }
 
-/// Return Fish Audio preset options mapped by `persona_id` from `manifest.json`.
-///
-/// 所有角色的音色标签统一为「社区精选一 / 二 / 三（备注）」，不再透出各角色
-/// 原始命名（避免同一功能出现「XX 娘云端音色」「社区鲸鲸」「自建猫系少女」等写法）。
+/// Expose the first Fish Audio preset per persona while retaining manifest alternates for migration.
 pub fn list_fish_voice_options_by_persona() -> HashMap<String, Vec<FishVoiceOption>> {
-    let mut map = HashMap::new();
-    for tone in ALL_PERSONA_TONES {
-        let Some(entry) = load_master_entry(tone) else {
-            continue;
-        };
-        let raw: Vec<FishVoiceOption> = if entry.fish_reference_options.is_empty() {
-            let default_id = entry.fish_reference_id.trim();
-            if default_id.is_empty() {
-                continue;
-            }
-            vec![FishVoiceOption {
-                id: default_id.to_string(),
-                label: String::new(),
+    ALL_PERSONA_TONES
+        .iter()
+        .filter_map(|tone| {
+            let entry = load_master_entry(tone)?;
+            let id = entry.first_fish_reference_id()?;
+            let option = FishVoiceOption {
+                id: id.to_string(),
+                label: "Fish Audio 来源（需要加速器）".to_string(),
                 recommended: true,
-            }]
-        } else {
-            entry.fish_reference_options.clone()
-        };
-        let has_recommended = raw.iter().any(|option| option.recommended);
-        let normalized = raw
-            .iter()
-            .enumerate()
-            .map(|(index, option)| FishVoiceOption {
-                id: option.id.clone(),
-                label: normalize_preset_label(index, &option.label),
-                recommended: if has_recommended {
-                    option.recommended
-                } else {
-                    index == 0
-                },
-            })
-            .collect();
-        map.insert(tone.as_id().to_string(), normalized);
-    }
-    map
+            };
+            Some((tone.as_id().to_string(), vec![option]))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -355,41 +327,42 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_every_preset_label_to_community_pick() {
-        // 括号里只有「推荐」→ 视为无备注
-        assert_eq!(
-            normalize_preset_label(0, "千问娘云端音色（推荐）"),
-            "社区精选一"
-        );
-        // 备注保留，状态词剔除
-        assert_eq!(
-            normalize_preset_label(1, "自建猫系少女 Gemini（修音防炸高能版 · 推荐）"),
-            "社区精选二（修音防炸高能版）"
-        );
-        assert_eq!(
-            normalize_preset_label(0, "社区鲸鲸（DeepSeek 娘原味 · 极速纯 JSON）"),
-            "社区精选一（DeepSeek 娘原味 · 极速纯 JSON）"
-        );
-        assert_eq!(
-            normalize_preset_label(2, "社区温柔大肥鱼（备选 · 柔和版）"),
-            "社区精选三（柔和版）"
-        );
-        // 无括号、英文括号、无备注
-        assert_eq!(normalize_preset_label(0, "社区精选灭霸"), "社区精选一");
-        assert_eq!(normalize_preset_label(1, "Llama 娘 Fish 云端音色"), "社区精选二");
-        assert_eq!(
-            normalize_preset_label(0, "Grok voice (fast json)"),
-            "社区精选一（fast json）"
-        );
-        // 超过十位不 panic，退化为「更多」
-        assert_eq!(normalize_preset_label(12, ""), "社区精选更多");
+    fn keeps_first_preset_in_manifest_order_and_migrates_known_alternates_only() {
+        let mut entry = VoiceMasterEntry {
+            fish_reference_id: "second".into(),
+            fish_reference_options: vec![
+                FishVoiceOption {
+                    id: "first".into(),
+                    label: String::new(),
+                    recommended: false,
+                },
+                FishVoiceOption {
+                    id: "second".into(),
+                    label: String::new(),
+                    recommended: true,
+                },
+                FishVoiceOption {
+                    id: "third".into(),
+                    label: String::new(),
+                    recommended: false,
+                },
+            ],
+            ..VoiceMasterEntry::default()
+        };
+        assert_eq!(entry.first_fish_reference_id(), Some("first"));
+        for (old, expected) in [
+            ("first", "first"),
+            ("SECOND", "first"),
+            ("third", "first"),
+            ("personal", "personal"),
+            ("auto", "auto"),
+        ] {
+            let mut selected = old.to_string();
+            entry.normalize_fish_preset_override(&mut selected);
+            assert_eq!(selected, expected);
+        }
+        entry.fish_reference_options.clear();
+        assert_eq!(entry.first_fish_reference_id(), Some("second"));
     }
 
-    #[test]
-    fn preset_note_drops_status_words_only() {
-        assert_eq!(preset_note("A（推荐）"), "");
-        assert_eq!(preset_note("A（备选 · 元气高亮）"), "元气高亮");
-        assert_eq!(preset_note("A（推荐 · 极速纯 JSON）"), "极速纯 JSON");
-        assert_eq!(preset_note("A"), "");
-    }
 }

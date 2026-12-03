@@ -16,7 +16,7 @@ export type PersonaTone =
 
 export type SpoilerPolicy = 'progressive_anti_trap' | 'direct_full';
 
-export type AsrRuntimeMode = 'local_cpu_low_priority' | 'cloud_light_fallback';
+export type AsrRuntimeMode = 'local_cpu_low_priority' | 'cloud_light_fallback' | 'cloud_only';
 
 export type VoicePhase =
   | 'idle'

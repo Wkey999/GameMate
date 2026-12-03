@@ -78,6 +78,7 @@ pub fn model_likely_text_only(_base_url: &str, model: &str) -> bool {
         || model_l.contains("vision")
         || model_l.contains("deepseek-flash")
         || model_l.contains("deepseek-v4-flash")
+        || model_l.contains("deepseek-v4.1-flash")
         || model_l.contains("gpt-6")
         || model_l.contains("gpt-5")
         || model_l.contains("gpt-4o")
@@ -102,6 +103,7 @@ pub fn should_disable_thinking(base_url: &str, model: &str) -> bool {
     }
     model_l.contains("deepseek-flash")
         || model_l.contains("deepseek-v4-flash")
+        || (model_l.contains("deepseek-v4.1-flash") && http::is_siliconflow_api_url(base_url))
         || base_url.to_ascii_lowercase().contains("deepseek.com")
 }
 
@@ -274,8 +276,10 @@ fn send_chat_request(
         "messages": messages
     });
     if disable_thinking {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("thinking".to_string(), json!({ "type": "disabled" }));
+        if http::is_siliconflow_api_url(endpoint) {
+            payload["enable_thinking"] = json!(false);
+        } else {
+            payload["thinking"] = json!({ "type": "disabled" });
         }
     }
     if let Some(effort) = reasoning_effort {
@@ -827,6 +831,14 @@ mod tests {
 
     #[test]
     fn disables_thinking_for_deepseek_flash_and_preserves_reasoner() {
+        assert!(should_disable_thinking(
+            "https://api.siliconflow.cn/v1",
+            "deepseek-ai/DeepSeek-V4.1-Flash"
+        ));
+        assert!(!model_likely_text_only(
+            "https://api.siliconflow.cn/v1",
+            "deepseek-ai/DeepSeek-V4.1-Flash"
+        ));
         assert!(should_disable_thinking(
             "https://api.deepseek.com/v1",
             "deepseek-flash"

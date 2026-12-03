@@ -398,14 +398,14 @@ export function ControlDeck({
           : status.advanced_settings.api.tts_voice);
   const activeMimoReady = (status.mimo_master_personas ?? []).includes(status.persona_config.tone);
   const asrState = localAsrKind(status.local_asr?.state);
-  const localAsrReady = asrState === 'ready';
   // 只有真正的组件故障才挂徽章：「模型还没下」是设计内的一步，不是故障；
   // 首次进入也不该常驻黄标，改用顶部可关闭提示条。
   const setupNeedsAttention =
-    asrState === 'worker_missing' ||
-    asrState === 'interpreter_missing' ||
-    asrState === 'start_failed' ||
-    asrState === 'model_corrupted';
+    status.advanced_settings.api.asr_mode !== 'cloud_only' &&
+    (asrState === 'worker_missing' ||
+      asrState === 'interpreter_missing' ||
+      asrState === 'start_failed' ||
+      asrState === 'model_corrupted');
 
   function finishFirstRun() {
     setFirstRunDone(true);

@@ -113,7 +113,7 @@ impl JarvisRuntime {
                                 }
                                 runtime
                                     .set_tts_notice(Some(format!(
-                                        "已录到语音但未识别出文字（当前：{}）。请重试，或检查设置中的云端兜底。",
+                                        "已录到语音但未识别出文字（当前：{}）。请重试，或检查语音识别设置。",
                                         outcome.engine_label
                                     )))
                                     .await;

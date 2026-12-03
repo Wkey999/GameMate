@@ -1,4 +1,4 @@
-use jarvis_core::{CoreCommand, CoreEvent, JarvisRuntime, SnapshotStatus};
+use jarvis_core::{CoreCommand, JarvisRuntime, SnapshotStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     Emitter, Manager, Theme,
@@ -869,33 +869,33 @@ fn position_subtitle_window(
     }
 }
 
-fn show_subtitle_overlay_window(sub_win: &tauri::WebviewWindow) -> Result<(), String> {
-    configure_subtitle_overlay_window(sub_win);
-    sub_win.show().map_err(|e| e.to_string())?;
-    configure_subtitle_overlay_window(sub_win);
-    let _ = sub_win.emit("subtitle-preview", ());
-    Ok(())
-}
+static SUBTITLE_OVERLAY_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 fn set_subtitle_overlay_enabled(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
-    if let Some(sub_win) = app.get_webview_window("subtitle") {
-        if enabled {
-            show_subtitle_overlay_window(&sub_win)?;
-        } else {
-            sub_win.hide().map_err(|e| e.to_string())?;
-        }
-        return Ok(sub_win.is_visible().unwrap_or(enabled));
+    SUBTITLE_OVERLAY_ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled && let Some(sub_win) = app.get_webview_window("subtitle") {
+        sub_win.hide().map_err(|e| e.to_string())?;
     }
-    Ok(false)
+    Ok(enabled)
 }
 
 #[tauri::command]
-fn get_subtitle_overlay_enabled(app: tauri::AppHandle) -> Result<bool, String> {
-    Ok(app
-        .get_webview_window("subtitle")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false))
+fn get_subtitle_overlay_enabled() -> bool {
+    SUBTITLE_OVERLAY_ENABLED.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn set_subtitle_overlay_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    if window.label() != "subtitle" {
+        return Err("字幕窗口不可用。".to_string());
+    }
+    if visible && get_subtitle_overlay_enabled() {
+        configure_subtitle_overlay_window(&window);
+        window.show().map_err(|e| e.to_string())
+    } else {
+        window.hide().map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
@@ -908,8 +908,7 @@ fn update_subtitle_overlay_style(
     if let Some(sub_win) = app.get_webview_window("subtitle") {
         position_subtitle_window(&app, &sub_win, bottom_offset);
         let _ = sub_win.emit("subtitle-style-updated", style_json);
-        if show_preview && sub_win.is_visible().unwrap_or(false) {
-            configure_subtitle_overlay_window(&sub_win);
+        if show_preview && get_subtitle_overlay_enabled() {
             let _ = sub_win.emit("subtitle-preview", ());
         }
     }
@@ -918,8 +917,10 @@ fn update_subtitle_overlay_style(
 
 #[tauri::command]
 fn preview_subtitle_overlay(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(sub_win) = app.get_webview_window("subtitle") {
-        show_subtitle_overlay_window(&sub_win)?;
+    if get_subtitle_overlay_enabled()
+        && let Some(sub_win) = app.get_webview_window("subtitle")
+    {
+        sub_win.emit("subtitle-preview", ()).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -951,14 +952,8 @@ pub fn run() {
                         }
                     }
                     "toggle_subtitle" => {
-                        if let Some(sub_win) = app.get_webview_window("subtitle") {
-                            let visible = sub_win.is_visible().unwrap_or(false);
-                            if visible {
-                                let _ = sub_win.hide();
-                            } else {
-                                let _ = show_subtitle_overlay_window(&sub_win);
-                            }
-                        }
+                        let enabled = !get_subtitle_overlay_enabled();
+                        let _ = set_subtitle_overlay_enabled(app.clone(), enabled);
                     }
                     "quit" => {
                         app.exit(0);
@@ -984,7 +979,8 @@ pub fn run() {
             .skip_taskbar(true)
             .resizable(false)
             .focused(false)
-            .visible(true);
+            .focusable(false)
+            .visible(false);
 
             let (win_w, win_h, pos_xy) = compute_subtitle_bounds(app.handle(), 46.0);
             sub_builder = sub_builder.inner_size(win_w, win_h);
@@ -1016,13 +1012,6 @@ pub fn run() {
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
-                            if matches!(ev, CoreEvent::QaCompleted(_)) {
-                                if let Some(sub_win) = app_handle.get_webview_window("subtitle") {
-                                    if sub_win.is_visible().unwrap_or(false) {
-                                        configure_subtitle_overlay_window(&sub_win);
-                                    }
-                                }
-                            }
                             let _ = app_handle.emit("jarvis-core-event", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -1071,6 +1060,7 @@ pub fn run() {
             hide_to_tray,
             set_subtitle_overlay_enabled,
             get_subtitle_overlay_enabled,
+            set_subtitle_overlay_visible,
             update_subtitle_overlay_style,
             preview_subtitle_overlay,
             get_appearance,

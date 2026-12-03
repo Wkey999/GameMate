@@ -1,13 +1,15 @@
 //! Tiered Speech-to-Text (ASR) engine with strict 0 MB VRAM invariant in local mode.
 //!
-//! Backends:
-//! Voice sessions prewarm `%LOCALAPPDATA%\GameJarvis\models\sensevoice` on two low-priority CPU threads.
-//! The configured fallback is either OpenAI-compatible cloud ASR or the offline Whisper/SAPI chain.
+//! Local modes prewarm SenseVoice on two low-priority CPU threads. The cloud-only mode
+//! sends captured speech to the configured OpenAI-compatible endpoint directly.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
@@ -37,16 +39,42 @@ pub struct AsrOutcome {
 
 pub(crate) struct AsrSession {
     stopped: AtomicBool,
+    backend: Mutex<SessionBackend>,
+}
+
+struct SessionBackend {
+    mode: AsrRuntimeMode,
     #[cfg(windows)]
-    sensevoice: SenseVoiceWorker,
+    sensevoice: Option<Arc<SenseVoiceWorker>>,
 }
 
 impl AsrSession {
-    pub(crate) fn prewarm() -> Self {
-        Self {
+    pub(crate) fn start(mode: AsrRuntimeMode) -> Self {
+        let session = Self {
             stopped: AtomicBool::new(false),
-            #[cfg(windows)]
-            sensevoice: SenseVoiceWorker::prewarm(),
+            backend: Mutex::new(SessionBackend {
+                mode: mode.clone(),
+                #[cfg(windows)]
+                sensevoice: None,
+            }),
+        };
+        session.set_mode(&mode);
+        session
+    }
+
+    pub(crate) fn set_mode(&self, mode: &AsrRuntimeMode) {
+        let mut backend = self.backend.lock().unwrap();
+        if self.is_stopped() {
+            return;
+        }
+        backend.mode = mode.clone();
+        #[cfg(windows)]
+        if *mode == AsrRuntimeMode::CloudOnly {
+            if let Some(worker) = backend.sensevoice.take() {
+                worker.stop();
+            }
+        } else {
+            backend.sensevoice.get_or_insert_with(|| Arc::new(SenseVoiceWorker::prewarm()));
         }
     }
 
@@ -57,7 +85,9 @@ impl AsrSession {
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         #[cfg(windows)]
-        self.sensevoice.stop();
+        if let Some(worker) = self.backend.lock().unwrap().sensevoice.take() {
+            worker.stop();
+        }
     }
 
     pub(crate) fn transcribe(
@@ -65,12 +95,14 @@ impl AsrSession {
         mut req: AsrRequest,
         load_cloud_key: impl FnOnce() -> Option<String>,
     ) -> Result<AsrOutcome, String> {
-        if self.is_stopped() || req.wav_bytes.len() <= 44 {
+        if req.wav_bytes.len() <= 44 || !self.accepts_mode(&req.mode) {
             return Ok(empty_outcome());
         }
 
         #[cfg(windows)]
-        if let Some(raw) = self.sensevoice.transcribe(&req.wav_bytes) {
+        if let Some(raw) = self.local_worker_for(&req.mode)
+            .and_then(|worker| worker.transcribe(&req.wav_bytes))
+        {
             let text = clean_asr_transcript(&raw);
             if !text.is_empty() {
                 return Ok(AsrOutcome {
@@ -80,19 +112,32 @@ impl AsrSession {
             }
         }
 
-        if self.is_stopped() {
+        if !self.accepts_mode(&req.mode) {
             return Ok(empty_outcome());
         }
         match req.mode {
-            AsrRuntimeMode::CloudLightFallback => {
+            AsrRuntimeMode::CloudLightFallback | AsrRuntimeMode::CloudOnly => {
                 req.asr_api_key = load_cloud_key();
-                if self.is_stopped() {
+                if !self.accepts_mode(&req.mode) {
                     return Ok(empty_outcome());
                 }
                 transcribe_cloud(req)
             }
             AsrRuntimeMode::LocalCpuLowPriority => transcribe_local_cpu(req, false),
         }
+    }
+
+    fn accepts_mode(&self, mode: &AsrRuntimeMode) -> bool {
+        !self.is_stopped() && self.backend.lock().unwrap().mode == *mode
+    }
+
+    #[cfg(windows)]
+    fn local_worker_for(&self, mode: &AsrRuntimeMode) -> Option<Arc<SenseVoiceWorker>> {
+        let backend = self.backend.lock().unwrap();
+        if backend.mode != *mode || *mode == AsrRuntimeMode::CloudOnly {
+            return None;
+        }
+        backend.sensevoice.clone()
     }
 }
 
@@ -264,7 +309,7 @@ pub fn transcribe_wav(req: AsrRequest) -> Result<AsrOutcome, String> {
     }
 
     match req.mode {
-        AsrRuntimeMode::CloudLightFallback => transcribe_cloud(req),
+        AsrRuntimeMode::CloudLightFallback | AsrRuntimeMode::CloudOnly => transcribe_cloud(req),
         AsrRuntimeMode::LocalCpuLowPriority => transcribe_local_cpu(req, true),
     }
 }
@@ -272,11 +317,11 @@ pub fn transcribe_wav(req: AsrRequest) -> Result<AsrOutcome, String> {
 fn transcribe_cloud(req: AsrRequest) -> Result<AsrOutcome, String> {
     let base = req.asr_base_url.trim();
     if base.is_empty() {
-        return Err("尚未配置云端语音识别（ASR）接口地址，请在「设置 → 大模型与 Key」填写（推荐硅基流动免费 SenseVoiceSmall）。".to_string());
+        return Err("尚未配置云端语音识别（ASR）接口地址，请到「模型与语音 → 语音识别」选择服务商。".to_string());
     }
     let token = req.asr_api_key.as_deref().map(str::trim).unwrap_or("");
     if token.is_empty() && !is_local_http_endpoint(base) {
-        return Err("尚未配置云端语音识别（ASR）API Key，请在「设置 → 大模型与 Key」填入硅基流动等 ASR Key。".to_string());
+        return Err("尚未配置云端语音识别（ASR）API Key，请到「模型与语音 → 语音识别」填入所选服务商的 Key。".to_string());
     }
 
     let model = resolve_asr_model(base, &req.asr_model);
@@ -494,7 +539,10 @@ mod tests {
     fn cloud_fallback_is_selected_when_local_is_unavailable_and_skipped_after_stop() {
         let session = AsrSession {
             stopped: AtomicBool::new(false),
-            sensevoice: SenseVoiceWorker::start(|| None),
+            backend: Mutex::new(SessionBackend {
+                mode: AsrRuntimeMode::CloudLightFallback,
+                sensevoice: Some(Arc::new(SenseVoiceWorker::start(|| None))),
+            }),
         };
         let request = cloud_request(vec![0; 64]);
         let key_loaded = std::cell::Cell::new(false);
@@ -513,6 +561,47 @@ mod tests {
             .unwrap()
             .text
             .is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cloud_only_releases_local_worker_and_rejects_old_mode() {
+        let worker = Arc::new(SenseVoiceWorker::start(|| None));
+        let session = AsrSession {
+            stopped: AtomicBool::new(false),
+            backend: Mutex::new(SessionBackend {
+                mode: AsrRuntimeMode::CloudLightFallback,
+                sensevoice: Some(Arc::clone(&worker)),
+            }),
+        };
+        session.set_mode(&AsrRuntimeMode::CloudOnly);
+        assert!(session.backend.lock().unwrap().sensevoice.is_none());
+        assert!(session
+            .transcribe(cloud_request(vec![0; 64]), || panic!("old mode loaded a cloud key"))
+            .unwrap()
+            .text
+            .is_empty());
+    }
+
+    #[test]
+    fn cloud_only_starts_without_local_model_and_reports_missing_key() {
+        let session = AsrSession::start(AsrRuntimeMode::CloudOnly);
+        #[cfg(windows)]
+        assert!(session.backend.lock().unwrap().sensevoice.is_none());
+        let request = AsrRequest {
+            wav_bytes: vec![0; 64],
+            mode: AsrRuntimeMode::CloudOnly,
+            asr_base_url: "https://api.siliconflow.cn/v1".to_string(),
+            asr_model: String::new(),
+            asr_api_key: None,
+        };
+        assert!(session
+            .transcribe(request.clone(), || None)
+            .unwrap_err()
+            .contains("尚未配置云端语音识别（ASR）API Key"));
+        assert!(transcribe_wav(request)
+            .unwrap_err()
+            .contains("尚未配置云端语音识别（ASR）API Key"));
     }
 
     #[cfg(windows)]
@@ -583,11 +672,13 @@ mod tests {
             .collect();
 
         let started = Instant::now();
-        let session = AsrSession::prewarm();
+        let mode = AsrRuntimeMode::CloudLightFallback;
+        let session = AsrSession::start(mode.clone());
+        let worker = session.local_worker_for(&mode).unwrap();
         println!("background launch returned in {:?}", started.elapsed());
-        session.sensevoice.wait_for_ready();
+        worker.wait_for_ready();
         println!("ready in {:?}", started.elapsed());
-        print_memory("ready", session.sensevoice.with_child(read_memory).unwrap());
+        print_memory("ready", worker.with_child(read_memory).unwrap());
         for (i, request) in inputs.iter().enumerate() {
             let request = request.clone();
             let started = Instant::now();
@@ -604,7 +695,7 @@ mod tests {
         }
         print_memory(
             "after five clips",
-            session.sensevoice.with_child(read_memory).unwrap(),
+            worker.with_child(read_memory).unwrap(),
         );
         assert!(session
             .transcribe(cloud_request(vec![0; 64]), || None)
@@ -613,13 +704,13 @@ mod tests {
 
         let started = Instant::now();
         session.stop();
-        assert!(session.sensevoice.with_child(|_| ()).is_none());
+        assert!(worker.with_child(|_| ()).is_none());
         println!("worker reaped in {:?}", started.elapsed());
 
         for (i, request) in inputs.into_iter().enumerate() {
             let started = Instant::now();
-            let session = AsrSession::prewarm();
-            session.sensevoice.wait_for_ready();
+            let session = AsrSession::start(mode.clone());
+            session.local_worker_for(&mode).unwrap().wait_for_ready();
             let outcome = session
                 .transcribe(request, || panic!("local recognition should succeed"))
                 .unwrap();
@@ -628,9 +719,10 @@ mod tests {
             session.stop();
         }
 
-        let starting = AsrSession::prewarm();
+        let starting = AsrSession::start(mode.clone());
+        let worker = starting.local_worker_for(&mode).unwrap();
         let deadline = Instant::now() + std::time::Duration::from_secs(3);
-        while starting.sensevoice.with_child(|_| ()).is_none() {
+        while worker.with_child(|_| ()).is_none() {
             assert!(
                 Instant::now() < deadline,
                 "SenseVoice process did not start"
@@ -638,7 +730,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         starting.stop();
-        assert!(starting.sensevoice.with_child(|_| ()).is_none());
+        assert!(worker.with_child(|_| ()).is_none());
         println!("worker reaped when stopped during startup");
     }
 }

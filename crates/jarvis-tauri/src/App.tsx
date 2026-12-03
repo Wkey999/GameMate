@@ -41,6 +41,8 @@ import type {
 import { useAppearance } from './theme/ThemeProvider';
 import { isTauri, revealMainWindow } from './theme/native';
 
+const SUBTITLE_OPT_IN_KEY = 'gamemate_subtitle_opt_in';
+
 const CORE_ERROR_MESSAGES = new Map([
   ['mic_unavailable', '无法开启麦克风。请检查输入设备和 Windows 麦克风权限。'],
   ['settings_write_failed', '无法写入本地设置。请检查配置目录是否可写。'],
@@ -49,6 +51,7 @@ const CORE_ERROR_MESSAGES = new Map([
   ['memory_suggestion_unavailable', '这条记忆建议已经结束。'],
   ['player_preferences_full', '长期偏好已满，请先在「模型与语音」删掉几条。'],
   ['model_key_write_failed', '大模型 API Key 保存失败。'],
+  ['model_provider_key_missing', '请填写所选后台大模型平台的 API Key 后再保存。'],
   ['tts_key_write_failed', '语音播报 API Key 保存失败。'],
   ['voice_preview_failed', '试听未能开始。请检查语音设置后重试。'],
   ['asr_key_write_failed', '语音识别 API Key 保存失败。'],
@@ -150,9 +153,9 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
   const [trayNotice, setTrayNotice] = useState<string | null>(null);
   const [subtitleEnabled, setSubtitleEnabled] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('gamemate_subtitle_enabled') !== 'false';
+      return localStorage.getItem(SUBTITLE_OPT_IN_KEY) === 'true';
     } catch {
-      return true;
+      return false;
     }
   });
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleConfig>(() =>
@@ -503,7 +506,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
     setSubtitleEnabled((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem('gamemate_subtitle_enabled', String(next));
+        localStorage.setItem(SUBTITLE_OPT_IN_KEY, String(next));
       } catch {
         // Ignore storage write errors.
       }
@@ -517,18 +520,18 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
     void updateSubtitleOverlayStyle(next, true);
   }
 
-  function handlePreviewSubtitle() {
+  async function handlePreviewSubtitle() {
     if (!subtitleEnabled) {
       setSubtitleEnabled(true);
       try {
-        localStorage.setItem('gamemate_subtitle_enabled', 'true');
+        localStorage.setItem(SUBTITLE_OPT_IN_KEY, 'true');
       } catch {
         // Ignore storage write errors.
       }
-      return;
+      await setSubtitleOverlayEnabled(true);
     }
-    void updateSubtitleOverlayStyle(subtitleStyle, false);
-    void previewSubtitleOverlay();
+    await updateSubtitleOverlayStyle(subtitleStyle, false);
+    await previewSubtitleOverlay();
   }
 
   function handleResetSubtitleStyle() {

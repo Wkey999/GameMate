@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use tracing::{info, warn};
 
 use crate::audio::asr::AsrSession;
+use crate::audio::masters::normalize_fish_preset_overrides;
 use crate::audio::mic::{CapturedSpeech, MAX_UTTERANCE_SECONDS};
 use crate::audio::{
     AsrRequest, AudioDucker, HotkeyConfigState, HotkeyMonitorHandle, MicMonitorHandle,
@@ -49,8 +50,8 @@ use crate::brain::{
 use crate::conversation::{ConversationMemory, ConversationScope};
 use crate::memory_suggestion::{self, PREFERENCE_LIMIT};
 use crate::protocol::{
-    AdvancedSettings, ApiProviderConfig, AudioConfig, CoreCommand, CoreEvent,
-    EnvironmentHealthReport, GameAttachStatus, ListeningMode, MemorySuggestion, NewsReference,
+    AdvancedSettings, ApiProviderConfig, AsrRuntimeMode, AudioConfig, CoreCommand, CoreEvent,
+    EnvironmentHealthReport, GameAttachStatus, ListeningMode, LocalAsrState, LocalAsrStatus, MemorySuggestion, NewsReference,
     PersonaConfig, PersonaTone, QaEvidenceRecord, QaFailure, QaLatency, SnapshotStatus, VoicePhase,
 };
 use crate::save::{active_save_mtime, sync_game_save};
@@ -269,7 +270,8 @@ impl JarvisRuntime {
         #[cfg(test)]
         let conversation = ConversationMemory::default();
         let (events_tx, _) = broadcast::channel(128);
-        let persisted = load_persisted_state();
+        let mut persisted = load_persisted_state();
+        normalize_fish_preset_overrides(&mut persisted.advanced_settings.api.character_voice_overrides);
         let hdr_active = detect_display_hdr();
         let rag = LocalKnowledgeIndex::load_default();
         let wiki_entry_count = rag.entry_count_for_game("elden_ring");
@@ -291,6 +293,7 @@ impl JarvisRuntime {
             &GameAttachStatus::NoGame,
         ));
 
+        let local_asr = local_asr_status(&persisted.advanced_settings.api.asr_mode);
         let mut initial = SnapshotStatus {
             running: false,
             game_status: GameAttachStatus::NoGame,
@@ -319,7 +322,7 @@ impl JarvisRuntime {
             prewarm_cached_count,
             prewarm_total_count,
             env_health: EnvironmentHealthReport::default(),
-            local_asr: crate::audio::local_asr::probe(),
+            local_asr,
             recent_qa: conversation.restored_records(),
         };
         initial.env_health = compute_environment_health(&initial);
@@ -452,7 +455,7 @@ impl JarvisRuntime {
                 if session_slot.is_some() {
                     return Ok(self.state.read().await.clone());
                 }
-                {
+                let asr_mode = {
                     let guard = self.state.read().await;
                     self.mic_flags.push_to_talk_mode.store(
                         guard.audio_config.mode == ListeningMode::PushToTalk,
@@ -465,10 +468,11 @@ impl JarvisRuntime {
                         &guard.audio_config.ptt_hotkey,
                         &guard.audio_config.stop_hotkey,
                     );
-                }
+                    guard.advanced_settings.api.asr_mode.clone()
+                };
                 self.clear_frame_buffer();
                 *self.wuwa_watch.lock().await = wuthering::watch::WatchState::default();
-                let session = Arc::new(AsrSession::prewarm());
+                let session = Arc::new(AsrSession::start(asr_mode));
                 if let Err(err) = self.start_mic_monitor(Arc::clone(&session)).await {
                     session.stop();
                     return Err(command_failure("mic_unavailable", err));
@@ -576,9 +580,23 @@ impl JarvisRuntime {
                 new_tts_api_key,
                 new_asr_api_key,
             } => {
+                normalize_fish_preset_overrides(&mut settings.api.character_voice_overrides);
                 if let Some(raw_key) = new_api_key.as_deref().filter(|k| !k.trim().is_empty()) {
                     save_api_key_for_base_url_dpapi(&settings.api.base_url, raw_key)
                         .map_err(|err| command_failure("model_key_write_failed", err))?;
+                }
+                settings.api.api_key_configured = has_api_key_for_base_url(&settings.api.base_url);
+                if !settings.api.api_key_configured
+                    && matches!(
+                        settings.api.base_url.as_str(),
+                        "https://api.siliconflow.cn/v1" | "https://api.deepseek.com/v1"
+                    )
+                    && settings.api.base_url != self.state.read().await.advanced_settings.api.base_url
+                {
+                    return Err(command_failure(
+                        "model_provider_key_missing",
+                        "所选平台未保存 API Key".to_string(),
+                    ));
                 }
                 if let Some(raw_tts_key) =
                     new_tts_api_key.as_deref().filter(|k| !k.trim().is_empty())
@@ -592,7 +610,6 @@ impl JarvisRuntime {
                     save_asr_api_key_dpapi(raw_asr_key)
                         .map_err(|err| command_failure("asr_key_write_failed", err))?;
                 }
-                settings.api.api_key_configured = has_api_key_for_base_url(&settings.api.base_url);
                 settings.api.tts_api_key_configured =
                     has_tts_api_key_for_provider(&settings.api.tts_provider);
                 settings.api.asr_api_key_configured = has_asr_api_key();
@@ -604,10 +621,21 @@ impl JarvisRuntime {
                 .await
                 .unwrap_or((0, 0));
 
+                let session_slot = self.asr_session.lock().await;
                 let mut guard = self.state.write().await;
                 settings.player_preferences = guard.advanced_settings.player_preferences.clone();
                 save_config(&guard.audio_config, &guard.persona_config, &settings)
                     .map_err(|err| command_failure("settings_write_failed", err))?;
+                let old_mode = &guard.advanced_settings.api.asr_mode;
+                let new_mode = &settings.api.asr_mode;
+                if old_mode != new_mode {
+                    if *old_mode == AsrRuntimeMode::CloudOnly || *new_mode == AsrRuntimeMode::CloudOnly {
+                        guard.local_asr = local_asr_status(new_mode);
+                    }
+                    if let Some(session) = session_slot.as_ref() {
+                        session.set_mode(new_mode);
+                    }
+                }
                 guard.advanced_settings = settings;
                 guard.mimo_master_personas = list_available_master_persona_ids();
                 guard.fish_voice_options = list_fish_voice_options_by_persona();
@@ -1181,7 +1209,11 @@ impl JarvisRuntime {
                 guard.fish_voice_options = list_fish_voice_options_by_persona();
                 guard.prewarm_cached_count = cached;
                 guard.prewarm_total_count = total;
-                guard.local_asr = crate::audio::local_asr::current_status();
+                guard.local_asr = if guard.advanced_settings.api.asr_mode == AsrRuntimeMode::CloudOnly {
+                    local_asr_status(&AsrRuntimeMode::CloudOnly)
+                } else {
+                    crate::audio::local_asr::current_status()
+                };
                 guard.env_health = compute_environment_health(&guard);
                 guard.clone()
             }
@@ -1348,6 +1380,19 @@ fn detect_rune_recovery(prev: Option<(u32, u32)>, cur: Option<(u32, u32)>) -> Op
         Some(delta_count - delta_mem)
     } else {
         None
+    }
+}
+
+fn local_asr_status(mode: &AsrRuntimeMode) -> LocalAsrStatus {
+    if *mode == AsrRuntimeMode::CloudOnly {
+        LocalAsrStatus {
+            state: LocalAsrState::Disabled,
+            detail: "仅云端识别已启用，本地识别组件不参与。".to_string(),
+            worker_path: None,
+            model_path: None,
+        }
+    } else {
+        crate::audio::local_asr::probe()
     }
 }
 

@@ -633,8 +633,12 @@ export async function getSubtitleOverlayEnabled(): Promise<boolean> {
   try {
     return await invoke<boolean>('get_subtitle_overlay_enabled');
   } catch {
-    return true;
+    return false;
   }
+}
+
+export async function setSubtitleOverlayVisible(visible: boolean): Promise<void> {
+  if (isTauri()) await invoke('set_subtitle_overlay_visible', { visible });
 }
 
 export async function updateSubtitleOverlayStyle(

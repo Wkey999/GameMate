@@ -8,7 +8,7 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- `GameMate-Setup-1.5.0.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
+- `GameMate-Setup-1.5.1.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
@@ -16,11 +16,11 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 ## 开始使用
 
 1. 首次打开会进入「启动准备」。点「查看报告」可查本机读数、配置对话 Key 和语音，法环离线遥测可按需准备。配置未完成时也能进入主台。
-2. 在「模型与语音」里配置自己的大模型与语音服务（支持 Fish Audio 流式音色、Edge 免费语音、MiniMax 与 OpenAI 兼容接口）；页面顶部有一键取 Key 入口。
+2. 在「模型与语音」里选择 DeepSeek 官方或硅基流动作为后台大模型，填所选服务商的 API Key。语音播报可单独选择小米 MiMo、Fish Audio、Edge、MiniMax 或 OpenAI 兼容语音。
 3. 选择搭档并启动语音伴随，再从 Steam 启动游戏；也可在主台的「游戏启动台」启动法环。
 4. 使用文字或语音提问，支持口语闲聊与声控接话，按 F9 可随时一键打断播报与背景音乐。
 
-密钥只保存在本机（Windows DPAPI 加密），不会上传。
+后台模型的 Key 按服务商分别保存在本机（Windows DPAPI 加密）。硅基流动账户已领取的 16 元通用代金券会自动优先抵扣符合条件的用量，可在该平台的「费用明细」查看。DeepSeek 官方模型和通用联网查证使用官方账户单独结算。[硅基流动代金券规则](https://www.siliconflow.cn/news/rtlosvhg5hy6p112rlrigoo7)
 
 ## 鸣潮看号与查证
 
@@ -113,7 +113,7 @@ docs/performance-acceptance.md    三阶段性能验收指南与法环映射盘�
 
 ## 当前状态
 
-当前版本为 1.5.0。同一搭档、同一话题的闲聊最多保留 8 轮上文，进出游戏后也能接着聊。改进赛事战况查证，更新「关于」页，优化了语音。
+当前版本为 1.5.1。电影字幕默认关闭，实测部分游戏在播报时开启字幕会明显掉帧。「模型与语音」可选择本地优先、本地离线或仅云端识别。
 
 ## 项目故事与初衷
 
