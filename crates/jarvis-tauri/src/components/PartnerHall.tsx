@@ -8,7 +8,7 @@ import { CustomCompanionDialog } from './CustomCompanionDialog';
 import {
   EDGE_VOICE_OPTIONS,
   MINIMAX_VOICE_OPTIONS,
-  normalizeTtsProvider,
+  effectiveTtsProvider,
 } from './SettingsPanels';
 
 interface PartnerHallProps {
@@ -17,7 +17,7 @@ interface PartnerHallProps {
   onSaveCustomCompanion: (name: string, voiceId: string, artwork: CompanionArtwork) => Promise<void>;
   onPersonaChange: (next: PersonaConfig) => void;
   onTestVoice: () => void;
-  onCustomizeVoice: () => void;
+  onCustomizeVoice: (bailianPersona?: PersonaTone) => void;
   onQuickSaveAdvancedSettings: (next: AdvancedSettings) => Promise<boolean>;
 }
 
@@ -33,13 +33,20 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
   if (tone === 'custom') {
     return { label: 'Fish Audio · 自定义音色', tierBadge: 'Fish 音色', tierVariant: 'info' };
   }
+  const provider = effectiveTtsProvider(api, tone);
   const charProfile = getCharacterProfile(tone);
   const override = api.character_voice_overrides?.[tone]?.trim() ?? '';
   const hasMimoMaster = (status.mimo_master_personas ?? []).includes(tone);
   const fishOptions = status.fish_voice_options?.[tone] ?? [];
   const defaultFishOpt = fishOptions.find((o) => o.recommended) ?? fishOptions[0];
 
-  if (api.tts_provider === 'fish-tts') {
+  if (provider === 'bailian-tts') {
+    return status.bailian_voice_personas?.includes(tone)
+      ? { label: '阿里云百炼 · CosyVoice Plus', tierBadge: '百炼音色', tierVariant: 'info' }
+      : { label: '阿里云百炼待配置 · Windows 备用', tierBadge: '待配置', tierVariant: 'warning' };
+  }
+
+  if (provider === 'fish-tts') {
     if (override && override !== 'auto' && !override.startsWith('zh-')) {
       const matched = fishOptions.find((o) => o.id === override);
       return {
@@ -62,7 +69,7 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
     };
   }
 
-  if (api.tts_provider === 'mimo-tts') {
+  if (provider === 'mimo-tts') {
     return {
       label: hasMimoMaster ? '小米 MiMo · 预置声线' : '小米 MiMo · Edge 备用',
       tierBadge: hasMimoMaster ? '声线就绪' : '待配置',
@@ -70,7 +77,7 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
     };
   }
 
-  if (api.tts_provider === 'minimax-tts') {
+  if (provider === 'minimax-tts') {
     return {
       label:
         api.tts_voice && api.tts_voice !== 'auto'
@@ -81,7 +88,7 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
     };
   }
 
-  if (api.tts_provider === 'openai-tts') {
+  if (provider === 'openai-tts') {
     return {
       label:
         api.tts_voice && api.tts_voice !== 'auto'
@@ -92,7 +99,7 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
     };
   }
 
-  if (api.tts_provider === 'local-sapi' || api.tts_provider === 'local-sherpa') {
+  if (provider === 'local-sapi') {
     return {
       label: 'Windows 离线语音',
       tierBadge: '离线',
@@ -177,7 +184,9 @@ export function PartnerHall({
   const custom = status.persona_config.custom_companion;
   const active = getCharacterProfile(tone, custom, customArtwork);
   const voiceMeta = formatBoundVoiceSummary(status);
-  const provider = normalizeTtsProvider(status.advanced_settings.api.tts_provider);
+  const provider = effectiveTtsProvider(status.advanced_settings.api, tone);
+  const roleProvider = status.advanced_settings.api.character_voice_providers?.[tone];
+  const bailianReady = status.bailian_voice_personas?.includes(tone) ?? false;
   const roleFishOptions = status.fish_voice_options?.[tone] ?? [];
   const savedVoice = status.advanced_settings.api.character_voice_overrides?.[tone]?.trim() ?? '';
   // Keep a manually bound voice visible separately from the community preset.
@@ -197,18 +206,28 @@ export function PartnerHall({
   const hasMaster = (status.mimo_master_personas ?? []).includes(tone);
   const defaultFishRefId =
     roleFishOptions.find((o) => o.recommended)?.id ?? roleFishOptions[0]?.id ?? '';
+  const fishPreset = savedVoice === 'auto' || manualFishVoice || roleFishOptions.some((o) => o.id === savedVoice)
+    ? savedVoice
+    : defaultFishRefId || 'fish-default';
 
-  function saveRoleVoice(id: string | null) {
+  function saveRoleVoice(provider: 'fish' | 'bailian' | null, id?: string | null) {
     const settings = status.advanced_settings;
     const overrides = { ...settings.api.character_voice_overrides };
+    const providers = { ...settings.api.character_voice_providers };
     if (id === null) {
       delete overrides[tone];
-    } else {
+    } else if (id !== undefined) {
       overrides[tone] = id;
     }
+    if (provider === null) delete providers[tone];
+    else providers[tone] = provider;
     return onQuickSaveAdvancedSettings({
       ...settings,
-      api: { ...settings.api, character_voice_overrides: overrides },
+      api: {
+        ...settings.api,
+        character_voice_overrides: overrides,
+        character_voice_providers: providers,
+      },
     });
   }
 
@@ -244,11 +263,10 @@ export function PartnerHall({
         >
           {CHARACTER_ROSTER.map((char) => {
             const selected = tone === char.id;
-            // 只有走 MiMo 母带方案时「有没有母带」才决定能否出声；
-            // Fish Audio / Edge 等方案下每个角色都有声线（推荐音色或兜底），
-            // 母带只是可选备份，不据此标灰。
-            const masterOnly =
-              provider === 'mimo-tts' && !(status.mimo_master_personas ?? []).includes(char.id);
+            const characterProvider = effectiveTtsProvider(status.advanced_settings.api, char.id);
+            const missingVoice = characterProvider === 'bailian-tts'
+              ? !status.bailian_voice_personas?.includes(char.id)
+              : characterProvider === 'mimo-tts' && !status.mimo_master_personas?.includes(char.id);
             return (
               <button
                 key={char.id}
@@ -282,7 +300,7 @@ export function PartnerHall({
                   </div>
                 )}
 
-                {masterOnly && (
+                {missingVoice && (
                   <div style={{ position: 'absolute', top: 8, left: 8, zIndex: 3 }}>
                     <Badge variant="neutral" label="未配音色" />
                   </div>
@@ -369,14 +387,18 @@ export function PartnerHall({
             </Text>
           </VStack>
 
-          {tone !== 'custom' && provider === 'fish-tts' && (
+          {tone !== 'custom' && (
             <Selector
               label="预置音色"
               options={[
-                ...roleFishOptions.map((o) => ({
-                  value: o.id,
-                  label: o.label,
-                })),
+                {
+                  value: 'bailian',
+                  label: '阿里云百炼（CosyVoice Plus）',
+                  description: bailianReady ? undefined : '前往配置百炼 Key 和已审核音色',
+                },
+                ...(roleFishOptions.length
+                  ? roleFishOptions.map((o) => ({ value: o.id, label: o.label }))
+                  : [{ value: 'fish-default', label: 'Fish Audio 来源（需要加速器）' }]),
                 ...(boundCustomOption ? [boundCustomOption] : []),
                 {
                   value: 'auto',
@@ -386,8 +408,13 @@ export function PartnerHall({
                   value: MANUAL_FISH_VOICE,
                   label: '自定义',
                 },
+                { value: 'follow-global', label: '跟随语音设置' },
               ]}
-              value={showFishVoiceField ? MANUAL_FISH_VOICE : savedVoice || defaultFishRefId || 'auto'}
+              value={showFishVoiceField
+                ? MANUAL_FISH_VOICE
+                : roleProvider === 'bailian' && bailianReady
+                  ? 'bailian'
+                  : roleProvider === 'fish' ? fishPreset : 'follow-global'}
               width="100%"
               changeAction={async (val) => {
                 if (!val) return;
@@ -395,17 +422,24 @@ export function PartnerHall({
                   setEditingFishVoiceFor(tone);
                   return;
                 }
-                if (await saveRoleVoice(val)) setEditingFishVoiceFor(null);
+                if (val === 'bailian' && !bailianReady) {
+                  onCustomizeVoice(tone);
+                  return;
+                }
+                const saved = val === 'bailian' ? await saveRoleVoice('bailian')
+                  : val === 'follow-global' ? await saveRoleVoice(null)
+                  : await saveRoleVoice('fish', val === 'fish-default' ? null : val);
+                if (saved) setEditingFishVoiceFor(null);
               }}
             />
           )}
 
-          {tone !== 'custom' && provider === 'fish-tts' && showFishVoiceField && (
+          {tone !== 'custom' && showFishVoiceField && (
             <FishVoiceField
               key={`${tone}:${manualFishVoice}`}
               savedVoice={manualFishVoice}
               onSave={async (id) => {
-                const saved = await saveRoleVoice(id);
+                const saved = await saveRoleVoice('fish', id);
                 if (saved) setEditingFishVoiceFor(null);
                 return saved;
               }}
@@ -465,7 +499,9 @@ export function PartnerHall({
             {tone === 'custom' ? (
               <Button variant="secondary" label="编辑搭档" onClick={() => setEditingCustom(true)} />
             ) : (
-              <Button variant="secondary" label="配置语音" onClick={onCustomizeVoice} />
+              <Button variant="secondary" label="配置语音" onClick={() => onCustomizeVoice(
+                provider === 'bailian-tts' ? tone : undefined,
+              )} />
             )}
           </HStack>
         </VStack>

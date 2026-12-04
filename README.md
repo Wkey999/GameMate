@@ -8,15 +8,28 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- `GameMate-Setup-1.5.1.exe` 是 Windows x64 安装包，默认安装到 `%LOCALAPPDATA%\GameMate`。
+- 当前版本为 **1.5.3**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.5.3/GameMate-Setup-1.5.3.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.5.3/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
 
+## 1.5.3 更新
+
+- **简化 API 配置（#30）**。打开「模型与语音」即可切换对话服务、语音、联网查证和其他设置。硅基流动 Key 可在聊天、硅基流动云识别和 CosyVoice2 播报之间复用。已有 Key 留空沿用。
+- **修复百炼音色偏差（#31）**。CosyVoice v3.5 Plus 按搭档使用已审核的复刻音色，按原句标点流式播报。需要配置百炼 Key 和业务空间的音色映射。[音色复刻说明](https://help.aliyun.com/zh/model-studio/voice-cloning-user-guide)
+
+## 1.5.1 更新
+
+这版主要降低语音和模型配置门槛，也处理了部分游戏在播报时出现的字幕掉帧。
+
+- **播报服务多一个国内选项。** 支持小米 MiMo，填小米 Key 后，有本地参考音频的 6 位搭档可以试听。也可选择硅基流动 CosyVoice2。Fish 社区预设只保留原第一项，改名为「Fish Audio 来源（需要加速器）」。Fish 连不上时会切到 Windows 离线语音。
+- **对话和识图可以用硅基流动。** DeepSeek 官方与硅基流动的 Key 分开保存。只配硅基流动就能聊天和截图问答，已领取的 16 元券可自动抵扣符合条件的用量。查询实时比分、最新公告等通用联网查证仍使用 DeepSeek 官方 Key，单独结算。
+- **电影字幕默认关闭。** 部分游戏在语音播报时开启字幕会明显掉帧，需要时可在设置里手动开启。语音识别可选本地优先、本地离线或仅云端。
+
 ## 开始使用
 
-1. 首次打开会进入「启动准备」。点「查看报告」可查本机读数、配置对话 Key 和语音，法环离线遥测可按需准备。配置未完成时也能进入主台。
-2. 在「模型与语音」里选择 DeepSeek 官方或硅基流动作为后台大模型，填所选服务商的 API Key。语音播报可单独选择小米 MiMo、Fish Audio、Edge、MiniMax 或 OpenAI 兼容语音。
+1. 首次打开会进入「启动准备」。点「配置对话 Key」可直达对话服务设置。系统状态和法环离线遥测可在「查看报告」里按需配置。配置未完成时也能进入主台。
+2. 在「模型与语音」里选择 DeepSeek 官方或硅基流动作为后台大模型，填所选服务商的 API Key。语音播报可在「语音」标签切换，支持阿里云百炼、小米 MiMo、Fish Audio、Edge、MiniMax、OpenAI 兼容服务和 Windows 离线语音。
 3. 选择搭档并启动语音伴随，再从 Steam 启动游戏；也可在主台的「游戏启动台」启动法环。
 4. 使用文字或语音提问，支持口语闲聊与声控接话，按 F9 可随时一键打断播报与背景音乐。
 
@@ -110,10 +123,6 @@ docs/performance-acceptance.md    三阶段性能验收指南与法环映射盘�
 - 《鸣潮》相关角色名称与世界观设定归库洛游戏（Kuro Games）所有，本项目为非官方粉丝辅助工具，角色与剧情资料仅作玩家查询与非商业学习演示。
 - Mod Engine 2 为第三方开源项目（[soulsmods/ModEngine2](https://github.com/soulsmods/ModEngine2)），本项目不重分发其二进制，仅在用户机器上按需下载并校验哈希。
 - 若相关权利人认为本仓库分发的素材侵犯其权益，可通过 ISSUE 提出，核实后立即移除对应文件。本项目为非商业的个人作品，不对第三方素材主张任何权利。
-
-## 当前状态
-
-当前版本为 1.5.1。电影字幕默认关闭，实测部分游戏在播报时开启字幕会明显掉帧。「模型与语音」可选择本地优先、本地离线或仅云端识别。
 
 ## 项目故事与初衷
 

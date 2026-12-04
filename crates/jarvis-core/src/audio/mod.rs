@@ -3,6 +3,9 @@
 //! Performance invariant: 0 MB VRAM, BELOW_NORMAL thread priority.
 
 pub mod asr;
+pub(crate) mod bailian;
+#[cfg(windows)]
+mod bailian_stream;
 pub mod ducking;
 pub mod earcon;
 #[cfg(windows)]

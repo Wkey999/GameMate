@@ -204,7 +204,8 @@ export function PreFlight({
   const chatProvider = api.base_url === 'https://api.siliconflow.cn/v1' ? 'siliconflow' : 'deepseek';
   const chatProviderLabel = chatProvider === 'siliconflow' ? '硅基流动' : 'DeepSeek';
   const usingEdge = api.tts_provider === 'edge-tts';
-  const ttsReady = usingEdge || api.tts_api_key_configured;
+  const usingWindowsVoice = api.tts_provider === 'local-sapi';
+  const ttsReady = usingEdge || usingWindowsVoice || api.tts_api_key_configured;
   const telemetryReady =
     (status.env_health?.mod_launcher_ready ?? false) && (status.env_health?.mod_dll_ready ?? false);
   const showFailExits = kind === 'model_corrupted' || kind === 'start_failed' || kind === 'crashed';
@@ -445,13 +446,16 @@ export function PreFlight({
               )}
             </Text>
           </VStack>
-          <Button
-            variant="secondary"
-            size="sm"
-            label="查看报告"
-            isLoading={openingReport}
-            onClick={() => void handleOpenReport()}
-          />
+          <HStack gap={2} wrap="wrap">
+            {!apiKeyReady && <Button variant="primary" size="sm" label="配置对话 Key" onClick={onOpenModels} />}
+            <Button
+              variant="ghost"
+              size="sm"
+              label="查看报告"
+              isLoading={openingReport}
+              onClick={() => void handleOpenReport()}
+            />
+          </HStack>
         </HStack>
       </Card>
       {reportError && <Text type="supporting" size="sm">{reportError}</Text>}
@@ -557,7 +561,7 @@ export function PreFlight({
                 <Text size="sm">已加密保存在本机，可以直接问答。</Text>
               ) : (
                 <>
-                  <Text size="sm">填写对话模型的 API Key 后即可问答。可在「模型与语音」切换服务商。</Text>
+                  <Text size="sm">{chatProvider === 'siliconflow' ? '贴一次硅基流动 Key 即可问答。选用硅基流动云识别时也能沿用。' : '填入对话 Key 即可问答。可在「模型与语音」切换服务商。'}</Text>
                   <HStack gap={2} wrap="wrap" align="end">
                     <div style={{ flex: 1, minWidth: 260 }}>
                       <TextInput
@@ -565,7 +569,7 @@ export function PreFlight({
                         label={`${chatProviderLabel} API Key`}
                         value={keyInput}
                         placeholder="sk-... 开头的 Key"
-                        description="只在当前 Windows 用户下加密保存，不会上传。"
+                        description="保存在本机，调用时仅发送给该服务商。"
                         width="100%"
                         onChange={setKeyInput}
                       />
@@ -680,8 +684,8 @@ export function PreFlight({
                 <HStack gap={2} align="center">
                   <Heading level={4}>语音合成</Heading>
                   <Badge
-                    variant={usingEdge ? 'neutral' : ttsReady ? 'success' : 'warning'}
-                    label={usingEdge ? '免费音色' : ttsReady ? '可用' : '未配置'}
+                    variant={ttsReady ? 'success' : 'warning'}
+                    label={usingWindowsVoice ? 'Windows 离线播报' : usingEdge ? 'Edge 免 Key 播报' : ttsReady ? '可用' : '未配置'}
                   />
                 </HStack>
                 <HStack gap={1} wrap="wrap">
@@ -689,24 +693,22 @@ export function PreFlight({
                   <Button
                     variant="ghost"
                     size="sm"
-                    label="用免费音色"
+                    label="用 Windows 离线播报"
                     isLoading={voiceSaving}
-                    isDisabled={!isDesktop || usingEdge}
+                    isDisabled={!isDesktop || usingWindowsVoice}
                     onClick={() => void handleFreeVoice()}
                   />
                 </HStack>
               </HStack>
               <Text size="sm">
-                {usingEdge
-                  ? '当前用 Edge 免费音色，够用；配好声线会更像。'
-                  : ttsReady
-                    ? '已配置自己的声线，角色出声走你配的服务。'
-                    : '还没配声线。可先用免费音色顶上，或配 Fish Audio 的 Key。'}
+                {usingWindowsVoice
+                  ? '使用系统自带的语音，无需联网或 API Key。'
+                  : usingEdge
+                    ? '使用 Edge 在线播报，无需 API Key。'
+                    : ttsReady
+                      ? '已保存语音服务的 Key。'
+                      : '可以先用 Windows 离线播报，想换角色声线时再配置。'}
               </Text>
-              <HStack gap={1} wrap="wrap" align="center">
-                <Text type="supporting" size="xsm">拿 Key：</Text>
-                <Button variant="ghost" size="sm" label="Fish Audio ↗" onClick={() => onOpenApiKey('fishaudio')} />
-              </HStack>
             </VStack>
           </Card>
 

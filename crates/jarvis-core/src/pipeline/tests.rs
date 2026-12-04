@@ -1610,7 +1610,7 @@ fn lookup_failure_is_reported_as_a_real_reason_without_duplicate_sources() {
     let mut answer = "本地回答".to_owned();
     let mut sources = Vec::new();
     append_lookup_failure(&mut answer, &mut sources, &LookupError::MissingKey);
-    assert!(answer.contains("保存 API Key"), "{answer}");
+    assert!(answer.contains("「模型与语音 → 联网查证」保存 DeepSeek 官方 API Key"), "{answer}");
     assert!(
         sources
             .iter()
@@ -1926,6 +1926,54 @@ fn custom_companion_voice_is_used_only_when_the_custom_slot_is_active() {
     assert!(!built_in.character_voice_overrides.contains_key("custom"));
 }
 
+#[test]
+fn built_in_voice_selection_routes_only_the_selected_companion() {
+    use crate::protocol::CompanionVoiceProvider;
+
+    let gpt = PersonaTone::GentleBuddy;
+    let deepseek = PersonaTone::TsundereTease;
+    let fish_voice = "f1234567890abcdef1234567890abcde";
+    let bailian_voice = "cosyvoice-v3.5-plus-test-gpt";
+    let mut api = ApiProviderConfig {
+        tts_provider: "openai-tts".to_owned(),
+        tts_base_url: "https://speech.example.test".to_owned(),
+        tts_model: "tts-1".to_owned(),
+        bailian_workspace_id: "ws-test".to_owned(),
+        bailian_voice_ids: HashMap::from([("gpt".to_owned(), bailian_voice.to_owned())]),
+        character_voice_overrides: HashMap::from([(gpt.as_id().to_owned(), fish_voice.to_owned())]),
+        character_voice_providers: HashMap::from([
+            (gpt.as_id().to_owned(), CompanionVoiceProvider::Bailian),
+            (deepseek.as_id().to_owned(), CompanionVoiceProvider::Fish),
+        ]),
+        ..ApiProviderConfig::default()
+    };
+
+    let request = make_tts_request_from_config(api.clone(), gpt.clone(), "你好", false);
+    assert_eq!(request.provider, "bailian-tts");
+    assert_eq!(request.model, "cosyvoice-v3.5-plus");
+    assert_eq!(request.voice, bailian_voice);
+    assert_eq!(
+        request.base_url,
+        "wss://ws-test.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference"
+    );
+
+    let request = make_tts_request_from_config(api.clone(), deepseek, "你好", false);
+    assert_eq!(request.provider, "fish-tts");
+    assert!(request.base_url.is_empty());
+    assert_eq!(request.model, "s2.1-pro-free");
+
+    let request = make_tts_request_from_config(api.clone(), PersonaTone::KimiMoon, "你好", true);
+    assert_eq!(request.provider, api.tts_provider);
+    assert_eq!(request.base_url, api.tts_base_url);
+    assert!(request.persistent_cache);
+
+    api.character_voice_providers
+        .insert(gpt.as_id().to_owned(), CompanionVoiceProvider::Fish);
+    let request = make_tts_request_from_config(api, gpt, "你好", false);
+    assert_eq!(request.provider, "fish-tts");
+    assert_eq!(request.voice, fish_voice);
+}
+
 #[tokio::test]
 async fn audition_uses_the_requested_voice_without_switching_the_active_companion() {
     let runtime = JarvisRuntime::new();
@@ -1938,6 +1986,8 @@ async fn audition_uses_the_requested_voice_without_switching_the_active_companio
             artwork_id: "0123456789abcdef0123456789abcdef".to_string(),
         });
         state.advanced_settings.api.tts_provider = "openai-tts".to_string();
+        state.advanced_settings.api.character_voice_providers
+            .remove(PersonaTone::ClaudeGentle.as_id());
         state.advanced_settings.api.character_voice_overrides.insert(
             PersonaTone::ClaudeGentle.as_id().to_string(),
             "alloy".to_string(),
@@ -3131,8 +3181,10 @@ async fn rejects_failed_key_write_without_committing_settings() {
         .handle_command(CoreCommand::UpdateAdvancedSettings {
             settings,
             new_api_key: Some("***".to_string()),
+            new_deepseek_api_key: None,
             new_tts_api_key: None,
             new_asr_api_key: None,
+            bailian_voice_map_json: None,
         })
         .await;
     assert_eq!(result.unwrap_err(), "model_key_write_failed");
@@ -3965,29 +4017,40 @@ async fn frame_buffer_and_retry_memory_clear_on_stop_clear_and_pvp() {
 
 #[test]
 fn fish_pcm_dialogue_keeps_first_packet_stop() {
-    let policy = fish_playback_policy(" FiSh-TtS ", false, true, false);
-    assert!(policy.uses_fish_pcm);
+    let policy = pcm_playback_policy(" FiSh-TtS ", false, true, false);
+    assert!(policy.uses_pcm);
     assert!(!policy.skip_stop_all_for_bgm);
 }
 
 #[test]
+fn bailian_streams_dynamic_audio_but_keeps_existing_file_cache_path() {
+    let live = pcm_playback_policy("bailian-tts", false, true, false);
+    assert!(live.uses_pcm);
+    assert!(!live.skip_stop_all_for_bgm);
+    let narration = pcm_playback_policy("bailian-tts", false, true, true);
+    assert!(narration.uses_pcm && narration.skip_stop_all_for_bgm);
+    assert!(!pcm_playback_policy("bailian-tts", true, true, false).uses_pcm);
+    assert!(!pcm_playback_policy("bailian-tts", false, false, false).uses_pcm);
+}
+
+#[test]
 fn fish_pcm_story_preserves_the_bgm_lane() {
-    let policy = fish_playback_policy("fish-tts", false, true, true);
-    assert!(policy.uses_fish_pcm);
+    let policy = pcm_playback_policy("fish-tts", false, true, true);
+    assert!(policy.uses_pcm);
     assert!(policy.skip_stop_all_for_bgm);
 }
 
 #[test]
 fn other_providers_keep_file_playback_with_bgm() {
     for provider in ["edge-tts", "minimax-tts", "sapi"] {
-        assert!(!fish_playback_policy(provider, false, true, true).uses_fish_pcm);
+        assert!(!pcm_playback_policy(provider, false, true, true).uses_pcm);
     }
 }
 
 #[test]
 fn persistent_cache_and_non_windows_keep_file_playback() {
     for has_bgm in [false, true] {
-        assert!(!fish_playback_policy("fish-tts", true, true, has_bgm).uses_fish_pcm);
-        assert!(!fish_playback_policy("fish-tts", false, false, has_bgm).uses_fish_pcm);
+        assert!(!pcm_playback_policy("fish-tts", true, true, has_bgm).uses_pcm);
+        assert!(!pcm_playback_policy("fish-tts", false, false, has_bgm).uses_pcm);
     }
 }

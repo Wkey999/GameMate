@@ -36,6 +36,7 @@ import type {
   CoreCommand,
   CoreEvent,
   PersonaConfig,
+  PersonaTone,
   SnapshotStatus,
 } from './types/protocol';
 import { useAppearance } from './theme/ThemeProvider';
@@ -53,6 +54,10 @@ const CORE_ERROR_MESSAGES = new Map([
   ['model_key_write_failed', '大模型 API Key 保存失败。'],
   ['model_provider_key_missing', '请填写所选后台大模型平台的 API Key 后再保存。'],
   ['tts_key_write_failed', '语音播报 API Key 保存失败。'],
+  ['bailian_voice_map_invalid', '请选一份有效的百炼 Plus 已审核音色映射 JSON。'],
+  ['bailian_role_voice_missing', '这份映射里没有当前搭档的已审核百炼 Plus 音色。'],
+  ['bailian_key_missing', '请填写百炼 API Key。'],
+  ['bailian_desktop_required', '请在桌面版 GameMate 中配置百炼。'],
   ['voice_preview_failed', '试听未能开始。请检查语音设置后重试。'],
   ['asr_key_write_failed', '语音识别 API Key 保存失败。'],
   ['chat_question_busy', '上一条问题还在处理，请稍后再发送。'],
@@ -378,16 +383,27 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
     newApiKey: string | null,
     newTtsApiKey: string | null,
     newAsrApiKey: string | null,
+    bailianVoiceMap?: string | null,
+    newDeepSeekApiKey?: string | null,
   ) {
     return runCoreCommand({
       cmd: 'update_advanced_settings',
       payload: {
         settings,
         new_api_key: newApiKey,
+        new_deepseek_api_key: newDeepSeekApiKey,
         new_tts_api_key: newTtsApiKey,
         new_asr_api_key: newAsrApiKey,
+        bailian_voice_map_json: bailianVoiceMap,
       },
     }, '无法保存模型与语音设置，请重试。');
+  }
+
+  function handleConfigureBailian(key: string | null, voiceMap: string | null, persona?: PersonaTone) {
+    return runCoreCommand({
+      cmd: 'configure_bailian_tts',
+      payload: { new_tts_api_key: key, voice_map_json: voiceMap, persona },
+    }, '百炼配置失败，请检查 Key 和音色映射。');
   }
 
   async function handleProbeLocalAsr() {
@@ -561,7 +577,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
           isDesktop={isTauri()}
           onUseFreeVoice={() => handleSaveSettings({
             ...status.advanced_settings,
-            api: { ...status.advanced_settings.api, tts_provider: 'edge-tts', tts_voice: 'auto' },
+            api: { ...status.advanced_settings.api, tts_provider: 'local-sapi', tts_voice: 'auto' },
           }, null, null, null)}
           onOpenModels={() => {
             void showMainModelSettings().catch(() => setCommandError('无法打开主窗口的模型设置，请重试。'));
@@ -590,6 +606,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       onPreviewSubtitle={handlePreviewSubtitle}
       onResetSubtitleStyle={handleResetSubtitleStyle}
       onSaveSettings={handleSaveSettings}
+      onConfigureBailian={handleConfigureBailian}
       onSavePlayerPreferences={handleSavePlayerPreferences}
       onResolveMemorySuggestion={handleResolveMemorySuggestion}
       onOpenNewsArticle={handleOpenNewsArticle}

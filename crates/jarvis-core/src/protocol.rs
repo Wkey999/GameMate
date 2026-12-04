@@ -393,6 +393,13 @@ fn default_asr_model() -> String {
     "FunAudioLLM/SenseVoiceSmall".to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionVoiceProvider {
+    Fish,
+    Bailian,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiProviderConfig {
     pub base_url: String,
@@ -407,6 +414,14 @@ pub struct ApiProviderConfig {
     #[serde(default)]
     pub character_voice_overrides: HashMap<String, String>,
     #[serde(default)]
+    pub character_voice_providers: HashMap<String, CompanionVoiceProvider>,
+    #[serde(default)]
+    pub bailian_workspace_id: String,
+    #[serde(default)]
+    pub bailian_voice_map_path: String,
+    #[serde(default)]
+    pub bailian_voice_ids: HashMap<String, String>,
+    #[serde(default)]
     pub tts_api_key_configured: bool,
     pub asr_mode: AsrRuntimeMode,
     #[serde(default = "default_asr_base_url")]
@@ -415,6 +430,10 @@ pub struct ApiProviderConfig {
     pub asr_model: String,
     #[serde(default)]
     pub asr_api_key_configured: bool,
+    #[serde(default)]
+    pub siliconflow_key_configured: bool,
+    #[serde(default)]
+    pub deepseek_key_configured: bool,
     /// Security invariant: snapshots never return raw API secrets, only presence status.
     pub api_key_configured: bool,
 }
@@ -422,18 +441,24 @@ pub struct ApiProviderConfig {
 impl Default for ApiProviderConfig {
     fn default() -> Self {
         Self {
-            base_url: "https://api.deepseek.com/v1".to_string(),
-            vision_model: "deepseek-flash".to_string(),
-            tts_provider: "edge-tts".to_string(),
+            base_url: "https://api.siliconflow.cn/v1".to_string(),
+            vision_model: "deepseek-ai/DeepSeek-V4.1-Flash".to_string(),
+            tts_provider: "local-sapi".to_string(),
             tts_base_url: String::new(),
             tts_model: default_tts_model(),
             tts_voice: default_tts_voice(),
             character_voice_overrides: HashMap::new(),
+            character_voice_providers: HashMap::new(),
+            bailian_workspace_id: String::new(),
+            bailian_voice_map_path: String::new(),
+            bailian_voice_ids: HashMap::new(),
             tts_api_key_configured: false,
             asr_mode: AsrRuntimeMode::LocalCpuLowPriority,
             asr_base_url: default_asr_base_url(),
             asr_model: default_asr_model(),
             asr_api_key_configured: false,
+            siliconflow_key_configured: false,
+            deepseek_key_configured: false,
             api_key_configured: false,
         }
     }
@@ -616,6 +641,8 @@ pub struct SnapshotStatus {
     #[serde(default)]
     pub fish_voice_options: HashMap<String, Vec<FishVoiceOption>>,
     #[serde(default)]
+    pub bailian_voice_personas: Vec<String>,
+    #[serde(default)]
     pub last_tts_notice: Option<String>,
     #[serde(default)]
     pub last_launcher_notice: Option<String>,
@@ -657,9 +684,19 @@ pub enum CoreCommand {
         settings: AdvancedSettings,
         new_api_key: Option<String>,
         #[serde(default)]
+        new_deepseek_api_key: Option<String>,
+        #[serde(default)]
         new_tts_api_key: Option<String>,
         #[serde(default)]
         new_asr_api_key: Option<String>,
+        #[serde(default)]
+        bailian_voice_map_json: Option<String>,
+    },
+    ConfigureBailianTts {
+        new_tts_api_key: Option<String>,
+        voice_map_json: Option<String>,
+        #[serde(default)]
+        persona: Option<PersonaTone>,
     },
     InterruptSpeech,
     PreviewLocalSong { song_id: String },

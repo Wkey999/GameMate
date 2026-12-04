@@ -25,7 +25,6 @@ use crate::brain::gate::{
     UtteranceDecision, evaluate_casual_utterance, evaluate_utterance, mic_check_reply,
     normalize_voice_wake_name,
 };
-use crate::brain::http::parse_http_url;
 use crate::brain::rag::{LocalKnowledgeIndex, RagHit, RagSearchResult};
 use crate::brain::search::{
     NewsTopic, WebEvidenceSnippet, asks_for_unverified_game_fact, declined_web_lookup,
@@ -56,8 +55,9 @@ use crate::protocol::{
 };
 use crate::save::{active_save_mtime, sync_game_save};
 use crate::secrets::{
-    has_api_key_for_base_url, has_asr_api_key, has_tts_api_key_for_provider,
-    load_api_key_for_base_url_dpapi, load_asr_api_key_dpapi, load_persisted_state,
+    DEEPSEEK_API_URL, has_api_key_for_base_url, has_tts_api_key_for_provider,
+    load_api_key_for_base_url_dpapi, load_cloud_asr_key, load_openai_tts_key, load_persisted_state,
+    refresh_api_key_status, save_openai_tts_key,
     load_tts_api_key_for_provider_dpapi, save_api_key_for_base_url_dpapi, save_asr_api_key_dpapi,
     save_config, save_tts_api_key_for_provider_dpapi,
 };
@@ -294,6 +294,8 @@ impl JarvisRuntime {
         ));
 
         let local_asr = local_asr_status(&persisted.advanced_settings.api.asr_mode);
+        let bailian_voice_personas =
+            crate::audio::bailian::ready_personas(&persisted.advanced_settings.api);
         let mut initial = SnapshotStatus {
             running: false,
             game_status: GameAttachStatus::NoGame,
@@ -317,6 +319,7 @@ impl JarvisRuntime {
             memory_suggestion: None,
             mimo_master_personas: list_available_master_persona_ids(),
             fish_voice_options: list_fish_voice_options_by_persona(),
+            bailian_voice_personas,
             last_tts_notice: None,
             last_launcher_notice: None,
             prewarm_cached_count,
@@ -577,10 +580,30 @@ impl JarvisRuntime {
             CoreCommand::UpdateAdvancedSettings {
                 mut settings,
                 new_api_key,
+                new_deepseek_api_key,
                 new_tts_api_key,
                 new_asr_api_key,
+                bailian_voice_map_json,
             } => {
                 normalize_fish_preset_overrides(&mut settings.api.character_voice_overrides);
+                if settings.api.tts_provider == crate::audio::bailian::PROVIDER
+                    && (bailian_voice_map_json.is_some()
+                        || new_tts_api_key.is_some()
+                        || self.state.read().await.advanced_settings.api.tts_provider
+                            != crate::audio::bailian::PROVIDER)
+                {
+                    crate::audio::bailian::configure_map(
+                        &mut settings.api,
+                        bailian_voice_map_json.as_deref(),
+                    )
+                    .map_err(|err| command_failure("bailian_voice_map_invalid", err))?;
+                    crate::audio::bailian::use_globally(&mut settings.api);
+                    if new_tts_api_key.as_deref().is_none_or(|key| key.trim().is_empty())
+                        && !has_tts_api_key_for_provider(crate::audio::bailian::PROVIDER)
+                    {
+                        return Err("bailian_key_missing");
+                    }
+                }
                 if let Some(raw_key) = new_api_key.as_deref().filter(|k| !k.trim().is_empty()) {
                     save_api_key_for_base_url_dpapi(&settings.api.base_url, raw_key)
                         .map_err(|err| command_failure("model_key_write_failed", err))?;
@@ -598,21 +621,27 @@ impl JarvisRuntime {
                         "所选平台未保存 API Key".to_string(),
                     ));
                 }
+                if let Some(key) = new_deepseek_api_key.as_deref().filter(|key| !key.trim().is_empty()) {
+                    save_api_key_for_base_url_dpapi(DEEPSEEK_API_URL, key)
+                        .map_err(|err| command_failure("model_key_write_failed", err))?;
+                }
                 if let Some(raw_tts_key) =
                     new_tts_api_key.as_deref().filter(|k| !k.trim().is_empty())
                 {
-                    save_tts_api_key_for_provider_dpapi(&settings.api.tts_provider, raw_tts_key)
-                        .map_err(|err| command_failure("tts_key_write_failed", err))?;
+                    let saved = if settings.api.tts_provider == "openai-tts" {
+                        save_openai_tts_key(&settings.api, raw_tts_key)
+                    } else {
+                        save_tts_api_key_for_provider_dpapi(&settings.api.tts_provider, raw_tts_key)
+                    };
+                    saved.map_err(|err| command_failure("tts_key_write_failed", err))?;
                 }
                 if let Some(raw_asr_key) =
                     new_asr_api_key.as_deref().filter(|k| !k.trim().is_empty())
                 {
-                    save_asr_api_key_dpapi(raw_asr_key)
+                    save_asr_api_key_dpapi(&settings.api.asr_base_url, raw_asr_key)
                         .map_err(|err| command_failure("asr_key_write_failed", err))?;
                 }
-                settings.api.tts_api_key_configured =
-                    has_tts_api_key_for_provider(&settings.api.tts_provider);
-                settings.api.asr_api_key_configured = has_asr_api_key();
+                refresh_api_key_status(&mut settings.api);
                 let tone = self.state.read().await.persona_config.tone.clone();
                 let api_for_progress = settings.api.clone();
                 let (cached, total) = tokio::task::spawn_blocking(move || {
@@ -639,12 +668,46 @@ impl JarvisRuntime {
                 guard.advanced_settings = settings;
                 guard.mimo_master_personas = list_available_master_persona_ids();
                 guard.fish_voice_options = list_fish_voice_options_by_persona();
+                guard.bailian_voice_personas =
+                    crate::audio::bailian::ready_personas(&guard.advanced_settings.api);
                 guard.last_tts_notice = None;
                 guard.prewarm_cached_count = cached;
                 guard.prewarm_total_count = total;
                 guard.env_health = compute_environment_health(&guard);
                 self.emit_diagnostics(&guard);
                 guard.clone()
+            }
+            CoreCommand::ConfigureBailianTts { new_tts_api_key, voice_map_json, persona } => {
+                use crate::audio::bailian;
+
+                let mut guard = self.state.write().await;
+                let mut settings = guard.advanced_settings.clone();
+                bailian::configure_map(&mut settings.api, voice_map_json.as_deref())
+                    .map_err(|err| command_failure("bailian_voice_map_invalid", err))?;
+                if let Some(tone) = persona.as_ref() {
+                    bailian::assign_companion(&mut settings.api, tone)
+                        .map_err(|err| command_failure("bailian_role_voice_missing", err))?;
+                } else {
+                    bailian::use_globally(&mut settings.api);
+                }
+                if let Some(key) = new_tts_api_key.as_deref().filter(|key| !key.trim().is_empty()) {
+                    save_tts_api_key_for_provider_dpapi(bailian::PROVIDER, key)
+                        .map_err(|err| command_failure("tts_key_write_failed", err))?;
+                }
+                if !has_tts_api_key_for_provider(bailian::PROVIDER) {
+                    return Err("bailian_key_missing");
+                }
+                settings.api.tts_api_key_configured =
+                    has_tts_api_key_for_provider(&settings.api.tts_provider);
+                save_config(&guard.audio_config, &guard.persona_config, &settings)
+                    .map_err(|err| command_failure("settings_write_failed", err))?;
+                guard.advanced_settings = settings;
+                guard.bailian_voice_personas = bailian::ready_personas(&guard.advanced_settings.api);
+                guard.last_tts_notice = None;
+                guard.env_health = compute_environment_health(&guard);
+                drop(guard);
+                self.refresh_prewarm_progress_and_emit().await;
+                self.state.read().await.clone()
             }
             CoreCommand::UpdatePlayerPreferences(preferences) => {
                 let mut guard = self.state.write().await;
@@ -961,6 +1024,8 @@ impl JarvisRuntime {
                             let guard = runtime.state.read().await;
                             if guard.persona_config.tone != tone
                                 || guard.advanced_settings.api.tts_provider != api_cfg.tts_provider
+                                || guard.advanced_settings.api.character_voice_providers.get(tone.as_id())
+                                    != api_cfg.character_voice_providers.get(tone.as_id())
                             {
                                 aborted_reason =
                                     Some("角色或 TTS 引擎已切换，预热已停止".to_string());
@@ -1207,6 +1272,8 @@ impl JarvisRuntime {
                 let mut guard = self.state.write().await;
                 guard.mimo_master_personas = list_available_master_persona_ids();
                 guard.fish_voice_options = list_fish_voice_options_by_persona();
+                guard.bailian_voice_personas =
+                    crate::audio::bailian::ready_personas(&guard.advanced_settings.api);
                 guard.prewarm_cached_count = cached;
                 guard.prewarm_total_count = total;
                 guard.local_asr = if guard.advanced_settings.api.asr_mode == AsrRuntimeMode::CloudOnly {

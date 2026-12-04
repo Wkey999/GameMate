@@ -553,15 +553,9 @@ impl JarvisRuntime {
             "Level 1 本地阵亡检测"
         };
         let tts_tag = {
-            let guard = self.state.read().await;
-            let voice_override =
-                resolve_effective_voice_override(&guard.advanced_settings.api, &tone);
-            describe_tts_engine(
-                &guard.advanced_settings.api.tts_provider,
-                &voice_override,
-                &guard.advanced_settings.api.tts_model,
-                &tone,
-            )
+            let api = self.state.read().await.advanced_settings.api.clone();
+            let request = make_tts_request_from_config(api, tone.clone(), "", true);
+            describe_tts_engine(&request.provider, &request.voice, &request.model, &tone)
         };
 
         self.push_qa_record(QaEvidenceRecord {
@@ -592,15 +586,9 @@ impl JarvisRuntime {
         tone: crate::protocol::PersonaTone,
     ) {
         let tts_tag = {
-            let guard = self.state.read().await;
-            let voice_override =
-                resolve_effective_voice_override(&guard.advanced_settings.api, &tone);
-            describe_tts_engine(
-                &guard.advanced_settings.api.tts_provider,
-                &voice_override,
-                &guard.advanced_settings.api.tts_model,
-                &tone,
-            )
+            let api = self.state.read().await.advanced_settings.api.clone();
+            let request = make_tts_request_from_config(api, tone.clone(), "", true);
+            describe_tts_engine(&request.provider, &request.voice, &request.model, &tone)
         };
 
         self.push_qa_record(QaEvidenceRecord {

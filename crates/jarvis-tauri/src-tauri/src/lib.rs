@@ -191,6 +191,7 @@ fn open_api_key_page(provider: String) -> Result<(), String> {
         // 硅基流动：账号 → API 密钥（含免费 SenseVoice / 小模型额度）
         "siliconflow" => "https://cloud.siliconflow.cn/account/ak",
         // Fish Audio：控制台 → API 密钥（角色声线用）
+        "bailian" => "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",
         "fishaudio" => "https://fish.audio/zh-CN/app/api-keys/",
         other => return Err(format!("未知的服务商：{other}")),
     };

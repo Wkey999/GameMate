@@ -42,12 +42,14 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   },
   advanced_settings: {
     api: {
-      base_url: 'https://api.deepseek.com/v1',
-      vision_model: 'deepseek-flash',
-      tts_provider: 'edge-tts',
+      base_url: 'https://api.siliconflow.cn/v1',
+      vision_model: 'deepseek-ai/DeepSeek-V4.1-Flash',
+      tts_provider: 'local-sapi',
       tts_base_url: '',
       tts_model: 'FunAudioLLM/CosyVoice2-0.5B',
       tts_voice: 'auto',
+      bailian_workspace_id: '',
+      bailian_voice_map_path: '',
       character_voice_overrides: {},
       tts_api_key_configured: false,
       asr_mode: 'local_cpu_low_priority',
@@ -73,6 +75,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   conversation_archives: [],
   mimo_master_personas: [],
   fish_voice_options: {},
+  bailian_voice_personas: [],
   prewarm_cached_count: 0,
   prewarm_total_count: 0,
   local_asr: {
@@ -85,6 +88,18 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
 };
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
+// Preview remembers only configured status, never the submitted secret.
+const previewTtsKeyProviders = new Set<string>();
+const previewChatKeys = new Set<string>();
+const previewAsrKeys = new Set<string>();
+const siliconFlowApi = 'https://api.siliconflow.cn/v1';
+const deepSeekApi = 'https://api.deepseek.com/v1';
+
+function ttsKeyScope(api: SnapshotStatus['advanced_settings']['api']): string {
+  return api.tts_provider === 'openai-tts'
+    ? `${api.tts_provider}:${api.tts_base_url.trim().replace(/\/+$/, '').toLowerCase()}`
+    : api.tts_provider;
+}
 
 const EMPTY_SONG_LIBRARY: LocalSongLibraryInfo = { active_dir: null, default_dir: null, catalog_exists: false, catalog_error: null, fallback_filename_mode: false, songs: [] };
 
@@ -223,7 +238,7 @@ export async function subscribeCompanionInstall(
   });
 }
 
-export type ApiKeyProvider = 'deepseek' | 'siliconflow' | 'fishaudio';
+export type ApiKeyProvider = 'deepseek' | 'siliconflow' | 'bailian' | 'fishaudio';
 
 /** 一键跳转到服务商的 API Key 页面（后端按 provider 白名单取 URL）。 */
 export async function openApiKeyPage(provider: ApiKeyProvider): Promise<void> {
@@ -231,6 +246,7 @@ export async function openApiKeyPage(provider: ApiKeyProvider): Promise<void> {
     const fallback: Record<ApiKeyProvider, string> = {
       deepseek: 'https://platform.deepseek.com/api_keys',
       siliconflow: 'https://cloud.siliconflow.cn/account/ak',
+      bailian: 'https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key',
       fishaudio: 'https://fish.audio/zh-CN/app/api-keys/',
     };
     window.open(fallback[provider], '_blank', 'noopener,noreferrer');
@@ -308,6 +324,8 @@ export async function subscribeModelDownload(
 
 function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   switch (cmd.cmd) {
+    case 'configure_bailian_tts':
+      throw 'bailian_desktop_required';
     case 'start_session':
       browserPreviewState = {
         ...browserPreviewState,
@@ -350,6 +368,13 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       const hasNewKey = Boolean(cmd.payload.new_api_key?.trim());
       const hasNewTtsKey = Boolean(cmd.payload.new_tts_api_key?.trim());
       const hasNewAsrKey = Boolean(cmd.payload.new_asr_api_key?.trim());
+      const nextApi = cmd.payload.settings.api;
+      if (hasNewKey) previewChatKeys.add(nextApi.base_url);
+      if (cmd.payload.new_deepseek_api_key?.trim()) previewChatKeys.add(deepSeekApi);
+      if (hasNewAsrKey) previewAsrKeys.add(nextApi.asr_base_url);
+      const siliconFlowReady = previewChatKeys.has(siliconFlowApi);
+      const nextTtsScope = ttsKeyScope(cmd.payload.settings.api);
+      if (hasNewTtsKey) previewTtsKeyProviders.add(nextTtsScope);
       browserPreviewState = {
         ...browserPreviewState,
         advanced_settings: {
@@ -357,15 +382,14 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
           player_preferences: browserPreviewState.advanced_settings.player_preferences,
           api: {
             ...cmd.payload.settings.api,
-            api_key_configured: hasNewKey
-              ? true
-              : browserPreviewState.advanced_settings.api.api_key_configured,
-            tts_api_key_configured: hasNewTtsKey
-              ? true
-              : browserPreviewState.advanced_settings.api.tts_api_key_configured,
-            asr_api_key_configured: hasNewAsrKey
-              ? true
-              : browserPreviewState.advanced_settings.api.asr_api_key_configured,
+            api_key_configured: previewChatKeys.has(nextApi.base_url),
+            siliconflow_key_configured: siliconFlowReady,
+            deepseek_key_configured: previewChatKeys.has(deepSeekApi),
+            tts_api_key_configured: previewTtsKeyProviders.has(nextTtsScope) ||
+              (nextApi.tts_provider === 'openai-tts' && nextApi.tts_base_url === siliconFlowApi && siliconFlowReady),
+            asr_api_key_configured: previewAsrKeys.has(nextApi.asr_base_url) ||
+              ((nextApi.asr_base_url === siliconFlowApi || nextApi.asr_base_url === nextApi.base_url) &&
+                previewChatKeys.has(nextApi.asr_base_url)),
           },
         },
       };

@@ -4,13 +4,23 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::protocol::{AdvancedSettings, AudioConfig, PersonaConfig};
+use sha2::{Digest, Sha256};
+
+use crate::brain::http::{is_siliconflow_api_url, parse_http_url};
+use crate::protocol::{AdvancedSettings, ApiProviderConfig, AudioConfig, PersonaConfig};
+
+pub(crate) const SILICONFLOW_API_URL: &str = "https://api.siliconflow.cn/v1";
+pub(crate) const DEEPSEEK_API_URL: &str = "https://api.deepseek.com/v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PersistedConfig {
     pub audio_config: AudioConfig,
     pub persona_config: PersonaConfig,
     pub advanced_settings: AdvancedSettings,
+    #[serde(default)]
+    legacy_asr_endpoint: Option<String>,
+    #[serde(default)]
+    legacy_openai_tts_endpoint: Option<String>,
 }
 
 fn app_config_dir() -> Result<PathBuf, String> {
@@ -30,8 +40,16 @@ fn tts_api_key_file_path() -> Result<PathBuf, String> {
     Ok(app_config_dir()?.join("tts_api_key.dpapi"))
 }
 
-fn asr_api_key_file_path() -> Result<PathBuf, String> {
-    Ok(app_config_dir()?.join("asr_api_key.dpapi"))
+fn endpoint_scope(url: &str) -> Option<String> {
+    let url = parse_http_url(url).ok()?;
+    let scheme = if url.is_https { "https" } else { "http" };
+    Some(format!("{scheme}://{}:{}", url.host.to_ascii_lowercase(), url.port))
+}
+
+fn endpoint_key_path(kind: &str, base_url: &str) -> Result<PathBuf, String> {
+    let scope = endpoint_scope(base_url).ok_or("Invalid API endpoint")?;
+    let hash = Sha256::digest(scope.as_bytes());
+    Ok(app_config_dir()?.join(format!("{kind}_api_key_{hash:x}.dpapi")))
 }
 
 fn is_masked_or_empty_secret(secret: &str) -> bool {
@@ -42,11 +60,17 @@ fn is_masked_or_empty_secret(secret: &str) -> bool {
 fn tts_provider_key_filename(provider: &str) -> &'static str {
     match provider.trim().to_ascii_lowercase().as_str() {
         "fish-tts" => "tts_api_key_fish.dpapi",
+        "bailian-tts" => "tts_api_key_bailian.dpapi",
         "mimo-tts" => "tts_api_key_mimo.dpapi",
         "minimax-tts" => "tts_api_key_minimax.dpapi",
         "openai-tts" => "tts_api_key_openai.dpapi",
         _ => "tts_api_key.dpapi",
     }
+}
+
+fn uses_legacy_tts_key(provider: &str) -> bool {
+    !provider.trim().eq_ignore_ascii_case("fish-tts")
+        && !provider.trim().eq_ignore_ascii_case("bailian-tts")
 }
 
 fn llm_provider_key_filename(base_url: &str) -> &'static str {
@@ -90,19 +114,49 @@ fn tts_provider_key_file_path(provider: &str) -> Result<PathBuf, String> {
     Ok(app_config_dir()?.join(tts_provider_key_filename(provider)))
 }
 
-pub fn load_persisted_state() -> PersistedConfig {
-    let mut cfg = config_file_path()
+fn read_config() -> PersistedConfig {
+    config_file_path()
         .ok()
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|raw| serde_json::from_str::<PersistedConfig>(&raw).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
+fn legacy_asr_endpoint(config: &PersistedConfig) -> &str {
+    config.legacy_asr_endpoint.as_deref().unwrap_or(&config.advanced_settings.api.asr_base_url)
+}
+
+fn legacy_openai_tts_endpoint(config: &PersistedConfig) -> Option<&str> {
+    config.legacy_openai_tts_endpoint.as_deref().or_else(|| {
+        let api = &config.advanced_settings.api;
+        (api.tts_provider == "openai-tts").then(|| openai_tts_endpoint(api))
+    })
+}
+
+fn openai_tts_endpoint(api: &ApiProviderConfig) -> &str {
+    if api.tts_base_url.trim().is_empty() {
+        &api.base_url
+    } else {
+        &api.tts_base_url
+    }
+}
+
+pub(crate) fn refresh_api_key_status(api: &mut ApiProviderConfig) {
+    api.api_key_configured = has_api_key_for_base_url(&api.base_url);
+    api.tts_api_key_configured = match api.tts_provider.as_str() {
+        "edge-tts" | "local-sapi" => false,
+        "openai-tts" => load_openai_tts_key(openai_tts_endpoint(api), &api.base_url).is_some(),
+        provider => has_tts_api_key_for_provider(provider),
+    };
+    api.asr_api_key_configured = load_cloud_asr_key(&api.asr_base_url, &api.base_url).is_some();
+    api.siliconflow_key_configured = has_api_key_for_base_url(SILICONFLOW_API_URL);
+    api.deepseek_key_configured = matches!(load_registered_api_key(DEEPSEEK_API_URL), Ok(Some(key)) if !is_masked_or_empty_secret(&key));
+}
+
+pub fn load_persisted_state() -> PersistedConfig {
+    let mut cfg = read_config();
     cfg.persona_config.normalize_selection();
-    cfg.advanced_settings.api.api_key_configured =
-        has_api_key_for_base_url(&cfg.advanced_settings.api.base_url);
-    cfg.advanced_settings.api.tts_api_key_configured =
-        has_tts_api_key_for_provider(&cfg.advanced_settings.api.tts_provider);
-    cfg.advanced_settings.api.asr_api_key_configured = has_asr_api_key();
+    refresh_api_key_status(&mut cfg.advanced_settings.api);
     cfg
 }
 
@@ -112,16 +166,15 @@ pub fn save_config(
     advanced: &AdvancedSettings,
 ) -> Result<(), String> {
     let mut sanitized_advanced = advanced.clone();
-    sanitized_advanced.api.api_key_configured =
-        has_api_key_for_base_url(&sanitized_advanced.api.base_url);
-    sanitized_advanced.api.tts_api_key_configured =
-        has_tts_api_key_for_provider(&sanitized_advanced.api.tts_provider);
-    sanitized_advanced.api.asr_api_key_configured = has_asr_api_key();
+    refresh_api_key_status(&mut sanitized_advanced.api);
 
+    let previous = read_config();
     let payload = PersistedConfig {
         audio_config: audio.clone(),
         persona_config: persona.clone(),
         advanced_settings: sanitized_advanced,
+        legacy_asr_endpoint: Some(legacy_asr_endpoint(&previous).to_string()),
+        legacy_openai_tts_endpoint: Some(legacy_openai_tts_endpoint(&previous).unwrap_or("").to_string()),
     };
 
     let json = serde_json::to_string_pretty(&payload).map_err(|e| format!("serialize config failed: {e}"))?;
@@ -170,10 +223,6 @@ pub fn has_tts_api_key_for_provider(provider: &str) -> bool {
         load_tts_api_key_for_provider_dpapi(provider),
         Ok(Some(k)) if !is_masked_or_empty_secret(&k)
     )
-}
-
-pub fn has_asr_api_key() -> bool {
-    matches!(load_asr_api_key_dpapi(), Ok(Some(k)) if !is_masked_or_empty_secret(&k))
 }
 
 pub fn save_api_key_dpapi(secret: &str) -> Result<(), String> {
@@ -240,31 +289,88 @@ pub(crate) fn load_registered_api_key(base_url: &str) -> Result<Option<String>, 
     Ok(None)
 }
 
-pub fn save_asr_api_key_dpapi(secret: &str) -> Result<(), String> {
+pub fn save_asr_api_key_dpapi(base_url: &str, secret: &str) -> Result<(), String> {
+    save_endpoint_key("asr", base_url, secret)
+}
+
+pub(crate) fn save_openai_tts_key(api: &ApiProviderConfig, secret: &str) -> Result<(), String> {
+    save_endpoint_key("tts", openai_tts_endpoint(api), secret)
+}
+
+fn save_endpoint_key(kind: &str, base_url: &str, secret: &str) -> Result<(), String> {
     let trimmed = secret.trim();
     if is_masked_or_empty_secret(trimmed) {
-        return Err("ASR API Key cannot be empty or masked placeholder".to_string());
+        return Err("API Key cannot be empty or masked placeholder".to_string());
     }
     let dir = app_config_dir()?;
     fs::create_dir_all(&dir).map_err(|e| format!("create config dir failed: {e}"))?;
     let encrypted = dpapi_encrypt_bytes(trimmed.as_bytes())?;
-    fs::write(asr_api_key_file_path()?, encrypted)
-        .map_err(|e| format!("write asr_api_key.dpapi failed: {e}"))?;
+    replace_file(&endpoint_key_path(kind, base_url)?, &encrypted)
+        .map_err(|e| format!("write voice API Key failed: {e}"))?;
     Ok(())
 }
 
-pub fn load_asr_api_key_dpapi() -> Result<Option<String>, String> {
-    let path = asr_api_key_file_path()?;
+fn load_voice_api_key_file(path: &Path) -> Result<Option<String>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    let cipher = fs::read(&path).map_err(|e| format!("read asr_api_key.dpapi failed: {e}"))?;
+    let cipher = fs::read(path).map_err(|e| format!("read ASR key failed: {e}"))?;
     if cipher.is_empty() {
         return Ok(None);
     }
     let plain = dpapi_decrypt_bytes(&cipher)?;
     let key = String::from_utf8(plain).map_err(|e| format!("UTF-8 decode failed: {e}"))?;
     Ok(Some(key))
+}
+
+pub(crate) fn load_cloud_asr_key(asr_url: &str, llm_url: &str) -> Option<String> {
+    let scope = endpoint_scope(asr_url)?;
+    let read_asr_key = |path: PathBuf| {
+        load_voice_api_key_file(&path).ok().flatten().filter(|key| !is_masked_or_empty_secret(key))
+    };
+    if let Some(key) = endpoint_key_path("asr", asr_url).ok().and_then(read_asr_key) {
+        return Some(key);
+    }
+    if endpoint_scope(legacy_asr_endpoint(&read_config())).as_deref() == Some(&scope) {
+        if let Some(key) = app_config_dir().ok().and_then(|dir| read_asr_key(dir.join("asr_api_key.dpapi"))) {
+            return Some(key);
+        }
+    }
+    load_shared_voice_key(asr_url, llm_url, &scope)
+}
+
+pub(crate) fn load_openai_tts_key(tts_url: &str, llm_url: &str) -> Option<String> {
+    let scope = endpoint_scope(tts_url)?;
+    if let Some(key) = endpoint_key_path("tts", tts_url).ok()
+        .and_then(|path| load_voice_api_key_file(&path).ok().flatten())
+        .filter(|key| !is_masked_or_empty_secret(key))
+    {
+        return Some(key);
+    }
+    if legacy_openai_tts_endpoint(&read_config()).and_then(endpoint_scope).as_deref() == Some(&scope) {
+        if let Ok(Some(key)) = load_tts_api_key_for_provider_dpapi("openai-tts") {
+            if !is_masked_or_empty_secret(&key) {
+                return Some(key);
+            }
+        }
+    }
+    load_shared_voice_key(tts_url, llm_url, &scope)
+}
+
+fn shared_voice_key_url<'a>(voice_url: &str, llm_url: &'a str, scope: &str) -> Option<&'a str> {
+    if is_siliconflow_api_url(voice_url) {
+        Some(SILICONFLOW_API_URL)
+    } else {
+        (endpoint_scope(llm_url).as_deref() == Some(scope)).then_some(llm_url)
+    }
+}
+
+fn load_shared_voice_key(voice_url: &str, llm_url: &str, scope: &str) -> Option<String> {
+    let shared_url = shared_voice_key_url(voice_url, llm_url, scope)?;
+    load_api_key_for_base_url_dpapi(shared_url)
+        .ok()
+        .flatten()
+        .filter(|key| !is_masked_or_empty_secret(key))
 }
 
 pub fn save_tts_api_key_dpapi(secret: &str) -> Result<(), String> {
@@ -305,8 +411,7 @@ pub fn save_tts_api_key_for_provider_dpapi(provider: &str, secret: &str) -> Resu
     let path = tts_provider_key_file_path(provider)?;
     fs::write(&path, encrypted)
         .map_err(|e| format!("write {} failed: {e}", path.display()))?;
-    // Also mirror non-Fish legacy file if no shared file exists yet.
-    if !provider.trim().eq_ignore_ascii_case("fish-tts") {
+    if uses_legacy_tts_key(provider) {
         if let Ok(legacy) = tts_api_key_file_path() {
             if !legacy.exists() {
                 let _ = save_tts_api_key_dpapi(trimmed);
@@ -328,9 +433,8 @@ pub fn load_tts_api_key_for_provider_dpapi(provider: &str) -> Result<Option<Stri
             }
         }
     }
-    // Never fall back to legacy shared `tts_api_key.dpapi` for Fish Audio so a MiMo `sk-`/`tp-`
-    // key cannot accidentally authenticate against Fish Audio.
-    if provider.trim().eq_ignore_ascii_case("fish-tts") {
+    // Fish and Bailian only authenticate with the key explicitly configured for that provider.
+    if !uses_legacy_tts_key(provider) {
         return Ok(None);
     }
     load_tts_api_key_dpapi()
@@ -437,6 +541,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shares_siliconflow_by_service_and_keeps_other_origins_isolated() {
+        let shared = |voice_url, chat_url| {
+            let scope = endpoint_scope(voice_url).unwrap();
+            shared_voice_key_url(voice_url, chat_url, &scope)
+        };
+        let openai = "https://api.openai.com/v1";
+        assert_eq!(shared(SILICONFLOW_API_URL, DEEPSEEK_API_URL), Some(SILICONFLOW_API_URL));
+        assert_eq!(shared("https://api.siliconflow.cn:443/alternate", openai), Some(SILICONFLOW_API_URL));
+        assert_eq!(shared("http://api.siliconflow.cn/v1", SILICONFLOW_API_URL), None);
+        assert_eq!(shared("https://api.siliconflow.cn:8443/v1", SILICONFLOW_API_URL), None);
+        assert_eq!(shared("https://api.siliconflow.cn.example.com/v1", SILICONFLOW_API_URL), None);
+        assert_eq!(shared(openai, SILICONFLOW_API_URL), None);
+        assert_eq!(shared(openai, "https://api.openai.com:443/v1"), Some("https://api.openai.com:443/v1"));
+    }
+
+    #[test]
+    fn binds_legacy_voice_keys_to_the_saved_endpoints() {
+        let mut config = PersistedConfig::default();
+        config.advanced_settings.api.asr_base_url = "https://api.groq.com/openai/v1".into();
+        config.advanced_settings.api.tts_provider = "openai-tts".into();
+        config.advanced_settings.api.tts_base_url = "https://api.openai.com/v1".into();
+        assert_eq!(legacy_asr_endpoint(&config), "https://api.groq.com/openai/v1");
+        assert_eq!(legacy_openai_tts_endpoint(&config), Some("https://api.openai.com/v1"));
+
+        config.legacy_asr_endpoint = Some(legacy_asr_endpoint(&config).into());
+        config.legacy_openai_tts_endpoint = legacy_openai_tts_endpoint(&config).map(str::to_string);
+        config.advanced_settings.api.asr_base_url = SILICONFLOW_API_URL.into();
+        config.advanced_settings.api.tts_base_url = SILICONFLOW_API_URL.into();
+        let restored: PersistedConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+        assert_eq!(legacy_asr_endpoint(&restored), "https://api.groq.com/openai/v1");
+        assert_eq!(legacy_openai_tts_endpoint(&restored), Some("https://api.openai.com/v1"));
+    }
+
+    #[test]
     fn dpapi_encrypt_decrypt_roundtrip() {
         let secret = b"sk-test-game-jarvis-dpapi-roundtrip-12345";
         let encrypted = dpapi_encrypt_bytes(secret).expect("DPAPI encrypt should succeed");
@@ -454,6 +592,8 @@ mod tests {
         assert!(!is_masked_or_empty_secret("fa-real-fish-key-123"));
 
         assert_eq!(tts_provider_key_filename("fish-tts"), "tts_api_key_fish.dpapi");
+        assert_eq!(tts_provider_key_filename("bailian-tts"), "tts_api_key_bailian.dpapi");
+        assert!(!uses_legacy_tts_key("bailian-tts"));
         assert_eq!(tts_provider_key_filename("mimo-tts"), "tts_api_key_mimo.dpapi");
         assert_eq!(
             tts_provider_key_filename("minimax-tts"),

@@ -113,12 +113,18 @@ export interface ApiProviderConfig {
   tts_base_url: string;
   tts_model: string;
   tts_voice: string;
+  bailian_workspace_id?: string;
+  bailian_voice_map_path?: string;
+  bailian_voice_ids?: Record<string, string>;
   character_voice_overrides: Record<string, string>;
+  character_voice_providers?: Record<string, 'fish' | 'bailian'>;
   tts_api_key_configured: boolean;
   asr_mode: AsrRuntimeMode;
   asr_base_url: string;
   asr_model: string;
   asr_api_key_configured: boolean;
+  siliconflow_key_configured?: boolean;
+  deepseek_key_configured?: boolean;
   api_key_configured: boolean;
 }
 
@@ -343,6 +349,7 @@ export interface SnapshotStatus {
   memory_suggestion?: MemorySuggestion | null;
   mimo_master_personas: string[];
   fish_voice_options?: Record<string, FishVoiceOption[]>;
+  bailian_voice_personas?: string[];
   last_tts_notice?: string | null;
   last_launcher_notice?: string | null;
   prewarm_cached_count?: number;
@@ -353,6 +360,7 @@ export interface SnapshotStatus {
 }
 
 export type CoreCommand =
+  | { cmd: 'configure_bailian_tts'; payload: { new_tts_api_key: string | null; voice_map_json: string | null; persona?: PersonaTone } }
   | { cmd: 'start_session' }
   | { cmd: 'stop_session' }
   | { cmd: 'update_audio_config'; payload: AudioConfig }
@@ -362,8 +370,10 @@ export type CoreCommand =
       payload: {
         settings: AdvancedSettings;
         new_api_key: string | null;
+        new_deepseek_api_key?: string | null;
         new_tts_api_key?: string | null;
         new_asr_api_key?: string | null;
+        bailian_voice_map_json?: string | null;
       };
     }
   | { cmd: 'interrupt_speech' }

@@ -740,6 +740,7 @@ mod tests {
             conversation_archives: Vec::new(),
             memory_suggestion: None,
             mimo_master_personas: Vec::new(),
+            bailian_voice_personas: Vec::new(),
             fish_voice_options: std::collections::HashMap::new(),
             last_tts_notice: None,
             last_launcher_notice: None,

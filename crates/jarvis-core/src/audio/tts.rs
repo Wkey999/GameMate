@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use tracing::{info, warn};
 
+use crate::audio::bailian;
 use crate::audio::masters::{load_master_entry, persona_to_master_key, resolve_master_wav};
 use crate::brain::http::{base64_decode, base64_encode, winhttp_post_bytes};
 #[cfg(not(windows))]
@@ -555,7 +556,11 @@ pub fn resolve_effective_voice_override(api: &ApiProviderConfig, tone: &PersonaT
     if let Some(custom) = api.character_voice_overrides.get(tone.as_id()) {
         let trimmed = custom.trim();
         if trimmed.eq_ignore_ascii_case("auto") {
-            return "auto".to_string();
+            return if is_fish {
+                "auto".to_string()
+            } else {
+                api.tts_voice.clone()
+            };
         }
         let is_fish_id = trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit());
         if !trimmed.is_empty() && (is_fish || !is_fish_id) {
@@ -1047,6 +1052,7 @@ pub fn describe_tts_engine(
     tone: &PersonaTone,
 ) -> String {
     match provider.trim().to_ascii_lowercase().as_str() {
+        bailian::PROVIDER => bailian::LABEL.to_string(),
         "fish-tts" => {
             let trimmed_voice = voice.trim();
             if !trimmed_voice.is_empty()
@@ -1104,6 +1110,14 @@ fn tts_persistent_dir() -> Result<PathBuf, String> {
 fn effective_cache_identity(req: &TtsSpeakRequest) -> (String, String, String, bool) {
     let prov = req.provider.trim().to_ascii_lowercase();
     let pid = req.tone.as_id().to_string();
+    if prov == bailian::PROVIDER {
+        return (
+            prov,
+            pid,
+            format!("{}:{}:{}:reference-delivery", req.base_url, req.model, req.voice),
+            true,
+        );
+    }
     if prov == "fish-tts" {
         let has_auth = req
             .api_key
@@ -1223,6 +1237,8 @@ fn promote_to_persistent_cache(
     let dir = tts_persistent_dir()?;
     let actual_prov = if engine_label.contains("Fish Audio") {
         "fish-tts"
+    } else if engine_label == bailian::LABEL {
+        bailian::PROVIDER
     } else if engine_label.contains("MiMo") {
         "mimo-tts"
     } else if engine_label.contains("MiniMax") {
@@ -1278,6 +1294,17 @@ fn synthesize_fresh(
 ) -> Result<(PathBuf, bool, String, String, Option<String>), String> {
     match provider {
         "fish-tts" => synthesize_fish_or_fallback(trimmed, req, play_gen),
+        bailian::PROVIDER => {
+            #[cfg(windows)]
+            {
+                synthesize_bailian_wav(trimmed, req, play_gen)
+                    .map(|path| (path, true, bailian::LABEL.to_string(), req.voice.clone(), None))
+            }
+            #[cfg(not(windows))]
+            {
+                Err("百炼 Plus 流式语音需要 Windows".to_string())
+            }
+        }
         "mimo-tts" => synthesize_mimo_or_fallback(trimmed, req, play_gen),
         "minimax-tts" => synthesize_minimax_to_file(trimmed, req, play_gen)
             .map(|(p, w, l, v)| (p, w, l, v, None)),
@@ -1286,6 +1313,36 @@ fn synthesize_fresh(
         _ => synthesize_edge_to_file(trimmed, req, play_gen)
             .map(|(p, w, l, v)| (p, w, l, v, None)),
     }
+}
+
+#[cfg(windows)]
+fn synthesize_bailian_wav(
+    text: &str,
+    req: &TtsSpeakRequest,
+    play_gen: u64,
+) -> Result<PathBuf, String> {
+    let mut pcm = Vec::new();
+    let began = Instant::now();
+    let request = TtsSpeakRequest { text: text.to_string(), ..req.clone() };
+    super::bailian_stream::stream(
+        &request,
+        || began.elapsed() >= Duration::from_secs(30),
+        |chunk| {
+            if pcm.len() + chunk.len() > 24_000 * 2 * 60 {
+                return Err("百炼返回的语音超过缓存长度上限".to_string());
+            }
+            pcm.extend_from_slice(chunk);
+            Ok(())
+        },
+    )?;
+    if pcm.is_empty() || pcm.len() % 2 != 0 {
+        return Err("百炼未返回完整 PCM 音频".to_string());
+    }
+    let samples: Vec<_> = pcm.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
+    let path = tts_cache_dir()?.join(format!("bailian_{play_gen}.wav"));
+    fs::write(&path, super::mic::encode_pcm16_wav(&samples, FISH_PCM_RATE))
+        .map_err(|err| format!("保存百炼音频失败：{err}"))?;
+    Ok(path)
 }
 
 fn cleanup_old_cache_files(keep_path: &Path) {
@@ -2073,6 +2130,13 @@ mod tests {
         );
         fish_api.tts_provider = "edge-tts".to_string();
         fish_api.tts_voice = "zh-CN-XiaoxiaoNeural".to_string();
+        assert_eq!(
+            resolve_effective_voice_override(&fish_api, &PersonaTone::ThanosBro),
+            "zh-CN-XiaoxiaoNeural"
+        );
+        fish_api
+            .character_voice_overrides
+            .insert("thanos_bro".to_string(), "auto".to_string());
         assert_eq!(
             resolve_effective_voice_override(&fish_api, &PersonaTone::ThanosBro),
             "zh-CN-XiaoxiaoNeural"

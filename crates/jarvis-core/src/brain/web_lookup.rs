@@ -47,7 +47,7 @@ impl LookupError {
     pub(crate) fn message(&self) -> &'static str {
         match self {
             Self::MissingKey => {
-                "这个问题需要联网查证。请在官方 DeepSeek 模型配置里保存 API Key，以启用 Search & Fetch。"
+                "这个问题需要联网查证。请在「模型与语音 → 联网查证」保存 DeepSeek 官方 API Key。"
             }
             Self::Authentication => "DeepSeek 查证接口未通过鉴权，请检查官方 DeepSeek API Key。",
             Self::Balance => "DeepSeek 账户余额不足，本次未能查证。",

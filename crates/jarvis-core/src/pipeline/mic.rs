@@ -161,18 +161,3 @@ impl JarvisRuntime {
         self.ducker.lock().await.restore();
     }
 }
-
-pub(super) fn load_cloud_asr_key(asr_url: &str, llm_url: &str) -> Option<String> {
-    if let Ok(Some(key)) = load_asr_api_key_dpapi() {
-        if !key.trim().is_empty() {
-            return Some(key);
-        }
-    }
-    let same_host = parse_http_url(asr_url)
-        .ok()
-        .zip(parse_http_url(llm_url).ok())
-        .is_some_and(|(asr, llm)| asr.host.eq_ignore_ascii_case(&llm.host));
-    same_host
-        .then(|| load_api_key_for_base_url_dpapi(llm_url).ok().flatten())
-        .flatten()
-}

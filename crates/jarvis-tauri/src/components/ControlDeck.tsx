@@ -15,6 +15,7 @@ import type {
   GameAttachStatus,
   ListeningMode,
   PersonaConfig,
+  PersonaTone,
   QaFailure,
   SnapshotStatus,
   VoicePhase,
@@ -38,6 +39,7 @@ import { WindowControls } from './WindowControls';
 import {
   AppearanceSettingsPanel,
   AboutPanel,
+  effectiveTtsProvider,
   ModelsAndVoicePanel,
   SafetySettingsPanel,
   SubtitleSettingsPanel,
@@ -111,6 +113,7 @@ interface ControlDeckProps {
   onPreviewSubtitle: () => void;
   onResetSubtitleStyle: () => void;
   onSaveSettings: SaveSettingsHandler;
+  onConfigureBailian: (key: string | null, voiceMap: string | null, persona?: PersonaTone) => Promise<boolean>;
   onSavePlayerPreferences: (preferences: string) => Promise<boolean>;
   onResolveMemorySuggestion: (id: string, accept: boolean) => Promise<void>;
   onOpenNewsArticle: (url: string) => Promise<void>;
@@ -149,13 +152,14 @@ function readFirstRunDone(): boolean {
   }
 }
 
-function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean, hasFishOption = false): string {
+function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean, hasFishOption: boolean, bailianReady: boolean): string {
+  if (provider === 'bailian-tts') return bailianReady ? '百炼 · CosyVoice Plus' : '百炼待配置 · Windows 备用';
   if (provider === 'fish-tts') {
+    if (mimoReady || (voice !== 'auto' && hasFishOption)) return 'Fish Audio · 声线就绪';
     if (voice && voice !== 'auto' && !voice.startsWith('zh-')) {
       return 'Fish Audio · 自定义音色';
     }
-    // 有平台推荐音色或母带任一即可出专属声线；都没有才落 Edge 兜底。
-    return mimoReady || hasFishOption ? 'Fish Audio · 声线就绪' : 'Fish Audio · Edge 备用';
+    return 'Fish Audio · Edge 备用';
   }
   if (provider === 'mimo-tts') {
     return mimoReady ? '小米 MiMo · 预置声线' : '小米 MiMo · Edge 备用';
@@ -241,6 +245,7 @@ export function ControlDeck({
   onPreviewSubtitle,
   onResetSubtitleStyle,
   onSaveSettings,
+  onConfigureBailian,
   onSavePlayerPreferences,
   onResolveMemorySuggestion,
   onOpenNewsArticle,
@@ -278,6 +283,10 @@ export function ControlDeck({
     return readFirstRunDone() ? 'home' : 'readiness';
   });
   const [firstRunDone, setFirstRunDone] = useState(readFirstRunDone);
+  const [bailianSetupPersona, setBailianSetupPersona] = useState<PersonaTone>();
+  useEffect(() => {
+    if (activeTab !== 'models') setBailianSetupPersona(undefined);
+  }, [activeTab]);
   const preparationChat = usePreparationChat();
   useEffect(() => {
     let disposed = false;
@@ -377,25 +386,28 @@ export function ControlDeck({
   const customArtwork = useCompanionArtwork(custom?.artwork_id);
   const activeCharacter = getCharacterProfile(status.persona_config.tone, custom, customArtwork);
   const activeCustom = activeCharacter.id === 'custom' ? custom : undefined;
+  const activeTtsProvider = effectiveTtsProvider(status.advanced_settings.api, status.persona_config.tone);
+  const activeBailianReady = status.bailian_voice_personas?.includes(status.persona_config.tone) ?? false;
   const savedVoiceOverride =
     (status.advanced_settings.api.character_voice_overrides?.[status.persona_config.tone] ?? '').trim();
   const activeCharVoiceOverride =
-    status.advanced_settings.api.tts_provider !== 'fish-tts' && parseFishVoiceId(savedVoiceOverride)
+    activeTtsProvider !== 'fish-tts' && (savedVoiceOverride === 'auto' || parseFishVoiceId(savedVoiceOverride))
       ? ''
       : savedVoiceOverride;
   const activeFishOptions = status.fish_voice_options?.[status.persona_config.tone] ?? [];
   const defaultFishRefId =
     activeFishOptions.find((o) => o.recommended)?.id ?? activeFishOptions[0]?.id ?? '';
-  const globalTtsVoice = status.advanced_settings.api.tts_voice.trim();
+  const globalTtsVoice = activeTtsProvider === 'fish-tts' &&
+    status.advanced_settings.api.tts_provider !== 'fish-tts' ? 'auto' : status.advanced_settings.api.tts_voice.trim();
   const effectiveVoiceForBadge =
     activeCharVoiceOverride === 'auto'
       ? 'auto'
       : activeCharVoiceOverride ||
-        (status.advanced_settings.api.tts_provider === 'fish-tts' &&
+        (activeTtsProvider === 'fish-tts' &&
         (!globalTtsVoice || globalTtsVoice === 'auto') &&
         defaultFishRefId
           ? defaultFishRefId
-          : status.advanced_settings.api.tts_voice);
+          : globalTtsVoice);
   const activeMimoReady = (status.mimo_master_personas ?? []).includes(status.persona_config.tone);
   const asrState = localAsrKind(status.local_asr?.state);
   // 只有真正的组件故障才挂徽章：「模型还没下」是设计内的一步，不是故障；
@@ -664,7 +676,7 @@ export function ControlDeck({
                 const saved = await onSaveSettings(
                   {
                     ...status.advanced_settings,
-                    api: { ...status.advanced_settings.api, tts_provider: 'edge-tts', tts_voice: 'auto' },
+                    api: { ...status.advanced_settings.api, tts_provider: 'local-sapi', tts_voice: 'auto' },
                   },
                   null,
                   null,
@@ -843,10 +855,11 @@ export function ControlDeck({
                           <Text weight="semibold" color="inherit">{activeCharacter.name}</Text>
                           <Text type="supporting" size="xsm" color="inherit">
                             {formatTtsBadgeLabel(
-                              activeCustom ? 'fish-tts' : status.advanced_settings.api.tts_provider,
+                              activeTtsProvider,
                               activeCustom?.fish_voice_id ?? effectiveVoiceForBadge,
                               activeMimoReady,
-                              (status.fish_voice_options?.[status.persona_config.tone] ?? []).length > 0,
+                              activeFishOptions.some((option) => option.id === effectiveVoiceForBadge),
+                              activeBailianReady,
                             )}
                           </Text>
                         </VStack>
@@ -1306,7 +1319,10 @@ export function ControlDeck({
               onSaveCustomCompanion={onSaveCustomCompanion}
               onPersonaChange={onPersonaChange}
               onTestVoice={onPreviewVoice ?? onTestDeathTease}
-              onCustomizeVoice={() => setActiveTab('models')}
+              onCustomizeVoice={(persona) => {
+                setBailianSetupPersona(persona);
+                setActiveTab('models');
+              }}
               onQuickSaveAdvancedSettings={(next: AdvancedSettings) =>
                 onSaveSettings(next, null, null, null)
               }
@@ -1316,9 +1332,15 @@ export function ControlDeck({
           {activeTab === 'models' && (
             <ModelsAndVoicePanel
               status={status}
+              bailianSetupPersona={bailianSetupPersona}
               onAudioChange={onAudioChange}
               onInterruptSpeech={onInterruptSpeech}
               onSaveSettings={onSaveSettings}
+              onConfigureBailian={async (key, voiceMap, persona) => {
+                const saved = await onConfigureBailian(key, voiceMap, persona);
+                if (saved && persona) setActiveTab('roster');
+                return saved;
+              }}
               onSavePlayerPreferences={onSavePlayerPreferences}
               onOpenApiKey={onOpenApiKey}
             />

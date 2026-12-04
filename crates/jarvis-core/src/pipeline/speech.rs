@@ -1,25 +1,30 @@
 use super::*;
+use crate::audio::bailian;
+use crate::protocol::CompanionVoiceProvider;
 
 /// Pure routing policy: file caches and unsupported platforms keep file playback.
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FishPlaybackPolicy {
-    pub(super) uses_fish_pcm: bool,
+pub(super) struct PcmPlaybackPolicy {
+    pub(super) uses_pcm: bool,
     pub(super) skip_stop_all_for_bgm: bool,
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn fish_playback_policy(
+pub(super) fn pcm_playback_policy(
     provider: &str,
     persistent_cache: bool,
     windows: bool,
     has_bgm: bool,
-) -> FishPlaybackPolicy {
-    let uses_fish_pcm =
-        windows && !persistent_cache && provider.trim().eq_ignore_ascii_case("fish-tts");
-    FishPlaybackPolicy {
-        uses_fish_pcm,
-        skip_stop_all_for_bgm: uses_fish_pcm && has_bgm,
+) -> PcmPlaybackPolicy {
+    let provider = provider.trim();
+    let uses_pcm = windows
+        && !persistent_cache
+        && (provider.eq_ignore_ascii_case("fish-tts")
+            || provider.eq_ignore_ascii_case(bailian::PROVIDER));
+    PcmPlaybackPolicy {
+        uses_pcm,
+        skip_stop_all_for_bgm: uses_pcm && has_bgm,
     }
 }
 
@@ -42,11 +47,47 @@ pub(super) fn companion_tts_config(
 }
 
 pub(super) fn make_tts_request_from_config(
-    api_cfg: ApiProviderConfig,
+    mut api_cfg: ApiProviderConfig,
     tone: PersonaTone,
     text: &str,
     persistent_cache: bool,
 ) -> TtsSpeakRequest {
+    if tone != PersonaTone::Custom {
+        match api_cfg.character_voice_providers.get(tone.as_id()) {
+            Some(CompanionVoiceProvider::Bailian) => {
+                api_cfg.tts_provider = bailian::PROVIDER.to_string();
+            }
+            Some(CompanionVoiceProvider::Fish)
+                if !api_cfg.tts_provider.trim().eq_ignore_ascii_case("fish-tts") =>
+            {
+                api_cfg.tts_provider = "fish-tts".to_string();
+                api_cfg.tts_base_url.clear();
+                api_cfg.tts_model = "s2.1-pro-free".to_string();
+                api_cfg.tts_voice = "auto".to_string();
+            }
+            _ => {}
+        }
+    }
+    if api_cfg
+        .tts_provider
+        .trim()
+        .eq_ignore_ascii_case(bailian::PROVIDER)
+    {
+        let workspace = &api_cfg.bailian_workspace_id;
+        let base_url = bailian::endpoint(workspace).unwrap_or_default();
+        let voice = bailian::voice_for_persona(&api_cfg, &tone).unwrap_or_default();
+        let api_key = load_tts_api_key_for_provider_dpapi(bailian::PROVIDER).ok().flatten();
+        return TtsSpeakRequest {
+            text: text.to_string(),
+            provider: bailian::PROVIDER.to_string(),
+            voice,
+            base_url,
+            model: bailian::MODEL.to_string(),
+            api_key,
+            tone,
+            persistent_cache,
+        };
+    }
     let is_minimax = api_cfg
         .tts_provider
         .trim()
@@ -61,7 +102,12 @@ pub(super) fn make_tts_request_from_config(
         api_cfg.tts_base_url.clone()
     };
 
-    let api_key = match load_tts_api_key_for_provider_dpapi(&api_cfg.tts_provider) {
+    let dedicated_key = if api_cfg.tts_provider.trim().eq_ignore_ascii_case("openai-tts") {
+        Ok(load_openai_tts_key(&effective_tts_base_url, &api_cfg.base_url))
+    } else {
+        load_tts_api_key_for_provider_dpapi(&api_cfg.tts_provider)
+    };
+    let api_key = match dedicated_key {
         Ok(Some(k)) if !k.trim().is_empty() => Some(k),
         _ if is_minimax => {
             if api_cfg.base_url.to_ascii_lowercase().contains("minimax") {
@@ -408,16 +454,16 @@ impl JarvisRuntime {
             }
 
             #[cfg(windows)]
-            if fish_playback_policy(
+            if pcm_playback_policy(
                 &base_req.provider,
                 base_req.persistent_cache,
                 cfg!(windows),
                 false,
             )
-            .uses_fish_pcm
+            .uses_pcm
             {
                 runtime
-                    .play_fish_reply(base_req, first_sentence, sentence_rx, speech_gen, &timing)
+                    .play_pcm_reply(base_req, first_sentence, sentence_rx, speech_gen, &timing)
                     .await;
                 runtime.finish_speaking_if_current(speech_gen).await;
                 return;
@@ -508,7 +554,7 @@ impl JarvisRuntime {
     }
 
     #[cfg(windows)]
-    pub(super) async fn play_fish_reply(
+    pub(super) async fn play_pcm_reply(
         &self,
         base_req: TtsSpeakRequest,
         first: String,
@@ -516,12 +562,12 @@ impl JarvisRuntime {
         speech_gen: u64,
         timing: &ReplyTiming,
     ) {
-        self.play_fish_sentences(base_req, first, sentences, speech_gen, Some(timing), false)
+        self.play_pcm_sentences(base_req, first, sentences, speech_gen, Some(timing), false)
             .await;
     }
 
     #[cfg(windows)]
-    async fn play_fish_sentences(
+    async fn play_pcm_sentences(
         &self,
         base_req: TtsSpeakRequest,
         first: String,
@@ -533,12 +579,14 @@ impl JarvisRuntime {
         use crate::audio::fish_stream::{self, CancelCheck, PcmPackets};
         use crate::audio::tts::FISH_FIRST_AUDIO_TIMEOUT;
 
-        let policy = fish_playback_policy(
+        let policy = pcm_playback_policy(
             &base_req.provider,
             base_req.persistent_cache,
             cfg!(windows),
             has_bgm,
         );
+        let is_bailian = base_req.provider.eq_ignore_ascii_case(bailian::PROVIDER);
+        let engine = if is_bailian { bailian::LABEL } else { "Fish Audio" };
         // Start at most one following request while the current sentence is playing.
         let (segments, mut pending) =
             tokio::sync::mpsc::channel::<(TtsSpeakRequest, Option<PcmPackets>)>(1);
@@ -615,7 +663,7 @@ impl JarvisRuntime {
                         if let Ok(at) = started_rx.await {
                             backup = false;
                             if let Some(timing) = timing {
-                                self.record_qa_playback(timing, at, true).await;
+                                self.record_qa_playback(timing, at, !is_bailian).await;
                             }
                         }
                         match player.await {
@@ -627,14 +675,14 @@ impl JarvisRuntime {
                     }
                     Ok(Some(Err(reason))) => {
                         if !reason.starts_with("Fish Audio 返回了非 PCM 类型")
-                            && !reason.starts_with("Fish Audio 响应带有非 PCM 音频头")
+                            && !reason.starts_with("流式音频响应带有非 PCM 音频头")
                         {
                             offline_reason = Some(reason.clone());
                         }
                         Some(reason)
                     }
                     Ok(None) | Err(_) => {
-                        let reason = "Fish Audio 未及时返回音频".to_string();
+                        let reason = format!("{engine} 未及时返回音频");
                         offline_reason = Some(reason.clone());
                         Some(reason)
                     }
@@ -644,15 +692,18 @@ impl JarvisRuntime {
                 }
                 if let Some(fault) = fault {
                     streaming.store(false, Ordering::Release);
-                    warn!(%fault, "Fish Audio PCM stream failed");
+                    if is_bailian {
+                        offline_reason = Some(fault.clone());
+                    }
+                    warn!(%engine, %fault, "TTS PCM stream failed");
                     let notice = if offline_reason.is_some() {
-                        "Fish Audio 暂不可用，改用 Windows 离线语音。"
+                        format!("{engine} 暂不可用，改用 Windows 离线语音。")
                     } else if backup {
-                        "Fish Audio 流式播报失败，已切回常规语音。"
+                        format!("{engine} 流式播报失败，已切回常规语音。")
                     } else {
-                        "Fish Audio 流式播报中断，后续内容改用常规语音。"
+                        format!("{engine} 流式播报中断，后续内容改用常规语音。")
                     };
-                    self.set_tts_notice(Some(notice.to_string())).await;
+                    self.set_tts_notice(Some(notice)).await;
                 } else if chunk == 0 {
                     self.set_tts_notice(None).await;
                 }
@@ -700,7 +751,7 @@ impl JarvisRuntime {
                         450,
                         30_000,
                         false,
-                        "Fish Audio file fallback",
+                        "Streaming TTS fallback",
                         timing,
                     )
                     .await
@@ -725,6 +776,20 @@ impl JarvisRuntime {
         self.yield_proactive_speech_to_player().await;
         let speech_gen = self.begin_speaking_with_ducking().await;
         let request = self.build_tts_request_for_persona(&line, true, Some(tone)).await;
+        #[cfg(windows)]
+        if request.provider == bailian::PROVIDER && !has_persistent_cache_hit(&request) {
+            let runtime = self.clone();
+            tokio::spawn(async move {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                drop(tx);
+                let request = TtsSpeakRequest { persistent_cache: false, ..request };
+                runtime
+                    .play_pcm_sentences(request, line, rx, speech_gen, None, false)
+                    .await;
+                runtime.finish_speaking_if_current(speech_gen).await;
+            });
+            return Ok(());
+        }
         let prep = match tokio::task::spawn_blocking(move || prepare_tts_audio(&request, speech_gen)).await {
             Ok(prep) => prep,
             Err(err) => {
@@ -780,13 +845,13 @@ impl JarvisRuntime {
         let runtime = self.clone();
         tokio::spawn(async move {
             #[cfg(windows)]
-            let uses_fish_pcm =
-                fish_playback_policy(&base_req.provider, persistent_cache, cfg!(windows), has_bgm)
-                    .uses_fish_pcm;
+            let uses_pcm =
+                pcm_playback_policy(&base_req.provider, persistent_cache, cfg!(windows), has_bgm)
+                    .uses_pcm;
             #[cfg(not(windows))]
-            let uses_fish_pcm = false;
+            let uses_pcm = false;
 
-            if uses_fish_pcm {
+            if uses_pcm {
                 #[cfg(windows)]
                 {
                     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -797,7 +862,7 @@ impl JarvisRuntime {
                     }
                     drop(tx);
                     runtime
-                        .play_fish_sentences(base_req, first, rx, speech_gen, None, has_bgm)
+                        .play_pcm_sentences(base_req, first, rx, speech_gen, None, has_bgm)
                         .await;
                 }
             } else if chunks.len() <= 1 {

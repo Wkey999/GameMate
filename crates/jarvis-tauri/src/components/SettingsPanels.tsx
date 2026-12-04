@@ -3,11 +3,15 @@ import {
   Banner,
   Button,
   Card,
+  Collapsible,
   Dialog,
   DialogHeader,
   Divider,
+  FileInput,
   Heading,
   HStack,
+  SegmentedControl,
+  SegmentedControlItem,
   Selector,
   Slider,
   Switch,
@@ -20,10 +24,11 @@ import { useEffect, useRef, useState } from 'react';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
 import { isTauri } from '../theme/native';
 import { ABOUT_CONTENT } from '../data/aboutContent';
+import { getCharacterProfile } from '../data/characters';
 import sponsorQr from '../assets/sponsor-qr.jpg';
-import type { SubtitleStyleConfig } from '../services/coreBridge';
+import type { ApiKeyProvider, SubtitleStyleConfig } from '../services/coreBridge';
 import { deleteLocalSongEntry, dispatchCoreCommand, initLocalSongsTemplate, inspectLocalSongs, openLocalSongsDir, pickAndImportLocalSongAudio, saveLocalSongEntry } from '../services/coreBridge';
-import type { AdvancedSettings, AppUpdateInfo, AsrRuntimeMode, AudioConfig, LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, SnapshotStatus } from '../types/protocol';
+import type { AdvancedSettings, ApiProviderConfig, AppUpdateInfo, AsrRuntimeMode, AudioConfig, LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, PersonaTone, SnapshotStatus } from '../types/protocol';
 
 function LocalSongEditor({ song, existingIds, onSaved, onClose }: {
   song: LocalSongSummary | null;
@@ -348,6 +353,11 @@ const ASR_ENDPOINT_PRESETS = [
 
 const TTS_OPTIONS = [
   {
+    value: 'bailian-tts',
+    label: '阿里云百炼 CosyVoice Plus',
+    description: '华北 2（北京）业务空间，使用已审核音色映射；未配音色时使用备用语音',
+  },
+  {
     value: 'fish-tts',
     label: 'Fish Audio（角色声线克隆推荐）',
     description: '内置角色声线，连接失败时使用 Windows 离线语音',
@@ -421,6 +431,7 @@ export function normalizeTtsProvider(raw: string): string {
   if (raw === 'local-sherpa') return 'local-sapi';
   if (
     raw === 'fish-tts' ||
+    raw === 'bailian-tts' ||
     raw === 'mimo-tts' ||
     raw === 'minimax-tts' ||
     raw === 'openai-tts' ||
@@ -432,43 +443,63 @@ export function normalizeTtsProvider(raw: string): string {
   return 'edge-tts';
 }
 
+export function effectiveTtsProvider(api: ApiProviderConfig, tone: PersonaTone): string {
+  const provider = api.character_voice_providers?.[tone];
+  if (tone === 'custom' || provider === 'fish') return 'fish-tts';
+  if (provider === 'bailian') return 'bailian-tts';
+  return normalizeTtsProvider(api.tts_provider);
+}
+
 export type SaveSettingsHandler = (
   settings: AdvancedSettings,
   newApiKey: string | null,
   newTtsApiKey: string | null,
   newAsrApiKey: string | null,
+  bailianVoiceMap?: string | null,
+  newDeepSeekApiKey?: string | null,
 ) => Promise<boolean>;
 
 interface ModelsAndVoicePanelProps {
   status: SnapshotStatus;
+  bailianSetupPersona?: PersonaTone;
   onAudioChange: (next: AudioConfig) => void;
   onInterruptSpeech: () => void;
   onSaveSettings: SaveSettingsHandler;
+  onConfigureBailian: (key: string | null, voiceMap: string | null, persona?: PersonaTone) => Promise<boolean>;
   onSavePlayerPreferences: (preferences: string) => Promise<boolean>;
-  onOpenApiKey: (provider: 'deepseek' | 'siliconflow' | 'fishaudio') => void;
+  onOpenApiKey: (provider: ApiKeyProvider) => void;
 }
 
 const CHAT_MODEL_PRESETS = [
-  { label: 'DeepSeek 官方 API', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
-  { label: '硅基流动 API（支持代金券）', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V4.1-Flash' },
-];
+  { provider: 'siliconflow', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V4.1-Flash' },
+  { provider: 'deepseek', label: 'DeepSeek 官方', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
+] as const;
 
-const KEY_SHORTCUTS: { id: 'deepseek' | 'siliconflow' | 'fishaudio'; label: string; hint: string }[] = [
-  { id: 'deepseek', label: 'DeepSeek', hint: '后台大模型' },
-  { id: 'siliconflow', label: '硅基流动', hint: '后台大模型 / 语音识别' },
-  { id: 'fishaudio', label: 'Fish Audio', hint: '角色声线' },
-];
+function enteredKey(raw: string): string | null {
+  const normalized = raw.trim();
+  return normalized && !/^[•*·]+$/.test(normalized) ? normalized : null;
+}
 
 export function ModelsAndVoicePanel({
   status,
+  bailianSetupPersona,
   onAudioChange,
   onInterruptSpeech,
   onSaveSettings,
+  onConfigureBailian,
   onSavePlayerPreferences,
   onOpenApiKey,
 }: ModelsAndVoicePanelProps) {
   const initialSettings = status.advanced_settings;
-  const [draft, setDraft] = useState<AdvancedSettings>(initialSettings);
+  const [draft, setDraft] = useState<AdvancedSettings>(() => ({
+    ...initialSettings,
+    api: {
+      ...initialSettings.api,
+      tts_provider: bailianSetupPersona ? 'bailian-tts' : normalizeTtsProvider(initialSettings.api.tts_provider),
+    },
+  }));
+  const [settingsSection, setSettingsSection] = useState('chat');
+  const lastSyncedSettings = useRef(initialSettings);
   const [selectedAsrPresetId, setSelectedAsrPresetId] = useState<string>(() =>
     detectAsrPresetId(initialSettings.api.asr_base_url),
   );
@@ -476,8 +507,12 @@ export function ModelsAndVoicePanel({
     detectOpenAiTtsPresetId(initialSettings.api.tts_base_url),
   );
   const [apiKeyInput, setApiKeyInput] = useState('');
+  const [searchApiKeyInput, setSearchApiKeyInput] = useState('');
+  const [voiceSetupOpen, setVoiceSetupOpen] = useState(Boolean(bailianSetupPersona));
   const [ttsApiKeyInput, setTtsApiKeyInput] = useState('');
   const [asrApiKeyInput, setAsrApiKeyInput] = useState('');
+  const [bailianMapFile, setBailianMapFile] = useState<File | null>(null);
+  const [bailianFileError, setBailianFileError] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
   const savedPreferences = initialSettings.player_preferences ?? '';
@@ -499,12 +534,13 @@ export function ModelsAndVoicePanel({
   }, [status.audio_config.bgm_volume_percent]);
 
   useEffect(() => {
+    if (bailianSetupPersona || settingsSection !== 'other') return;
     let active = true;
     void inspectLocalSongs().then((info) => { if (active) setSongLibrary(info); }, () => {
       if (active) setSongNotice('读取歌单失败，可点击刷新重试。');
     });
     return () => { active = false; };
-  }, [status.persona_config.tone]);
+  }, [bailianSetupPersona, settingsSection, status.persona_config.tone]);
 
   async function songAction(action: () => Promise<void>) {
     setSongBusy(true);
@@ -519,23 +555,52 @@ export function ModelsAndVoicePanel({
   }, [savedPreferences]);
 
   useEffect(() => {
+    const previous = lastSyncedSettings.current.api;
+    const next = initialSettings.api;
+    if (lastSyncedSettings.current === initialSettings) return;
+    lastSyncedSettings.current = initialSettings;
+    if (previous.base_url !== next.base_url) setApiKeyInput('');
+    if (previous.asr_base_url !== next.asr_base_url) setAsrApiKeyInput('');
+    if (previous.tts_provider !== next.tts_provider || previous.tts_base_url !== next.tts_base_url) {
+      setTtsApiKeyInput('');
+      setBailianMapFile(null);
+    }
     setDraft({
       ...initialSettings,
       api: {
         ...initialSettings.api,
-        tts_provider: normalizeTtsProvider(initialSettings.api.tts_provider),
+        tts_provider: bailianSetupPersona ? 'bailian-tts' : normalizeTtsProvider(initialSettings.api.tts_provider),
       },
     });
     setSelectedAsrPresetId(detectAsrPresetId(initialSettings.api.asr_base_url));
     setSelectedOpenAiTtsPresetId(detectOpenAiTtsPresetId(initialSettings.api.tts_base_url));
-  }, [initialSettings]);
+  }, [initialSettings, bailianSetupPersona]);
 
   const activeTtsProvider = normalizeTtsProvider(draft.api.tts_provider);
+  const bailianCompanion = bailianSetupPersona ? getCharacterProfile(bailianSetupPersona).name : null;
   const isSameSavedTtsProvider =
-    normalizeTtsProvider(initialSettings.api.tts_provider) === activeTtsProvider;
+    normalizeTtsProvider(initialSettings.api.tts_provider) === activeTtsProvider &&
+    (activeTtsProvider !== 'openai-tts' || draft.api.tts_base_url === initialSettings.api.tts_base_url);
+  const ttsKeySaved = (isSameSavedTtsProvider && initialSettings.api.tts_api_key_configured) ||
+    (activeTtsProvider === 'bailian-tts' && (status.bailian_voice_personas?.length ?? 0) > 0);
   const isSameSavedChatProvider = draft.api.base_url === initialSettings.api.base_url;
-  const usesSiliconFlow = draft.api.base_url === 'https://api.siliconflow.cn/v1';
-  const chatKeySaved = isSameSavedChatProvider && initialSettings.api.api_key_configured;
+  const draftChatPreset = CHAT_MODEL_PRESETS.find(({ baseUrl }) => baseUrl === draft.api.base_url);
+  const usesSiliconFlow = draftChatPreset?.provider === 'siliconflow';
+  const usesOfficialDeepSeek = draftChatPreset?.provider === 'deepseek';
+  const chatKeySaved = Boolean((isSameSavedChatProvider && initialSettings.api.api_key_configured) ||
+    (usesSiliconFlow && initialSettings.api.siliconflow_key_configured) ||
+    (usesOfficialDeepSeek && initialSettings.api.deepseek_key_configured));
+  const chatOptions: { value: string; label: string }[] = CHAT_MODEL_PRESETS.map(({ baseUrl, label }) => ({ value: baseUrl, label }));
+  if (!draftChatPreset) chatOptions.unshift({ value: draft.api.base_url, label: '当前服务' });
+  const hasSharedSiliconFlowKey = Boolean(initialSettings.api.siliconflow_key_configured ||
+    (usesSiliconFlow && (chatKeySaved || apiKeyInput.trim())));
+  const sharesSiliconFlowAsr = selectedAsrPresetId === 'siliconflow' &&
+    draft.api.asr_base_url === ASR_ENDPOINT_PRESETS[0].baseUrl && hasSharedSiliconFlowKey && !asrApiKeyInput.trim();
+  const sharesSiliconFlowTts = selectedOpenAiTtsPresetId === 'siliconflow' &&
+    draft.api.tts_base_url === OPENAI_TTS_PRESETS[0].baseUrl && hasSharedSiliconFlowKey && !ttsApiKeyInput.trim();
+  const asrKeySaved = draft.api.asr_base_url === initialSettings.api.asr_base_url &&
+    initialSettings.api.asr_api_key_configured;
+  const requiresTtsKey = activeTtsProvider !== 'edge-tts' && activeTtsProvider !== 'local-sapi';
 
   function handleChatProviderChange(baseUrl: string | null) {
     const preset = CHAT_MODEL_PRESETS.find((item) => item.baseUrl === baseUrl);
@@ -548,7 +613,8 @@ export function ModelsAndVoicePanel({
   }
 
   function handleAsrPresetChange(nextId: string | null) {
-    if (!nextId) return;
+    if (!nextId || nextId === selectedAsrPresetId) return;
+    setAsrApiKeyInput('');
     setSelectedAsrPresetId(nextId);
     const preset = ASR_ENDPOINT_PRESETS.find((p) => p.id === nextId);
     if (!preset) return;
@@ -563,7 +629,8 @@ export function ModelsAndVoicePanel({
   }
 
   function handleOpenAiTtsPresetChange(nextId: string | null) {
-    if (!nextId) return;
+    if (!nextId || nextId === selectedOpenAiTtsPresetId) return;
+    setTtsApiKeyInput('');
     setSelectedOpenAiTtsPresetId(nextId);
     const preset = OPENAI_TTS_PRESETS.find((p) => p.id === nextId);
     if (!preset) return;
@@ -579,26 +646,51 @@ export function ModelsAndVoicePanel({
   }
 
   async function handleConfirmSave() {
+    if (saving) return;
     setSaving(true);
     setSavedFlag(false);
+    setBailianFileError('');
     try {
-      const stripMasked = (raw: string): string | null => {
-        const t = raw.trim();
-        if (!t || /^[•*·]+$/.test(t)) return null;
-        return t;
-      };
+      const map = activeTtsProvider === 'bailian-tts' && bailianMapFile
+        ? await bailianMapFile.text() : null;
       const saved = await onSaveSettings(
         draft,
-        stripMasked(apiKeyInput),
-        stripMasked(ttsApiKeyInput),
-        stripMasked(asrApiKeyInput),
+        enteredKey(apiKeyInput),
+        !requiresTtsKey || (activeTtsProvider === 'openai-tts' && sharesSiliconFlowTts) ? null : enteredKey(ttsApiKeyInput),
+        draft.api.asr_mode === 'local_cpu_low_priority' || sharesSiliconFlowAsr ? null : enteredKey(asrApiKeyInput),
+        map,
+        usesOfficialDeepSeek ? null : enteredKey(searchApiKeyInput),
       );
       if (!saved) return;
       setApiKeyInput('');
+      setSearchApiKeyInput('');
       setTtsApiKeyInput('');
+      setBailianMapFile(null);
       setAsrApiKeyInput('');
       setSavedFlag(true);
       window.setTimeout(() => setSavedFlag(false), 2500);
+    } catch {
+      setBailianFileError('音色映射文件读取失败，请重新选择。');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleQuickBailianSetup() {
+    if (saving) return;
+    setSaving(true);
+    setSavedFlag(false);
+    setBailianFileError('');
+    try {
+      const raw = bailianMapFile ? await bailianMapFile.text() : null;
+      const saved = await onConfigureBailian(enteredKey(ttsApiKeyInput), raw, bailianSetupPersona);
+      if (!saved) return;
+      setBailianMapFile(null);
+      setTtsApiKeyInput('');
+      setSavedFlag(true);
+      window.setTimeout(() => setSavedFlag(false), 2500);
+    } catch {
+      setBailianFileError('音色映射文件读取失败，请重新选择。');
     } finally {
       setSaving(false);
     }
@@ -606,453 +698,482 @@ export function ModelsAndVoicePanel({
 
   return (
     <VStack gap={4}>
-      <HStack justify="between" align="center" wrap="wrap" gap={2}>
-        <VStack gap={0.5}>
-          <Heading level={4}>模型与语音配置</Heading>
-          <Text type="supporting" size="sm">
-            集中配置后台大模型、语音识别与语音合成引擎（各角色独立预设可在「搭档大厅」右下角选择）
-          </Text>
-        </VStack>
-        <HStack gap={2} align="center">
-          {savedFlag && <Badge variant="success" label="已保存 ✓" />}
-          <Button
-            variant="primary"
-            label="保存配置"
-            isLoading={saving}
-            onClick={handleConfirmSave}
-          />
-        </HStack>
-      </HStack>
-
-      <HStack gap={1} wrap="wrap" align="center">
-        <Text type="supporting" size="xsm">还没有 Key？一键去拿：</Text>
-        {KEY_SHORTCUTS.map((item) => (
-          <Button
-            key={item.id}
-            variant="ghost"
-            size="sm"
-            label={`${item.label}（${item.hint}）↗`}
-            onClick={() => onOpenApiKey(item.id)}
-          />
-        ))}
-      </HStack>
-
-      {/* 1. 后台大模型 */}
-      <Card padding={4}>
-        <VStack gap={2}>
-          <HStack justify="between" align="center">
-            <Heading level={4}>后台大模型 · DeepSeek V4.1 Flash</Heading>
-            {isSameSavedChatProvider && (
-              <Badge
-                variant={chatKeySaved ? 'success' : 'warning'}
-                label={chatKeySaved ? 'API Key 已加密保存' : '尚未填写 API Key'}
-              />
-            )}
-          </HStack>
-          <Selector
-            label="后台大模型服务商"
-            options={CHAT_MODEL_PRESETS.map(({ baseUrl, label }) => ({ value: baseUrl, label }))}
-            value={draft.api.base_url}
-            onChange={handleChatProviderChange}
-            width="100%"
-          />
-          <Text type="supporting" size="xsm">
-            {usesSiliconFlow
-              ? '使用硅基流动账号的 API Key。已领取的 16 元通用券会自动优先抵扣符合条件的用量，余额为 0 也可先用券。券用完或过期后，按平台账户余额和计费规则结算。'
-              : '使用 DeepSeek 官方账号的 API Key。对话和识图按 DeepSeek 官方账户计费，硅基流动的代金券仅适用于硅基流动的用量。'}
-          </Text>
-          {usesSiliconFlow && (
-            <Text type="supporting" size="xsm">
-              通用联网查证仍通过 DeepSeek 官方 API，需单独配置官方 Key，并由 DeepSeek 官方结算。
-            </Text>
-          )}
-          <TextInput
-            type="password"
-            label={usesSiliconFlow ? '硅基流动 API Key' : '大模型 API Key'}
-            value={apiKeyInput}
-            placeholder={
-              chatKeySaved ? '••••••••（已保存）' : '填写所选平台的 API Key'
-            }
-            description="两家 Key 分开加密保存在本机。留空会使用所选平台已保存的 Key。"
-            width="100%"
-            onChange={setApiKeyInput}
-          />
-        </VStack>
-      </Card>
-
-      {/* 2. 语音识别（ASR） */}
-      <Card padding={4}>
-        <VStack gap={3}>
-          <HStack justify="between" align="center">
-            <HStack gap={1.5} align="center">
-              <Heading level={4}>语音识别（ASR）</Heading>
-              <span
-                title="本地模式开启语音伴随后会加载 SenseVoice。选择仅云端识别可跳过本地模型。"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  width: '18px',
-                  height: '18px',
-                  borderRadius: '999px',
-                  border: '1px solid var(--gm-border-strong)',
-                  fontSize: '11px',
-                  color: 'var(--gm-text-2)',
-                  cursor: 'help',
-                }}
-              >
-                ?
-              </span>
+      {!bailianSetupPersona && (
+        <HStack justify="between" align="center" wrap="wrap" gap={2}>
+          <SegmentedControl label="设置类别" value={settingsSection} onChange={setSettingsSection} isDisabled={saving}>
+            <SegmentedControlItem value="chat" label="对话服务" />
+            <SegmentedControlItem value="voice" label="语音" />
+            <SegmentedControlItem value="lookup" label="联网查证" />
+            <SegmentedControlItem value="other" label="其他" />
+          </SegmentedControl>
+          {settingsSection !== 'other' && (
+            <HStack gap={2} align="center">
+              {savedFlag && <Text size="sm" role="status">已保存</Text>}
+              <Button variant="primary" label="保存设置" isLoading={saving} onClick={handleConfirmSave} />
             </HStack>
-            {draft.api.asr_mode !== 'local_cpu_low_priority' && (
-              <Badge
-                variant={draft.api.asr_api_key_configured ? 'success' : 'warning'}
-                label={draft.api.asr_api_key_configured ? '云端 Key 已保存' : '云端 Key 未保存'}
-              />
-            )}
-          </HStack>
+          )}
+        </HStack>
+      )}
 
-          <Selector
-            label="识别方式"
-            options={ASR_MODE_OPTIONS}
-            value={draft.api.asr_mode}
-            width="100%"
-            onChange={(val) => {
-              if (val) {
+      {!bailianSetupPersona && settingsSection === 'chat' && (
+        <Card padding={4}>
+          <VStack gap={2}>
+            <Heading level={4}>对话模型</Heading>
+            <Selector
+              label="对话服务商"
+              options={chatOptions}
+              value={draft.api.base_url}
+              onChange={handleChatProviderChange}
+              width="100%"
+            />
+            <TextInput
+              type="password"
+              label={draftChatPreset ? `${draftChatPreset.label} API Key` : '对话 API Key'}
+              value={apiKeyInput}
+              placeholder={chatKeySaved ? '已保存，留空沿用' : '粘贴所选平台的 Key'}
+              description={usesSiliconFlow ? '同一把 Key 可用于硅基流动云识别和 CosyVoice2 播报。' : undefined}
+              autoComplete="off"
+              width="100%"
+              isDisabled={saving}
+              onChange={setApiKeyInput}
+              onEnter={() => void handleConfirmSave()}
+            />
+            {draftChatPreset && (
+              <Button variant="ghost" size="sm" label="获取 Key ↗" onClick={() => onOpenApiKey(draftChatPreset.provider)} />
+            )}
+          </VStack>
+        </Card>
+      )}
+
+      {!bailianSetupPersona && settingsSection === 'voice' && (
+        <Card padding={4}>
+          <VStack gap={2}>
+            <Heading level={4}>语音识别</Heading>
+            <Selector
+              label="识别方式"
+              isLabelHidden
+              options={ASR_MODE_OPTIONS}
+              value={draft.api.asr_mode}
+              width="100%"
+              onChange={(value) => {
+                if (!value) return;
                 setDraft((prev) => ({
                   ...prev,
-                  api: { ...prev.api, asr_mode: val as AsrRuntimeMode },
+                  api: { ...prev.api, asr_mode: value as AsrRuntimeMode },
                 }));
-              }
-            }}
-          />
-
-          {draft.api.asr_mode !== 'local_cpu_low_priority' ? (
-            <>
-              <Selector
-                label="语音识别服务商"
-                options={ASR_ENDPOINT_PRESETS.map((p) => ({
-                  value: p.id,
-                  label: p.label,
-                  description: p.description,
-                }))}
-                value={selectedAsrPresetId}
-                width="100%"
-                onChange={handleAsrPresetChange}
-              />
-              <TextInput
-                type="password"
-                label="语音识别 API Key（本机加密保存）"
-                value={asrApiKeyInput}
-                placeholder={
-                  draft.api.asr_api_key_configured
-                    ? '••••••••（已保存，留空则保持不变）'
-                    : '填入硅基流动（或所选服务商）API Key'
-                }
-                width="100%"
-                onChange={setAsrApiKeyInput}
-              />
-              {draft.api.asr_mode === 'cloud_only' && (
-                <Text type="supporting" size="sm">
-                  录到的语音会上传到所选服务商。断网时可改用文字，或切回本地识别。
-                </Text>
-              )}
-            </>
-          ) : (
-            <Text type="supporting" size="sm">
-              当前使用纯本地离线识别，无需联网与 API Key。
-            </Text>
-          )}
-        </VStack>
-      </Card>
-
-      {/* 3. 语音引擎（TTS） */}
-      <Card padding={4}>
-        <VStack gap={3}>
-          <HStack justify="between" align="center">
-            <Heading level={4}>语音引擎（TTS）</Heading>
-            {(activeTtsProvider === 'fish-tts' ||
-              activeTtsProvider === 'mimo-tts' ||
-              activeTtsProvider === 'minimax-tts' ||
-              activeTtsProvider === 'openai-tts') && (
-              <Badge
-                variant={
-                  isSameSavedTtsProvider && draft.api.tts_api_key_configured
-                    ? 'success'
-                    : 'warning'
-                }
-                label={
-                  isSameSavedTtsProvider && draft.api.tts_api_key_configured
-                    ? '语音 Key 已保存'
-                    : '需填语音 Key'
-                }
-              />
-            )}
-          </HStack>
-
-          {status.last_tts_notice && (
-            <Text size="xsm" weight="medium">
-              ⚠ {status.last_tts_notice}
-            </Text>
-          )}
-
-          <Selector
-            label="语音合成引擎"
-            options={TTS_OPTIONS}
-            value={activeTtsProvider}
-            width="100%"
-            description="单个角色的音色预设可在「搭档大厅」右下角直接切换。"
-            onChange={(val) => {
-              if (!val) return;
-              setTtsApiKeyInput('');
-              setDraft((prev) => {
-                const nextApi = { ...prev.api, tts_provider: val };
-                if (val === 'fish-tts') {
-                  nextApi.tts_base_url = '';
-                  nextApi.tts_model = 's2.1-pro-free';
-                  if (nextApi.tts_voice.startsWith('zh-')) nextApi.tts_voice = 'auto';
-                } else if (val === 'mimo-tts') {
-                  nextApi.tts_base_url = '';
-                  nextApi.tts_model = 'mimo-v2.5-tts-voiceclone';
-                } else if (val === 'minimax-tts') {
-                  nextApi.tts_base_url = 'https://api.minimaxi.com/v1';
-                  nextApi.tts_model = 'speech-2.8-turbo';
-                  if (nextApi.tts_voice.startsWith('zh-')) nextApi.tts_voice = 'auto';
-                } else if (val === 'openai-tts') {
-                  if (!nextApi.tts_base_url) nextApi.tts_base_url = 'https://api.siliconflow.cn/v1';
-                  if (!nextApi.tts_model) nextApi.tts_model = 'FunAudioLLM/CosyVoice2-0.5B';
-                }
-                return { ...prev, api: nextApi };
-              });
-            }}
-          />
-
-          {activeTtsProvider === 'fish-tts' && (
-            <TextInput
-              type="password"
-              label="Fish Audio API Key（留空保持已有 Key）"
-              value={ttsApiKeyInput}
-              placeholder={
-                isSameSavedTtsProvider && draft.api.tts_api_key_configured
-                  ? '••••••••（已保存）'
-                  : '填入 Fish Audio API Key'
-              }
-              width="100%"
-              onChange={setTtsApiKeyInput}
-            />
-          )}
-
-          {activeTtsProvider === 'mimo-tts' && (
-            <TextInput
-              type="password"
-              label="小米 MiMo API Key（留空保持已有 Key）"
-              value={ttsApiKeyInput}
-              placeholder={
-                draft.api.tts_api_key_configured
-                  ? '••••••••（已保存）'
-                  : '填入 sk-... 或 tp-... 小米开放平台 Key'
-              }
-              width="100%"
-              onChange={setTtsApiKeyInput}
-            />
-          )}
-
-          {activeTtsProvider === 'minimax-tts' && (
-            <TextInput
-              type="password"
-              label="MiniMax API Key"
-              value={ttsApiKeyInput}
-              placeholder={
-                draft.api.tts_api_key_configured
-                  ? '••••••••（已保存）'
-                  : '填入 MiniMax 开放平台 API Key'
-              }
-              width="100%"
-              onChange={setTtsApiKeyInput}
-            />
-          )}
-
-          {activeTtsProvider === 'openai-tts' && (
-            <>
-              <Selector
-                label="语音服务商"
-                options={OPENAI_TTS_PRESETS.map((p) => ({ value: p.id, label: p.label }))}
-                value={selectedOpenAiTtsPresetId}
-                width="100%"
-                onChange={handleOpenAiTtsPresetChange}
-              />
-              <TextInput
-                type="password"
-                label="语音服务 API Key"
-                value={ttsApiKeyInput}
-                placeholder={
-                  draft.api.tts_api_key_configured
-                    ? '••••••••（已保存）'
-                    : '填入硅基流动或 OpenAI API Key'
-                }
-                width="100%"
-                onChange={setTtsApiKeyInput}
-              />
-            </>
-          )}
-
-          {(activeTtsProvider === 'edge-tts' || activeTtsProvider === 'local-sapi') && (
-            <Text type="supporting" size="sm">
-              {activeTtsProvider === 'edge-tts'
-                ? 'Edge 免费语音免填 Key，但只是保底：没有角色感，建议换成 Fish Audio 角色声线（见上方一键去拿 Key）。'
-                : '使用系统自带离线语音，无需联网与 Key。'}
-            </Text>
-          )}
-        </VStack>
-      </Card>
-      <Card padding={4}>
-        <VStack gap={3}>
-          <Heading level={4}>本地歌单彩蛋与背景音</Heading>
-          <Slider
-            label="故事彩蛋 BGM 音量"
-            value={bgmVolume}
-            min={0} max={100} step={2}
-            formatValue={(value) => `${value}%`}
-            valueDisplay="text"
-            description="默认 28%；设为 0% 时仅朗诵故事。松开滑块后自动保存。"
-            onChange={(value: number) => setBgmVolume(value)}
-            onChangeEnd={(value: number) => onAudioChange({ ...status.audio_config, bgm_volume_percent: value })}
-          />
-          <Text size="sm" wordBreak="break-word">
-            当前目录：{songLibrary?.active_dir ?? songLibrary?.default_dir ?? '暂无本地目录（桌面端可用）'}
-          </Text>
-          <HStack gap={2} wrap="wrap" align="center">
-            <Token label={songCatalogLabel} color={songCatalogLabel === 'songs.json 已加载' ? 'green' : 'orange'} size="sm" />
-            <Text type="supporting" size="xsm">示例写入默认目录，已有 songs.json 始终保留。</Text>
-          </HStack>
-          {songLibrary?.catalog_error && <VStack gap={1}>
-            <Text size="sm" role="alert" wordBreak="break-word">{songLibrary.catalog_error}</Text>
-            <Text size="sm">当前正按文件名临时读取（自定义别名与暗号暂未生效），修复后点刷新即可恢复</Text>
-          </VStack>}
-          <HStack gap={2} wrap="wrap">
-            <Button label="新增曲目" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(null)} />
-            <Button label="打开歌单目录" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
-              try {
-                const dir = await openLocalSongsDir();
-                setSongNotice(dir ? `已打开：${dir}` : isTauri()
-                  ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
-              } catch {
-                setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
-              }
-            })} />
-            <Button label="刷新清单" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
-              setSongLibrary(await inspectLocalSongs());
-            })} />
-            <Button label="生成示例 songs.json" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
-              const info = await initLocalSongsTemplate();
-              setSongLibrary(info);
-              if (!info.default_dir) {
-                setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端生成本地歌单示例。');
-                return;
-              }
-              setSongNotice('已检查默认目录：仅在 songs.json 不存在时生成示例，已有配置不会覆盖。若自定义目录优先生效，请在该目录维护清单。');
-            })} />
-            <Button label="停止当前试听" size="sm" onClick={onInterruptSpeech} />
-          </HStack>
-          {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
-          {songLibrary?.songs.length === 0 && <Text type="supporting" size="sm">暂无曲目。点击「新增曲目」可选择并导入本地 MP3 / WAV，也可生成示例后放入音频。</Text>}
-          <VStack gap={3}>
-            {songLibrary?.songs.map((song) => (
-              <HStack key={song.id} gap={3} justify="between" align="center" wrap="wrap">
-                <VStack gap={0.5}>
-                  <Text weight="semibold">{song.title || song.id}</Text>
-                  <Text type="supporting" size="sm">暗号：{song.easter_egg_triggers.join('、') || song.aliases.join('、') || '可直接点歌'}</Text>
-                  <Text type="supporting" size="xsm">
-                    游戏：{song.game_filter.join('、') || '不限'} · {song.passive_death_trigger_at == null ? '无连死触发' : `连死 ${song.passive_death_trigger_at} 次触发`}
-                  </Text>
-                  <Token label={song.audio_ready ? '就绪' : '缺音频文件'} color={song.audio_ready ? 'green' : 'orange'} size="sm" />
-                  <Text type="supporting" size="xsm" wordBreak="break-word">
-                    {song.resolved_file_name ?? `缺少 ${song.expected_file_name ?? `${song.id}.mp3 / ${song.id}.wav`}，请放入音频后刷新。`}
-                  </Text>
-                </VStack>
-                <HStack gap={2} wrap="wrap">
-                  <Button label="编辑" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(song)} />
-                  <Button label="删除" size="sm" isDisabled={songBusy} onClick={() => { setSongNotice(''); setDeletingSong(song); }} />
-                  <Button label="试听" size="sm" isDisabled={!song.audio_ready || songBusy} onClick={() => void songAction(async () => {
-                    const nextStatus = await dispatchCoreCommand({ cmd: 'preview_local_song', payload: { song_id: song.id } });
-                    setSongNotice(nextStatus.last_tts_notice || `已触发试听：${song.title || song.id}`);
-                  })} />
-                </HStack>
-              </HStack>
-            ))}
-          </VStack>
-          {editingSong !== undefined && <LocalSongEditor song={editingSong} existingIds={songLibrary?.songs.map((song) => song.id) ?? []}
-            onClose={() => setEditingSong(undefined)} onSaved={(library) => {
-              setSongLibrary(library); setEditingSong(undefined); setSongNotice('曲目已保存。');
-            }} />}
-          <Dialog isOpen={deletingSong !== null} purpose="required" style={{ background: 'var(--gm-glass-card-solid)' }}
-            onOpenChange={(open) => { if (!open && !songBusy) setDeletingSong(null); }}>
-            <VStack gap={3}>
-              <DialogHeader title={`删除曲目「${deletingSong?.title || deletingSong?.id || ''}」？`} />
-              <Text>仅从 songs.json 移除，不会删除磁盘上的本地音频文件</Text>
-              {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
-              <HStack gap={2} justify="end">
-                <Button label="取消" isDisabled={songBusy} onClick={() => setDeletingSong(null)} />
-                <Button label="确认删除" variant="destructive" isLoading={songBusy} onClick={() => void songAction(async () => {
-                  if (!deletingSong) return;
-                  setSongLibrary(await deleteLocalSongEntry(deletingSong.id));
-                  setDeletingSong(null); setSongNotice('曲目已移除，本地音频文件已保留。');
-                })} />
-              </HStack>
-            </VStack>
-          </Dialog>
-        </VStack>
-      </Card>
-      <Card padding={3}>
-        <VStack gap={2}>
-          <Switch
-            label="自动联网查资料"
-            value={draft.save.live_search_whitelist_enabled}
-            onChange={(enabled) => setDraft((prev) => ({
-              ...prev,
-              save: { ...prev.save, live_search_whitelist_enabled: enabled },
-            }))}
-          />
-          <Text type="supporting" size="sm">
-            开启后，遇到赛程、补丁等需要查证的问题会自动查资料，并在答案下显示来源和日期。通用搜索使用 DeepSeek 官方 API 和官方 Key。关闭后仍可说「联网查一下」单次查询。点击上方「保存配置」生效。
-          </Text>
-        </VStack>
-      </Card>
-      <Card padding={3}>
-        <VStack gap={2}>
-          <HStack justify="between" align="center" wrap="wrap" gap={2}>
-            <Heading level={5}>长期偏好</Heading>
-            <Button
-              label="保存偏好"
-              size="sm"
-              isDisabled={preferences.trim() === savedPreferences}
-              isLoading={savingPreferences}
-              onClick={async () => {
-                setSavingPreferences(true);
-                try {
-                  await onSavePlayerPreferences(preferences);
-                } finally {
-                  setSavingPreferences(false);
-                }
               }}
             />
-          </HStack>
-          <TextInput
-            label="希望搭档记住什么"
-            value={preferences}
-            placeholder="比如叫我大肥鱼、先给结论、支线提醒不要剧透"
-            isDisabled={savingPreferences}
-            width="100%"
-            onChange={(text) => setPreferences([...text].slice(0, 500).join(''))}
-          />
-          <Text type="supporting" size="sm">
-            最多 500 字，清空后保存即可删除。
-          </Text>
-          <Text type="supporting" size="sm">
-            近期对话保存在本机。「开启新话题」会保存当前对话并清空对话区。「对话存档」可继续最近三个话题。使用云端模型时，本轮所需的对话和偏好会随请求发送。
-          </Text>
+            {draft.api.asr_mode === 'local_cpu_low_priority' ? (
+              <Text type="supporting" size="sm">用本机识别麦克风，无需 API Key。</Text>
+            ) : (
+              <>
+                <Text type="supporting" size="sm">
+                  {sharesSiliconFlowAsr ? '硅基流动识别可以沿用已填写的 Key。' : asrKeySaved ? '云端识别 Key 已保存。' : '请展开下方设置，配置所选识别服务。'}
+                  {' '}使用云端识别时，录到的语音会发给所选服务商。
+                </Text>
+                <Collapsible trigger={<Text weight="medium">云端识别设置</Text>} defaultIsOpen={false}>
+                  <VStack gap={2}>
+                    <Selector
+                      label="云端识别服务商"
+                      options={ASR_ENDPOINT_PRESETS.map(({ id, label, description }) => ({ value: id, label, description }))}
+                      value={selectedAsrPresetId}
+                      width="100%"
+                      onChange={handleAsrPresetChange}
+                    />
+                    {sharesSiliconFlowAsr ? (
+                      <Text type="supporting" size="sm">已有单独配置的识别 Key 时，会优先使用该 Key。</Text>
+                    ) : (
+                      <TextInput
+                        type="password"
+                        label={`${ASR_ENDPOINT_PRESETS.find((preset) => preset.id === selectedAsrPresetId)?.label ?? '云端识别'} API Key`}
+                        value={asrApiKeyInput}
+                        placeholder={asrKeySaved ? '已保存，留空沿用' : '粘贴所选平台的 Key'}
+                        autoComplete="off"
+                        width="100%"
+                        onChange={setAsrApiKeyInput}
+                      />
+                    )}
+                  </VStack>
+                </Collapsible>
+              </>
+            )}
+          </VStack>
+        </Card>
+      )}
+
+      {(bailianSetupPersona || settingsSection === 'voice') && (
+        <Card padding={4}>
+          <VStack gap={3}>
+            <HStack justify="between" align="center">
+              <Heading level={4}>{bailianCompanion ? `${bailianCompanion}的百炼声线` : '语音播报'}</Heading>
+              {requiresTtsKey && voiceSetupOpen && !(activeTtsProvider === 'openai-tts' && sharesSiliconFlowTts) && (
+                <Badge
+                  variant={
+                    ttsKeySaved
+                      ? 'success'
+                      : 'warning'
+                  }
+                  label={ttsKeySaved ? '语音 Key 已保存' : '留空可沿用已保存的 Key'}
+                />
+              )}
+            </HStack>
+
+            {status.last_tts_notice && (
+              <Text size="xsm" weight="medium">
+                ⚠ {status.last_tts_notice}
+              </Text>
+            )}
+
+            {!bailianSetupPersona && (
+              <Selector
+                label="语音合成引擎"
+                isLabelHidden
+                options={TTS_OPTIONS}
+                value={activeTtsProvider}
+                width="100%"
+                description="搭档单独选择过的声线在搭档大厅管理。"
+                onChange={(val) => {
+                  if (!val || val === activeTtsProvider) return;
+                  setTtsApiKeyInput('');
+                  setVoiceSetupOpen(val !== 'local-sapi' && val !== 'edge-tts');
+                  setDraft((prev) => {
+                    const nextApi = { ...prev.api, tts_provider: val };
+                    if (val === 'bailian-tts') {
+                      nextApi.tts_base_url = '';
+                      nextApi.tts_model = 'cosyvoice-v3.5-plus';
+                      nextApi.tts_voice = 'auto';
+                    } else if (val === 'fish-tts') {
+                      nextApi.tts_base_url = '';
+                      nextApi.tts_model = 's2.1-pro-free';
+                      if (nextApi.tts_voice.startsWith('zh-')) nextApi.tts_voice = 'auto';
+                    } else if (val === 'mimo-tts') {
+                      nextApi.tts_base_url = '';
+                      nextApi.tts_model = 'mimo-v2.5-tts-voiceclone';
+                    } else if (val === 'minimax-tts') {
+                      nextApi.tts_base_url = 'https://api.minimaxi.com/v1';
+                      nextApi.tts_model = 'speech-2.8-turbo';
+                      if (nextApi.tts_voice.startsWith('zh-')) nextApi.tts_voice = 'auto';
+                    } else if (val === 'openai-tts') {
+                      const preset = OPENAI_TTS_PRESETS.find((p) => p.id === selectedOpenAiTtsPresetId) ?? OPENAI_TTS_PRESETS[0];
+                      nextApi.tts_base_url = preset.baseUrl;
+                      nextApi.tts_model = preset.model;
+                      nextApi.tts_voice = preset.voice;
+                    }
+                    return { ...prev, api: nextApi };
+                  });
+                }}
+              />
+            )}
+
+            {requiresTtsKey && (
+              <Collapsible trigger={<Text weight="medium">角色音色与云播报设置</Text>}
+                isOpen={voiceSetupOpen} onOpenChange={setVoiceSetupOpen}>
+                <VStack gap={3}>
+                  {activeTtsProvider === 'bailian-tts' && (
+                    <VStack gap={3}>
+                      <TextInput
+                        type="password"
+                        label="百炼 API Key"
+                        value={ttsApiKeyInput}
+                        placeholder={ttsKeySaved ? '••••••••（已保存）' : '输入百炼 API Key'}
+                        description="本机独立加密保存，已有百炼 Key 可留空。"
+                        autoComplete="off"
+                        width="100%"
+                        onChange={setTtsApiKeyInput}
+                      />
+                      <FileInput
+                        label="音色映射"
+                        value={bailianMapFile}
+                        accept=".json,application/json"
+                        maxSize={64 * 1024}
+                        isOptional
+                        isDisabled={saving}
+                        placeholder="选择已审核的 JSON"
+                        description="留空时使用已配置的音色或桌面 GameMate 文件夹里的映射。"
+                        onChange={(file) => {
+                          setBailianMapFile(Array.isArray(file) ? file[0] ?? null : file);
+                          setBailianFileError('');
+                        }}
+                        status={bailianFileError ? { type: 'error', message: bailianFileError } : undefined}
+                      />
+                      <HStack gap={2} align="center" wrap="wrap">
+                        <Button
+                          variant="primary"
+                          label={bailianCompanion ? `为「${bailianCompanion}」启用百炼` : '一键配置百炼'}
+                          isLoading={saving}
+                          onClick={() => void handleQuickBailianSetup()}
+                        />
+                        {ttsKeySaved && Boolean(Object.keys(initialSettings.api.bailian_voice_ids ?? {}).length) && (
+                          <Text type="supporting" size="sm">
+                            已配置 {Object.keys(initialSettings.api.bailian_voice_ids ?? {}).length} 位搭档
+                          </Text>
+                        )}
+                      </HStack>
+                    </VStack>
+                  )}
+
+                  {(activeTtsProvider === 'fish-tts' || activeTtsProvider === 'bailian-tts') && (
+                    <Button variant="ghost" size="sm"
+                      label={activeTtsProvider === 'fish-tts' ? '获取 Fish Audio Key ↗' : '获取百炼 Key ↗'}
+                      onClick={() => onOpenApiKey(activeTtsProvider === 'fish-tts' ? 'fishaudio' : 'bailian')}
+                    />
+                  )}
+
+                  {activeTtsProvider === 'fish-tts' && (
+                    <TextInput
+                      type="password"
+                      label="Fish Audio API Key（留空保持已有 Key）"
+                      value={ttsApiKeyInput}
+                      placeholder={
+                        ttsKeySaved
+                          ? '••••••••（已保存）'
+                          : '填入 Fish Audio API Key'
+                      }
+                      width="100%"
+                      onChange={setTtsApiKeyInput}
+                    />
+                  )}
+
+                  {activeTtsProvider === 'mimo-tts' && (
+                    <TextInput
+                      type="password"
+                      label="小米 MiMo API Key（留空保持已有 Key）"
+                      value={ttsApiKeyInput}
+                      placeholder={
+                        ttsKeySaved
+                          ? '••••••••（已保存）'
+                          : '填入 sk-... 或 tp-... 小米开放平台 Key'
+                      }
+                      width="100%"
+                      onChange={setTtsApiKeyInput}
+                    />
+                  )}
+
+                  {activeTtsProvider === 'minimax-tts' && (
+                    <TextInput
+                      type="password"
+                      label="MiniMax API Key"
+                      value={ttsApiKeyInput}
+                      placeholder={
+                        ttsKeySaved
+                          ? '••••••••（已保存）'
+                          : '填入 MiniMax 开放平台 API Key'
+                      }
+                      width="100%"
+                      onChange={setTtsApiKeyInput}
+                    />
+                  )}
+
+                  {activeTtsProvider === 'openai-tts' && (
+                    <>
+                      <Selector
+                        label="语音服务商"
+                        options={OPENAI_TTS_PRESETS.map((p) => ({ value: p.id, label: p.label }))}
+                        value={selectedOpenAiTtsPresetId}
+                        width="100%"
+                        onChange={handleOpenAiTtsPresetChange}
+                      />
+                      {sharesSiliconFlowTts ? (
+                        <Text type="supporting" size="sm">使用已填写的硅基流动 Key。</Text>
+                      ) : (
+                        <TextInput
+                          type="password"
+                          label={selectedOpenAiTtsPresetId === 'siliconflow' ? '硅基流动 API Key' : 'OpenAI API Key'}
+                          value={ttsApiKeyInput}
+                          placeholder={isSameSavedTtsProvider && ttsKeySaved ? '已保存，留空沿用' : '粘贴所选平台的 Key'}
+                          autoComplete="off"
+                          width="100%"
+                          onChange={setTtsApiKeyInput}
+                        />
+                      )}
+                    </>
+                  )}
+
+                </VStack>
+              </Collapsible>
+            )}
+
+            {(activeTtsProvider === 'edge-tts' || activeTtsProvider === 'local-sapi') && (
+              <Text type="supporting" size="sm">
+                {activeTtsProvider === 'edge-tts'
+                  ? 'Edge 在线播报，无需 API Key。'
+                  : '使用系统自带离线语音，无需联网与 Key。'}
+              </Text>
+            )}
+          </VStack>
+        </Card>
+      )}
+
+      {!bailianSetupPersona && settingsSection === 'lookup' && (
+        <Card padding={3}>
+          <VStack gap={2}>
+            <Heading level={4}>联网查证</Heading>
+              <Text type="supporting" size="sm">
+                查实时比分、公告等通用网页信息使用 DeepSeek 官方 Key。日常对话和语音可以先用。
+              </Text>
+              {!usesOfficialDeepSeek && (
+                <>
+                  <TextInput
+                    type="password"
+                    label="DeepSeek 官方 API Key"
+                    value={searchApiKeyInput}
+                    placeholder={initialSettings.api.deepseek_key_configured ? '已保存，留空沿用' : '粘贴官方 Key'}
+                    autoComplete="off"
+                    width="100%"
+                    onChange={setSearchApiKeyInput}
+                  />
+                  <Button variant="ghost" size="sm" label="获取 DeepSeek 官方 Key ↗" onClick={() => onOpenApiKey('deepseek')} />
+                </>
+              )}
+              <Switch
+                label="自动联网查资料"
+                value={draft.save.live_search_whitelist_enabled}
+                onChange={(enabled) => setDraft((prev) => ({
+                  ...prev,
+                  save: { ...prev.save, live_search_whitelist_enabled: enabled },
+                }))}
+              />
+              <Text type="supporting" size="sm">关闭自动查证后，仍可手动说「联网查一下」。</Text>
+          </VStack>
+        </Card>
+      )}
+
+      {!bailianSetupPersona && settingsSection === 'other' && (
+        <VStack gap={3}>
+          <Collapsible defaultIsOpen={false} trigger={<Text weight="medium">本地歌单与背景音</Text>}>
+            <VStack gap={3}>
+              <Slider
+                label="故事彩蛋 BGM 音量"
+                value={bgmVolume}
+                min={0} max={100} step={2}
+                formatValue={(value) => `${value}%`}
+                valueDisplay="text"
+                description="默认 28%；设为 0% 时仅朗诵故事。松开滑块后自动保存。"
+                onChange={(value: number) => setBgmVolume(value)}
+                onChangeEnd={(value: number) => onAudioChange({ ...status.audio_config, bgm_volume_percent: value })}
+              />
+              <Text size="sm" wordBreak="break-word">
+                当前目录：{songLibrary?.active_dir ?? songLibrary?.default_dir ?? '暂无本地目录（桌面端可用）'}
+              </Text>
+              <HStack gap={2} wrap="wrap" align="center">
+                <Token label={songCatalogLabel} color={songCatalogLabel === 'songs.json 已加载' ? 'green' : 'orange'} size="sm" />
+                <Text type="supporting" size="xsm">示例写入默认目录，已有 songs.json 始终保留。</Text>
+              </HStack>
+              {songLibrary?.catalog_error && <VStack gap={1}>
+                <Text size="sm" role="alert" wordBreak="break-word">{songLibrary.catalog_error}</Text>
+                <Text size="sm">当前正按文件名临时读取（自定义别名与暗号暂未生效），修复后点刷新即可恢复</Text>
+              </VStack>}
+              <HStack gap={2} wrap="wrap">
+                <Button label="新增曲目" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(null)} />
+                <Button label="打开歌单目录" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
+                  try {
+                    const dir = await openLocalSongsDir();
+                    setSongNotice(dir ? `已打开：${dir}` : isTauri()
+                      ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
+                  } catch {
+                    setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
+                  }
+                })} />
+                <Button label="刷新清单" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
+                  setSongLibrary(await inspectLocalSongs());
+                })} />
+                <Button label="生成示例 songs.json" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
+                  const info = await initLocalSongsTemplate();
+                  setSongLibrary(info);
+                  if (!info.default_dir) {
+                    setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端生成本地歌单示例。');
+                    return;
+                  }
+                  setSongNotice('已检查默认目录：仅在 songs.json 不存在时生成示例，已有配置不会覆盖。若自定义目录优先生效，请在该目录维护清单。');
+                })} />
+                <Button label="停止当前试听" size="sm" onClick={onInterruptSpeech} />
+              </HStack>
+              {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
+              {songLibrary?.songs.length === 0 && <Text type="supporting" size="sm">暂无曲目。点击「新增曲目」可选择并导入本地 MP3 / WAV，也可生成示例后放入音频。</Text>}
+              <VStack gap={3}>
+                {songLibrary?.songs.map((song) => (
+                  <HStack key={song.id} gap={3} justify="between" align="center" wrap="wrap">
+                    <VStack gap={0.5}>
+                      <Text weight="semibold">{song.title || song.id}</Text>
+                      <Text type="supporting" size="sm">暗号：{song.easter_egg_triggers.join('、') || song.aliases.join('、') || '可直接点歌'}</Text>
+                      <Text type="supporting" size="xsm">
+                        游戏：{song.game_filter.join('、') || '不限'} · {song.passive_death_trigger_at == null ? '无连死触发' : `连死 ${song.passive_death_trigger_at} 次触发`}
+                      </Text>
+                      <Token label={song.audio_ready ? '就绪' : '缺音频文件'} color={song.audio_ready ? 'green' : 'orange'} size="sm" />
+                      <Text type="supporting" size="xsm" wordBreak="break-word">
+                        {song.resolved_file_name ?? `缺少 ${song.expected_file_name ?? `${song.id}.mp3 / ${song.id}.wav`}，请放入音频后刷新。`}
+                      </Text>
+                    </VStack>
+                    <HStack gap={2} wrap="wrap">
+                      <Button label="编辑" size="sm" isDisabled={songBusy} onClick={() => setEditingSong(song)} />
+                      <Button label="删除" size="sm" isDisabled={songBusy} onClick={() => { setSongNotice(''); setDeletingSong(song); }} />
+                      <Button label="试听" size="sm" isDisabled={!song.audio_ready || songBusy} onClick={() => void songAction(async () => {
+                        const nextStatus = await dispatchCoreCommand({ cmd: 'preview_local_song', payload: { song_id: song.id } });
+                        setSongNotice(nextStatus.last_tts_notice || `已触发试听：${song.title || song.id}`);
+                      })} />
+                    </HStack>
+                  </HStack>
+                ))}
+              </VStack>
+              {editingSong !== undefined && <LocalSongEditor song={editingSong} existingIds={songLibrary?.songs.map((song) => song.id) ?? []}
+                onClose={() => setEditingSong(undefined)} onSaved={(library) => {
+                  setSongLibrary(library); setEditingSong(undefined); setSongNotice('曲目已保存。');
+                }} />}
+              <Dialog isOpen={deletingSong !== null} purpose="required" style={{ background: 'var(--gm-glass-card-solid)' }}
+                onOpenChange={(open) => { if (!open && !songBusy) setDeletingSong(null); }}>
+                <VStack gap={3}>
+                  <DialogHeader title={`删除曲目「${deletingSong?.title || deletingSong?.id || ''}」？`} />
+                  <Text>仅从 songs.json 移除，不会删除磁盘上的本地音频文件</Text>
+                  {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
+                  <HStack gap={2} justify="end">
+                    <Button label="取消" isDisabled={songBusy} onClick={() => setDeletingSong(null)} />
+                    <Button label="确认删除" variant="destructive" isLoading={songBusy} onClick={() => void songAction(async () => {
+                      if (!deletingSong) return;
+                      setSongLibrary(await deleteLocalSongEntry(deletingSong.id));
+                      setDeletingSong(null); setSongNotice('曲目已移除，本地音频文件已保留。');
+                    })} />
+                  </HStack>
+                </VStack>
+              </Dialog>
+            </VStack>
+          </Collapsible>
+          <Card padding={3}>
+            <VStack gap={2}>
+              <HStack justify="between" align="center" wrap="wrap" gap={2}>
+                <Heading level={5}>长期偏好</Heading>
+                <Button
+                  label="保存偏好"
+                  size="sm"
+                  isDisabled={preferences.trim() === savedPreferences}
+                  isLoading={savingPreferences}
+                  onClick={async () => {
+                    setSavingPreferences(true);
+                    try {
+                      await onSavePlayerPreferences(preferences);
+                    } finally {
+                      setSavingPreferences(false);
+                    }
+                  }}
+                />
+              </HStack>
+              <TextInput
+                label="希望搭档记住什么"
+                value={preferences}
+                placeholder="比如叫我大肥鱼、先给结论、支线提醒不要剧透"
+                isDisabled={savingPreferences}
+                width="100%"
+                onChange={(text) => setPreferences([...text].slice(0, 500).join(''))}
+              />
+              <Text type="supporting" size="sm">
+                最多 500 字，清空后保存即可删除。
+              </Text>
+              <Text type="supporting" size="sm">
+                近期对话保存在本机。「开启新话题」会保存当前对话并清空对话区。「对话存档」可继续最近三个话题。使用云端模型时，本轮所需的对话和偏好会随请求发送。
+              </Text>
+            </VStack>
+          </Card>
         </VStack>
-      </Card>
+      )}
     </VStack>
   );
 }

@@ -1,4 +1,4 @@
-//! Fish Audio raw PCM download and interruptible Windows playback.
+//! Cloud PCM download and interruptible Windows playback.
 
 use super::tts::{
     FISH_PCM_RATE, TtsSpeakRequest, fish_request_body, format_text_for_tts_backend,
@@ -115,7 +115,7 @@ impl PcmFramer {
                     || self.pending.starts_with(b"OggS")
                     || self.pending.starts_with(b"ID3"))
             {
-                return Err("Fish Audio 响应带有非 PCM 音频头".to_string());
+                return Err("流式音频响应带有非 PCM 音频头".to_string());
             }
             if self.pending.len() == FRAME_BYTES {
                 emit(std::mem::replace(
@@ -130,10 +130,10 @@ impl PcmFramer {
 
     fn finish(self) -> Result<Option<Vec<u8>>, String> {
         if self.pending.len() % 2 != 0 {
-            return Err("Fish Audio PCM 末尾样本不完整".to_string());
+            return Err("PCM 末尾样本不完整".to_string());
         }
         if self.pending.is_empty() && !self.emitted {
-            return Err("Fish Audio 没有返回 PCM 音频".to_string());
+            return Err("没有返回 PCM 音频".to_string());
         }
         Ok((!self.pending.is_empty()).then_some(self.pending))
     }
@@ -144,29 +144,39 @@ fn download(
     tx: &Sender<Result<Vec<u8>, String>>,
     cancelled: &CancelCheck,
 ) -> Result<(), String> {
-    let token = req.api_key.as_deref().map(str::trim).unwrap_or_default();
-    if token.is_empty() && req.base_url.trim().is_empty() {
-        return Err("未配置 Fish Audio API Key".to_string());
-    }
-    let endpoint = resolve_fish_tts_endpoint(&req.base_url);
-    let model = resolve_fish_tts_model(&req.model);
-    let text = format_text_for_tts_backend(&req.text, &req.provider, &model);
-    if text.is_empty() {
-        return Ok(());
-    }
-    let body = fish_request_body(&text, req, true)?;
-    let mut pcm = PcmFramer::new();
     let stopped = || cancelled() || tx.is_closed();
-    post_stream(
-        &endpoint,
-        token,
-        body.content_type,
-        &model,
-        body.bytes,
-        stopped,
-        check_headers,
-        |bytes| pcm.push(bytes, |frame| send(tx, Ok(frame), &stopped)),
-    )?;
+    let mut pcm = PcmFramer::new();
+    let mut on_pcm = |bytes: &[u8]| pcm.push(bytes, |frame| send(tx, Ok(frame), &stopped));
+    if req.provider.eq_ignore_ascii_case(super::bailian::PROVIDER) {
+        let text = format_text_for_tts_backend(&req.text, &req.provider, &req.model);
+        if text.is_empty() {
+            return Ok(());
+        }
+        let req = TtsSpeakRequest { text, ..req.clone() };
+        super::bailian_stream::stream(&req, stopped, &mut on_pcm)?;
+    } else {
+        let token = req.api_key.as_deref().map(str::trim).unwrap_or_default();
+        if token.is_empty() && req.base_url.trim().is_empty() {
+            return Err("未配置 Fish Audio API Key".to_string());
+        }
+        let endpoint = resolve_fish_tts_endpoint(&req.base_url);
+        let model = resolve_fish_tts_model(&req.model);
+        let text = format_text_for_tts_backend(&req.text, &req.provider, &model);
+        if text.is_empty() {
+            return Ok(());
+        }
+        let body = fish_request_body(&text, req, true)?;
+        post_stream(
+            &endpoint,
+            token,
+            body.content_type,
+            &model,
+            body.bytes,
+            stopped,
+            check_headers,
+            on_pcm,
+        )?;
+    }
     if let Some(tail) = pcm.finish()? {
         send(tx, Ok(tail), &stopped)?;
     }
