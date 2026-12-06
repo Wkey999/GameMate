@@ -188,27 +188,85 @@ mod tests {
     }
 
     #[test]
-    fn seed_aliases_case_and_neutral_context() {
-        assert_eq!(builtin().len(), 8);
-        for alias in ["牢詹", "老詹", "小皇帝", "LEBRON", "lebron"] {
+    fn reviewed_builtin_has_53_unique_valid_entries() {
+        let entries =
+            parse_pack(RAW.as_bytes()).expect("reviewed UTF-8 pack must match the schema");
+        assert_eq!(entries.len(), 53);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| &entry.id)
+                .collect::<HashSet<_>>()
+                .len(),
+            53
+        );
+    }
+
+    #[test]
+    fn reviewed_aliases_and_case_insensitive_triggers() {
+        for alias in ["詹姆斯", "阿摊", "詹皇", "勒布朗"] {
             let hits = find_with_pack(alias, 2, None);
-            assert_eq!(hits[0].id, "lebron_aliases", "{alias}");
-            assert!(hits[0].satire_angle.contains("中性问题正常回答"));
+            assert_eq!(hits[0].id, "lebron_shrug", "{alias}");
         }
-        assert_eq!(find_with_pack("GoAt", 1, None)[0].id, "basketball_goat");
+        for alias in ["老詹", "我詹", "四旬老汉"] {
+            assert_eq!(find_with_pack(alias, 1, None)[0].id, "old_han", "{alias}");
+        }
+        for (phrase, expected) in [
+            ("GoAt", "goat_chant"),
+            ("SHRUG", "lebron_shrug"),
+            ("ThE DeCiSiOn", "take_talent_to"),
+            ("OPENCLAW", "raise_lobster"),
+        ] {
+            assert_eq!(find_with_pack(phrase, 1, None)[0].id, expected, "{phrase}");
+        }
         assert!(find_with_pack("goatskin", 2, None).is_empty());
         assert!(find_with_pack("怎么打这个 Boss", 2, None).is_empty());
     }
 
     #[test]
+    fn broad_words_do_not_trigger_without_a_specific_phrase() {
+        for question in [
+            "云",
+            "菜",
+            "决定",
+            "龙虾",
+            "保命",
+            "天上的云很好看",
+            "这道菜怎么做",
+            "我还没决定",
+            "今晚吃龙虾",
+            "这个装备能保命吗",
+        ] {
+            assert!(find_with_pack(question, 2, None).is_empty(), "{question}");
+        }
+        for (question, expected) in [
+            ("云玩家", "cloud_player"),
+            ("菜鸡操作", "bad_play"),
+            ("决定一", "take_talent_to"),
+            ("养龙虾", "raise_lobster"),
+            ("狗头保命", "dog_head_to_save_life"),
+        ] {
+            assert_eq!(
+                find_with_pack(question, 1, None)[0].id,
+                expected,
+                "{question}"
+            );
+        }
+    }
+
+    #[test]
     fn strongest_phrase_first_and_global_cap() {
-        let hits = find_with_pack("这也能怪老詹，真香，下次一定，立FLAG", 99, None);
+        let hits = find_with_pack("回答我Look in my eyes，狗头保命，立FLAG", 99, None);
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].id, "lebron_blame");
-        assert_eq!(find_with_pack("真香", 1, None).len(), 1);
-        assert!(find_with_pack("真香", 0, None).is_empty());
+        assert_eq!(hits[0].id, "answer_me");
+        assert_eq!(hits[1].id, "advantage_is_mine");
+        assert_eq!(find_with_pack("狗头保命", 1, None).len(), 1);
+        assert!(find_with_pack("狗头保命", 0, None).is_empty());
         assert!(find_with_pack("", 2, None).is_empty());
-        assert_eq!(find_with_pack("别立FlAg", 1, None)[0].id, "flag_warning");
+        assert_eq!(
+            find_with_pack("别立FlAg", 1, None)[0].id,
+            "advantage_is_mine"
+        );
     }
 
     #[test]
@@ -221,10 +279,10 @@ mod tests {
         added.triggers = vec!["测试新梗".into()];
         pack.write(&[changed.clone(), added]);
         let entries = load_entries(Some(&pack.0));
-        assert_eq!(entries.len(), 9);
+        assert_eq!(entries.len(), builtin().len() + 1);
         assert_eq!(entries.iter().filter(|e| e.id == changed.id).count(), 1);
         assert_eq!(
-            find_with_pack("牢詹", 1, Some(&pack.0))[0].title,
+            find_with_pack("阿摊", 1, Some(&pack.0))[0].title,
             "外部语境"
         );
         assert_eq!(
@@ -234,7 +292,7 @@ mod tests {
         changed.title = "再次更新".into();
         pack.write(&[changed]);
         assert_eq!(
-            find_with_pack("牢詹", 1, Some(&pack.0))[0].title,
+            find_with_pack("阿摊", 1, Some(&pack.0))[0].title,
             "再次更新"
         );
         assert!(find_with_pack("测试新梗", 1, Some(&pack.0)).is_empty());

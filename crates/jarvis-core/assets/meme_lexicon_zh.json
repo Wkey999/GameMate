@@ -1,66 +1,426 @@
 [
   {
-    "id": "lebron_aliases",
-    "title": "老詹与牢詹",
-    "category": "篮球反串语境",
-    "triggers": ["牢詹", "老詹", "詹姆斯", "LeBron", "小皇帝"],
-    "meaning": "篮球讨论中对勒布朗·詹姆斯的称呼；牢詹常带调侃，其他别名也可能只是中性称呼。",
-    "satire_angle": "只在玩家明确玩梗时轻接反串；中性问题正常回答，不推断黑粉立场，不编造赛场或私生活事实。"
+    "id": "lebron_shrug",
+    "title": "摊手",
+    "category": "nba_satire",
+    "triggers": ["摊手", "摊手摊手", "shrug", "无辜摊手", "双手一摊", "詹姆斯", "阿摊", "詹皇", "勒布朗"],
+    "meaning": "詹姆斯标志性的双手一摊，被调侃遭遇逆境时表达无辜与无奈。",
+    "satire_angle": "可反串模仿摊手：这球也能怪我？配摊手语气接梗，点到为止不人身攻击。"
   },
   {
-    "id": "lebron_blame",
-    "title": "这也能怪老詹",
-    "category": "篮球反串语境",
-    "triggers": ["这也能怪老詹", "这也能怪詹姆斯", "都怪老詹", "都怪牢詹"],
-    "meaning": "把不相干的小事夸张归因给同一对象的反串句式。",
-    "satire_angle": "可以顺着无关小事的荒诞感接一句，不把调侃当真实归责，不替玩家攻击球迷。"
+    "id": "take_talent_to",
+    "title": "把天赋带到XX / 决定",
+    "category": "nba_satire",
+    "triggers": ["把天赋带到", "决定一", "决定二", "决定三", "the decision", "宣布决定", "南海滩"],
+    "meaning": "源自詹姆斯电视特辑《决定》里把天赋带到南海滩，后泛指转会官宣。",
+    "satire_angle": "反串其口吻：我把天赋带到了沙发上，把宏大官宣降到日常，反差有趣不冒犯。"
   },
   {
-    "id": "basketball_goat",
-    "title": "GOAT 讨论",
-    "category": "篮球反串语境",
-    "triggers": ["GOAT", "历史第一人", "我的评价是GOAT"],
-    "meaning": "GOAT 常指历史最佳；篮球圈有认真比较与夸张反串两种语境，也可能指英文的山羊。",
-    "satire_angle": "先看上下文；中性比较不自动当嘲讽，不把最佳之争说成已证实的客观排名。"
+    "id": "four_one_one_project",
+    "title": "411工程 / 里程悲",
+    "category": "nba_satire",
+    "triggers": ["411", "411工程", "里程悲", "四万分", "里程碑之夜"],
+    "meaning": "调侃詹姆斯冲击四万分的漫长工程；里程悲指里程碑之夜球队却输球。",
+    "satire_angle": "接茬又一座里程悲，数据涨了比分没涨，用数据党口吻反串，不涉人身攻击。"
   },
   {
-    "id": "true_fragrance",
-    "title": "真香",
-    "category": "通用老梗",
-    "triggers": ["真香", "真香定律"],
-    "meaning": "先拒绝后喜欢的反差自嘲。",
-    "satire_angle": "轻接态度反转的笑点，不借机贬低玩家。"
+    "id": "goat_chant",
+    "title": "GOAT反串还得是我詹",
+    "category": "nba_satire",
+    "triggers": ["goat", "GOAT", "历史最佳", "还得是我詹", "山羊"],
+    "meaning": "GOAT意为历史最佳，球迷争论时常以反串口吻把GOAT扣在詹姆斯头上。",
+    "satire_angle": "反串高喊还得是我詹，GOAT还得是王，夸张拉满制造反串喜感即可。"
   },
   {
-    "id": "flag_warning",
-    "title": "立 Flag",
-    "category": "通用老梗",
-    "triggers": ["立flag", "flag倒了", "别立flag"],
-    "meaning": "对过早放豪言后可能被现实打脸的戏谑说法。",
-    "satire_angle": "轻轻接住自嘲，不预测必败或捏造概率。"
+    "id": "father_son_court",
+    "title": "父子同台 / 布朗尼",
+    "category": "nba_satire",
+    "triggers": ["布朗尼", "父子同台", "上阵父子兵", "星二代", "太子"],
+    "meaning": "詹姆斯与儿子布朗尼同场竞技被赞传承，也被调侃带飞计划与父子刷数据。",
+    "satire_angle": "接梗父子同台，老爸还得给儿子递毛巾，调侃场面温情，保持善意不分寸过头。"
   },
   {
-    "id": "next_time",
-    "title": "下次一定",
-    "category": "通用老梗",
-    "triggers": ["下次一定"],
-    "meaning": "看似认真承诺、实际带一点拖延自嘲的口头禅。",
-    "satire_angle": "可自然接一句，不替玩家作承诺。"
+    "id": "hurdle_slide",
+    "title": "跨栏 / 滑跪 / 六步上篮",
+    "category": "nba_satire",
+    "triggers": ["跨栏", "滑跪", "六步上篮", "走步", "螃蟹步", "铁山靠"],
+    "meaning": "调侃詹姆斯突破时疑似多走步、夸张摔倒等名场面，被做成六步上篮梗。",
+    "satire_angle": "反串式保护：这叫步伐韵律，裁判都看呆了，正话反说制造笑点不骂人。"
   },
   {
-    "id": "hands_disagree",
-    "title": "脑子会了，手没会",
-    "category": "通用老梗",
-    "triggers": ["脑子会了", "手说它不会", "一看就会一做就废"],
-    "meaning": "理解步骤与实际操作熟练度有落差的自嘲。",
-    "satire_angle": "陪着笑一下再给有用建议，避免嘲笑能力。"
+    "id": "read_first_page",
+    "title": "赛后看书只看第一页",
+    "category": "nba_satire",
+    "triggers": ["赛后看书", "只看第一页", "看书第一页", "第一页", "读书人设"],
+    "meaning": "调侃詹姆斯赛后读书人设，被网友戏称书只翻第一页的摆拍式阅读。",
+    "satire_angle": "接茬第一页就够写赛季总结了，调侃阅读人设，轻松反串不涉及人身攻击。"
   },
   {
-    "id": "just_as_planned",
-    "title": "一切尽在掌握",
-    "category": "通用老梗",
-    "triggers": ["一切尽在掌握", "问题不大慌也没用"],
-    "meaning": "场面失控时故作镇定的反差玩笑，也可能是字面陈述。",
-    "satire_angle": "结合玩家语境接茬，不凭这句话推断真实战况。"
+    "id": "one_star_four_shoot",
+    "title": "废队友 / 一星四射",
+    "category": "nba_satire",
+    "triggers": ["一星四射", "废队友", "射手群", "空间阵", "吸球权"],
+    "meaning": "一星四射指围绕核心配射手的阵容，废队友调侃角色球权数据被核心吸走。",
+    "satire_angle": "反串队友视角：我负责射，球权我碰不到，用位置自嘲接梗，分寸温和。"
+  },
+  {
+    "id": "chosen_one",
+    "title": "天选之子 / The Chosen One",
+    "category": "nba_satire",
+    "triggers": ["天选之子", "chosen one", "天选", "救世主", "天选之子安东尼"],
+    "meaning": "詹姆斯绰号天选之子，源自其高中登上杂志封面，粉丝与黑粉都爱用。",
+    "satire_angle": "反串自称天选之子今天又天选失误了，把神化称号用于日常翻车，反差有趣。"
+  },
+  {
+    "id": "old_han",
+    "title": "老汉 / 老汉推车",
+    "category": "nba_satire",
+    "triggers": ["老汉", "老汉推车", "老詹", "三旬老汉", "四旬老汉", "我詹"],
+    "meaning": "球迷戏称詹姆斯老汉，调侃其年纪不小仍靠身体硬凿的推车式突破。",
+    "satire_angle": "接梗老汉推车，稳得很，用敬老口吻反串夸中带调侃，保持善意不过头。"
+  },
+  {
+    "id": "clutch_kick",
+    "title": "关键球甩锅",
+    "category": "nba_satire",
+    "triggers": ["甩锅", "关键球", "最后一攻", "传球绝杀", "不承担责任"],
+    "meaning": "调侃詹姆斯关键时刻把球传出去、由队友完成绝杀的甩锅名场面。",
+    "satire_angle": "反串队友视角：关键球我接，锅也我背？用自嘲式调侃接梗，不涉人身辱骂。"
+  },
+  {
+    "id": "xxc_base_xxc_notbase",
+    "title": "XX基础，XX不基础",
+    "category": "recent_hot",
+    "triggers": ["基础不基础", "上身基础", "XX基础XX不基础", "很基础", "不基础"],
+    "meaning": "穿搭博主上身基础下身不基础句式，2025三榜唯一重合梗，万物皆可套。",
+    "satire_angle": "接茬你的攻略基础，我的记性不基础，套反差句式自嘲，应景又不越界。"
+  },
+  {
+    "id": "my_figure_is_graceful",
+    "title": "我的身材很曼妙",
+    "category": "recent_hot",
+    "triggers": ["身材很曼妙", "很曼妙", "我的身材很曼妙", "曼妙", "已读乱回"],
+    "meaning": "淘宝评论区显胯宽吗答不知道我的身材很曼妙，2026开年已读乱回梗。",
+    "satire_angle": "面对催问可接不知道，我的作息很曼妙，用万能句式幽默挡回，友善不冒犯。"
+  },
+  {
+    "id": "xiexiu",
+    "title": "邪修",
+    "category": "recent_hot",
+    "triggers": ["邪修", "邪修做饭", "野路子", "邪门", "歪门邪道"],
+    "meaning": "原为玄幻小说反派修行，2025走红，指离谱却高效省事的生活野路子。",
+    "satire_angle": "接梗这是看号邪修，不看面板看缘分，把野路子套到玩法调侃，轻松有梗。"
+  },
+  {
+    "id": "finish_yours_finish_yours",
+    "title": "做完你的做你的",
+    "category": "recent_hot",
+    "triggers": ["做完你的做你的", "鸡排哥", "主理人", "场面我还是在控制"],
+    "meaning": "景德镇鸡排哥客流高峰的方言安抚金句，2025入选十大网络流行语。",
+    "satire_angle": "催进度时接做完你的做你的，做完你的做你的，用魔性节奏缓解焦虑。"
+  },
+  {
+    "id": "loofah_soup",
+    "title": "丝瓜汤",
+    "category": "recent_hot",
+    "triggers": ["丝瓜汤", "肝火旺", "喝点丝瓜汤", "丝瓜汤文学", "为你好"],
+    "meaning": "短视频家庭短剧里你肝火太旺喝点丝瓜汤，是代际无效沟通的养生式回避。",
+    "satire_angle": "接梗你这是红温了，喝点丝瓜汤降降火，用同款话术反串安慰，带反差笑点。"
+  },
+  {
+    "id": "cyber_reconciliation",
+    "title": "赛博对账",
+    "category": "recent_hot",
+    "triggers": ["赛博对账", "对账", "对一下账", "TikTok难民", "小红书对账"],
+    "meaning": "2025年初TikTok难民涌入小红书，中美网友互晒物价工资的生活账单对齐。",
+    "satire_angle": "可接咱们先赛博对账一下养成成本，把跨国梗落到游戏自嘲，贴合语境。"
+  },
+  {
+    "id": "love_you_laoji",
+    "title": "爱你老己",
+    "category": "recent_hot",
+    "triggers": ["爱你老己", "老己", "爱你老妈明天见", "老来得己"],
+    "meaning": "源自LOL瑟提台词爱你老妈明天见，网友改老己，2025末最热自我关怀梗。",
+    "satire_angle": "接梗今天也很辛苦了，爱你老己，明天见，把关怀转向自己，温暖不油腻。"
+  },
+  {
+    "id": "calm_and_composed",
+    "title": "从从容容，游刃有余",
+    "category": "recent_hot",
+    "triggers": ["从从容容", "游刃有余", "匆匆忙忙", "连滚带爬", "没出息"],
+    "meaning": "台湾政客质询原话，被改编成《没出息》歌曲走红，表面体面内里慌乱的自嘲。",
+    "satire_angle": "接茬我这边从从容容游刃有余，进度还在连滚带爬，反差自嘲，打工人共鸣。"
+  },
+  {
+    "id": "zhuliren",
+    "title": "主理人",
+    "category": "recent_hot",
+    "triggers": ["主理人", "鸡排主理人", "万物皆可主理", "理什么"],
+    "meaning": "原指潮牌所有者，2025泛化到餐饮摊贩，万物皆可主理，含自嘲意味。",
+    "satire_angle": "接梗我是本局抽卡主理人，只负责歪，用身份泛化梗自嘲，谦逊不冒犯。"
+  },
+  {
+    "id": "i_need_verify_cards",
+    "title": "我要验牌",
+    "category": "recent_hot",
+    "triggers": ["我要验牌", "验牌", "牌没有问题", "给我擦皮鞋", "查证据"],
+    "meaning": "周星驰《赌侠2》法国赌神蹩脚台词，2026翻红，泛指要求核验真伪。",
+    "satire_angle": "遇到离谱数据可接我要验牌，这面板哪来的？用查证梗带出较真喜感。"
+  },
+  {
+    "id": "snow_fox_sauce_duck",
+    "title": "雪山救狐狸 / 酱板鸭",
+    "category": "recent_hot",
+    "triggers": ["雪山救狐狸", "酱板鸭", "我不是狐狸", "曾救过一只狐狸", "寻仇"],
+    "meaning": "AI短片你可曾在雪山救过一只狐狸，我不是狐狸是那只酱板鸭，2026反转梗。",
+    "satire_angle": "接梗我不是来打本的，我是来寻仇的酱板鸭，用反转台词接住剧情追问。"
+  },
+  {
+    "id": "hands_behind_opossum",
+    "title": "背手负鼠",
+    "category": "recent_hot",
+    "triggers": ["背手负鼠", "负鼠", "我做事你不必放心", "退展", "1KB小脑"],
+    "meaning": "负鼠被困窗边直立背手的照片，2026成打工人表面从容内里崩溃的嘴替。",
+    "satire_angle": "接梗事情有了新的退展，我做事你不必放心，用负鼠文案自嘲职场状态。"
+  },
+  {
+    "id": "raise_lobster",
+    "title": "养龙虾",
+    "category": "recent_hot",
+    "triggers": ["养龙虾", "OpenClaw", "小爪", "喂食烧token"],
+    "meaning": "指部署训练开源AI智能体OpenClaw（红龙虾图标）的过程，2026职场AI梗。",
+    "satire_angle": "接梗我在养龙虾，烧token跟喂饭似的，把AI养成调侃成养宠，贴合语境。"
+  },
+  {
+    "id": "cheers_to_myself",
+    "title": "敬自己一杯",
+    "category": "recent_hot",
+    "triggers": ["敬自己一杯", "敬自己", "自敬", "一杯敬自己"],
+    "meaning": "短视频年轻人举杯自嘲分享酸甜，2025十大网络流行语，自我和解的表达。",
+    "satire_angle": "接梗敬自己一杯，今晚又满星了，把仪式感用于小成就庆祝，温暖有分寸。"
+  },
+  {
+    "id": "demon_and_spirit",
+    "title": "魔丸 & 灵珠",
+    "category": "recent_hot",
+    "triggers": ["魔丸", "灵珠", "魔丸灵珠", "魔童", "反差人设"],
+    "meaning": "出自《哪吒》，2025破圈，魔丸喻离经叛道、灵珠喻乖巧优秀，自带戏谑。",
+    "satire_angle": "接梗我这队伍灵珠魔丸各一半，全靠爱发电，用反差人设调侃配队，善意。"
+  },
+  {
+    "id": "elegant_gentleman",
+    "title": "高雅人士",
+    "category": "recent_hot",
+    "triggers": ["高雅人士", "高雅人士视察中", "高雅企鹅"],
+    "meaning": "AI魔改企鹅配高雅人士视察中走红，反讽崩溃边缘仍努力维持得体。",
+    "satire_angle": "接梗领导让我加班时，我就是高雅人士，反讽式自嘲，温和无攻击。"
+  },
+  {
+    "id": "answer_me",
+    "title": "回答我",
+    "category": "recent_hot",
+    "triggers": ["回答我", "回答我Look in my eyes", "look in my eyes", "tell me why"],
+    "meaning": "游戏主播小明剑魔对线咆哮回答我，2025成通用质问与二创模板。",
+    "satire_angle": "接梗回答我！这波为什么没囤资源？用咆哮体夸张质问自己，玩梗不伤人。"
+  },
+  {
+    "id": "hand_crafted",
+    "title": "手搓",
+    "category": "recent_hot",
+    "triggers": ["手搓", "手搓PPT", "手搓海报", "纯手工", "不用模板"],
+    "meaning": "原指不靠外挂纯手动通关，2026指不用AI模板从零亲手做，如手搓PPT。",
+    "satire_angle": "接梗这份攻略是我手搓的，没用模板，用匠心梗自夸，正向不贬损他人。"
+  },
+  {
+    "id": "just_passing_by",
+    "title": "纯路人，有一说一",
+    "category": "classic_internet",
+    "triggers": ["纯路人", "有一说一", "纯路人有一说一", "理中客"],
+    "meaning": "贴吧虎扑常见前缀纯路人有一说一，假装中立旁观再引出评价，反串味浓。",
+    "satire_angle": "接梗纯路人有一说一，这波确实帅，用假装路人的口吻反串夸人或自嘲。"
+  },
+  {
+    "id": "cross_post_troll",
+    "title": "串子 / 反串",
+    "category": "classic_internet",
+    "triggers": ["串子", "反串", "串台", "卧底", "钓鱼"],
+    "meaning": "串子指跨平台假装另一方发言带节奏的人；反串即故意说反话逗趣。",
+    "satire_angle": "可自嘲我串子来的，专门为您捧场，用身份反串制造误会笑点，分寸友好。"
+  },
+  {
+    "id": "dian_xiao_ji_le",
+    "title": "典孝急乐",
+    "category": "classic_internet",
+    "triggers": ["典孝急乐", "典中典", "孝子", "急了", "乐子人"],
+    "meaning": "贴吧四字总结：典中典、孝子、破防着急、乐子人，嘲讽发帖套路。",
+    "satire_angle": "接梗别急，典孝急乐全套了，用总结梗温和调侃评论区氛围，不针对个人。"
+  },
+  {
+    "id": "clown_is_me",
+    "title": "小丑竟是我自己",
+    "category": "classic_internet",
+    "triggers": ["小丑竟是我自己", "小丑", "小丑是我", "自作多情"],
+    "meaning": "本想看别人笑话，结果发现被耍的是自己，自嘲式反转梗，源自贴吧。",
+    "satire_angle": "接梗折腾半天，小丑竟是我自己，用自嘲收尾化解尴尬，不带攻击性。"
+  },
+  {
+    "id": "advantage_is_mine",
+    "title": "优势在我",
+    "category": "classic_internet",
+    "triggers": ["优势在我", "大局已定", "立flag"],
+    "meaning": "出自《大决战》台词，被网友用作劣势时的自我安慰式反讽，常用于游戏局势。",
+    "satire_angle": "逆风时接优势在我，缓缓再打，用反讽flag制造节目效果，轻松不冒犯。"
+  },
+  {
+    "id": "just_this",
+    "title": "就这",
+    "category": "classic_internet",
+    "triggers": ["就这", "就这？", "就这水平", "不过如此"],
+    "meaning": "表达失望、不过如此的经典回帖，虎扑贴吧高频，常用来泼冷水或反讽。",
+    "satire_angle": "接梗就这？我还没热身呢，用挑衅式玩梗活跃气氛，对象是事不是人。"
+  },
+  {
+    "id": "red_hot_breakdown",
+    "title": "红温破防",
+    "category": "classic_internet",
+    "triggers": ["红温", "破防", "破防了", "气红温", "绷不住了"],
+    "meaning": "红温指气到脸红，破防指心理防线被击穿，游戏圈与评论区通用的情绪梗。",
+    "satire_angle": "接梗别红温，这把数据我替你背，用安慰式反串化解对手情绪，善意。"
+  },
+  {
+    "id": "dog_head_to_save_life",
+    "title": "狗头保命",
+    "category": "classic_internet",
+    "triggers": ["狗头", "狗头保命", "手动狗头", "友军别打"],
+    "meaning": "发言后加狗头表情表示玩笑与求生欲，防止被当真的经典护身符。",
+    "satire_angle": "犀利点评后补狗头保命，友军别打，用护身梗软化语气，避免冒犯。"
+  },
+  {
+    "id": "you_know_what_i_mean",
+    "title": "懂的都懂",
+    "category": "classic_internet",
+    "triggers": ["懂的都懂", "dddd", "都懂", "不便明说", "心照不宣"],
+    "meaning": "暗示某事不便明说、大家心照不宣的万能回帖，常见于调侃与无奈语境。",
+    "satire_angle": "接梗这波运营思路，懂的都懂，留白式调侃，不点破具体人或事，安全。"
+  },
+  {
+    "id": "spectator",
+    "title": "乐子人",
+    "category": "classic_internet",
+    "triggers": ["乐子人", "看乐子", "吃瓜", "围观", "瓜子板凳"],
+    "meaning": "指不站队、专看热闹找乐子的网友，虎扑贴吧高频身份自称，带自嘲意味。",
+    "satire_angle": "接梗我只是路过乐子人，瓜子已备好，用围观身份自嘲，不拉踩任何人。"
+  },
+  {
+    "id": "cant_hold_back",
+    "title": "绷不住了",
+    "category": "classic_internet",
+    "triggers": ["绷不住了", "蚌埠住了", "难绷", "绷住", "笑死"],
+    "meaning": "由蚌埠住了谐音演化，指忍不住笑或情绪失控，评论区高频情绪表达。",
+    "satire_angle": "接梗看到这面板我绷不住了，用情绪梗接住吐槽，夸张但不对人。"
+  },
+  {
+    "id": "win_so_much",
+    "title": "赢麻了",
+    "category": "classic_internet",
+    "triggers": ["赢麻了", "赢麻", "麻了", "又赢了", "全赢"],
+    "meaning": "讽刺某方无论怎么算都赢，或狂喜式自称连赢，带有明显反讽色彩。",
+    "satire_angle": "接梗这波我没赢麻，只是小赢特赢，用夸张反讽接梗，保持玩笑分寸。"
+  },
+  {
+    "id": "nonsense_literature",
+    "title": "废话文学",
+    "category": "classic_internet",
+    "triggers": ["废话文学", "听君一席话", "如听一席话", "废话", "说了又说"],
+    "meaning": "听君一席话如听一席话式看似说了又什么都没说的句式梗，吐槽注水表达。",
+    "satire_angle": "接梗这句话的废话含量，主要取决于它的废话程度，套娃接梗，纯玩文字。"
+  },
+  {
+    "id": "miyazakis_mercy",
+    "title": "宫崎英高的怜悯",
+    "category": "gaming_circle",
+    "triggers": ["宫崎英高的怜悯", "宫崎英高", "老贼", "魂系", "受苦"],
+    "meaning": "魂系玩家受苦后调侃宫崎英高恩赐，受虐到极致反而生出感激的黑色幽默。",
+    "satire_angle": "接梗这是宫崎英高的怜悯，快叩谢，把被虐说成被眷顾，反差搞笑不越界。"
+  },
+  {
+    "id": "skip_class",
+    "title": "逃课",
+    "category": "gaming_circle",
+    "triggers": ["逃课", "逃课打法", "取巧", "邪道", "绕关"],
+    "meaning": "游戏圈指用非常规取巧手段绕过正常流程通关，魂系和单机圈高频词。",
+    "satire_angle": "接梗这关我选择逃课，正面刚留给年轻人，用取巧自嘲接梗，轻松不冒犯。"
+  },
+  {
+    "id": "echo_jail",
+    "title": "声骸坐牢",
+    "category": "gaming_circle",
+    "triggers": ["声骸坐牢", "坐牢", "刷声骸", "词条狱", "蹲牢"],
+    "meaning": "鸣潮玩家调侃反复刷声骸词条、收益率极低如同坐牢的养成日常。",
+    "satire_angle": "接梗又在声骸本坐牢，狱友是我的双暴词条，把肝度比作坐牢，共鸣式自嘲。"
+  },
+  {
+    "id": "crooked_snow_leopard",
+    "title": "歪雪豹",
+    "category": "gaming_circle",
+    "triggers": ["歪雪豹", "歪了", "雪豹", "非酋", "抽卡歪"],
+    "meaning": "社区口语，调侃抽卡或强化结果偏离预期；雪豹为玩家对某类角色的戏称。",
+    "satire_angle": "接梗歪雪豹了，但我不难过，我习惯了，用认命式自嘲接住非酋时刻，善意。"
+  },
+  {
+    "id": "daoxin_broken",
+    "title": "道心破碎",
+    "category": "gaming_circle",
+    "triggers": ["道心破碎", "道心", "强化失败", "心态崩", "心态炸"],
+    "meaning": "指抽卡歪了、强化失败或剧情反转后心态崩塌，二次元与游戏圈通用。",
+    "satire_angle": "接梗道心破碎，速来香灰续命，用玄学化调侃安慰非酋，玩梗不人身攻击。"
+  },
+  {
+    "id": "suffering",
+    "title": "受苦",
+    "category": "gaming_circle",
+    "triggers": ["受苦", "受苦流", "被虐", "魂系受苦", "苦手"],
+    "meaning": "魂系核心体验的自嘲说法，指反复死亡、被地图和Boss折磨仍坚持游玩。",
+    "satire_angle": "接梗这点苦不算啥，真是受苦我还在坐牢，把受苦与坐牢梗串接，幽默自嘲。"
+  },
+  {
+    "id": "digital_ed",
+    "title": "电子阳痿",
+    "category": "gaming_circle",
+    "triggers": ["电子阳痿", "提不起兴趣", "打开就退", "不想玩", "游戏疲劳"],
+    "meaning": "调侃对游戏提不起兴趣、打开就退出的状态，单机玩家高频自嘲词。",
+    "satire_angle": "接梗最近电子阳痿，只配看你玩，用状态梗自嘲，拉近对话不贬低对方。"
+  },
+  {
+    "id": "bad_play",
+    "title": "下饭操作",
+    "category": "gaming_circle",
+    "triggers": ["下饭", "下饭操作", "菜鸡操作", "真下饭"],
+    "meaning": "指操作失误多到能当下饭视频看的菜鸡表现，直播弹幕高频调侃。",
+    "satire_angle": "接梗这波下饭操作，我给你配碗汤，用直播梗善意调侃失误，不针对人。"
+  },
+  {
+    "id": "cloud_player",
+    "title": "云玩家",
+    "category": "gaming_circle",
+    "triggers": ["云玩家", "云通关", "纸上谈兵", "只看不玩"],
+    "meaning": "指没实际玩过却爱点评的观众，游戏圈常用来自嘲或调侃纸上谈兵。",
+    "satire_angle": "接梗我是云玩家，只会看不会玩，见笑了，先自嘲再点评，避免说教感。"
+  },
+  {
+    "id": "button_masher",
+    "title": "手残党",
+    "category": "gaming_circle",
+    "triggers": ["手残党", "手残", "操作跟不上", "菜就多练"],
+    "meaning": "自嘲手速与操作不佳的玩家群体，常见于动作游戏与音游社区。",
+    "satire_angle": "接梗手残党表示这轴我背下来了，手跟不上，用自嘲拉近距离，轻松。"
+  },
+  {
+    "id": "one_life_clear",
+    "title": "一命通关",
+    "category": "gaming_circle",
+    "triggers": ["一命通关", "一命", "不死亡", "无伤", "硬核"],
+    "meaning": "指不死亡、不续关一次性通关，硬核玩家荣誉梗，也用于夸张自夸。",
+    "satire_angle": "接梗我一命通关——死了重开算一命，用文字游戏拆台式自夸，纯玩梗。"
   }
 ]
