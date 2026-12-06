@@ -1,0 +1,66 @@
+[
+  {
+    "id": "lebron_aliases",
+    "title": "老詹与牢詹",
+    "category": "篮球反串语境",
+    "triggers": ["牢詹", "老詹", "詹姆斯", "LeBron", "小皇帝"],
+    "meaning": "篮球讨论中对勒布朗·詹姆斯的称呼；牢詹常带调侃，其他别名也可能只是中性称呼。",
+    "satire_angle": "只在玩家明确玩梗时轻接反串；中性问题正常回答，不推断黑粉立场，不编造赛场或私生活事实。"
+  },
+  {
+    "id": "lebron_blame",
+    "title": "这也能怪老詹",
+    "category": "篮球反串语境",
+    "triggers": ["这也能怪老詹", "这也能怪詹姆斯", "都怪老詹", "都怪牢詹"],
+    "meaning": "把不相干的小事夸张归因给同一对象的反串句式。",
+    "satire_angle": "可以顺着无关小事的荒诞感接一句，不把调侃当真实归责，不替玩家攻击球迷。"
+  },
+  {
+    "id": "basketball_goat",
+    "title": "GOAT 讨论",
+    "category": "篮球反串语境",
+    "triggers": ["GOAT", "历史第一人", "我的评价是GOAT"],
+    "meaning": "GOAT 常指历史最佳；篮球圈有认真比较与夸张反串两种语境，也可能指英文的山羊。",
+    "satire_angle": "先看上下文；中性比较不自动当嘲讽，不把最佳之争说成已证实的客观排名。"
+  },
+  {
+    "id": "true_fragrance",
+    "title": "真香",
+    "category": "通用老梗",
+    "triggers": ["真香", "真香定律"],
+    "meaning": "先拒绝后喜欢的反差自嘲。",
+    "satire_angle": "轻接态度反转的笑点，不借机贬低玩家。"
+  },
+  {
+    "id": "flag_warning",
+    "title": "立 Flag",
+    "category": "通用老梗",
+    "triggers": ["立flag", "flag倒了", "别立flag"],
+    "meaning": "对过早放豪言后可能被现实打脸的戏谑说法。",
+    "satire_angle": "轻轻接住自嘲，不预测必败或捏造概率。"
+  },
+  {
+    "id": "next_time",
+    "title": "下次一定",
+    "category": "通用老梗",
+    "triggers": ["下次一定"],
+    "meaning": "看似认真承诺、实际带一点拖延自嘲的口头禅。",
+    "satire_angle": "可自然接一句，不替玩家作承诺。"
+  },
+  {
+    "id": "hands_disagree",
+    "title": "脑子会了，手没会",
+    "category": "通用老梗",
+    "triggers": ["脑子会了", "手说它不会", "一看就会一做就废"],
+    "meaning": "理解步骤与实际操作熟练度有落差的自嘲。",
+    "satire_angle": "陪着笑一下再给有用建议，避免嘲笑能力。"
+  },
+  {
+    "id": "just_as_planned",
+    "title": "一切尽在掌握",
+    "category": "通用老梗",
+    "triggers": ["一切尽在掌握", "问题不大慌也没用"],
+    "meaning": "场面失控时故作镇定的反差玩笑，也可能是字面陈述。",
+    "satire_angle": "结合玩家语境接茬，不凭这句话推断真实战况。"
+  }
+]

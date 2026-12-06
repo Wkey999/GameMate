@@ -468,6 +468,7 @@ interface ModelsAndVoicePanelProps {
   onConfigureBailian: (key: string | null, voiceMap: string | null, persona?: PersonaTone) => Promise<boolean>;
   onSavePlayerPreferences: (preferences: string) => Promise<boolean>;
   onOpenApiKey: (provider: ApiKeyProvider) => void;
+  onGoToCompanion: () => void;
 }
 
 const CHAT_MODEL_PRESETS = [
@@ -489,6 +490,7 @@ export function ModelsAndVoicePanel({
   onConfigureBailian,
   onSavePlayerPreferences,
   onOpenApiKey,
+  onGoToCompanion,
 }: ModelsAndVoicePanelProps) {
   const initialSettings = status.advanced_settings;
   const [draft, setDraft] = useState<AdvancedSettings>(() => ({
@@ -668,7 +670,6 @@ export function ModelsAndVoicePanel({
       setBailianMapFile(null);
       setAsrApiKeyInput('');
       setSavedFlag(true);
-      window.setTimeout(() => setSavedFlag(false), 2500);
     } catch {
       setBailianFileError('音色映射文件读取失败，请重新选择。');
     } finally {
@@ -688,7 +689,6 @@ export function ModelsAndVoicePanel({
       setBailianMapFile(null);
       setTtsApiKeyInput('');
       setSavedFlag(true);
-      window.setTimeout(() => setSavedFlag(false), 2500);
     } catch {
       setBailianFileError('音色映射文件读取失败，请重新选择。');
     } finally {
@@ -709,6 +709,7 @@ export function ModelsAndVoicePanel({
           {settingsSection !== 'other' && (
             <HStack gap={2} align="center">
               {savedFlag && <Text size="sm" role="status">已保存</Text>}
+              {savedFlag && <Button label="前往伴随主台" onClick={onGoToCompanion} />}
               <Button variant="primary" label="保存设置" isLoading={saving} onClick={handleConfirmSave} />
             </HStack>
           )}
@@ -719,6 +720,9 @@ export function ModelsAndVoicePanel({
         <Card padding={4}>
           <VStack gap={2}>
             <Heading level={4}>对话模型</Heading>
+            <Text type="supporting" size="sm">
+              一把硅基流动 Key 可复用于聊天、同平台云端识别和 CosyVoice2 播报；符合条件且已领取的 16 元券可抵扣费用，是否有券以账号实际情况为准。
+            </Text>
             <Selector
               label="对话服务商"
               options={chatOptions}

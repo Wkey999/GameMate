@@ -1336,6 +1336,7 @@ export function ControlDeck({
               onAudioChange={onAudioChange}
               onInterruptSpeech={onInterruptSpeech}
               onSaveSettings={onSaveSettings}
+              onGoToCompanion={() => setActiveTab('home')}
               onConfigureBailian={async (key, voiceMap, persona) => {
                 const saved = await onConfigureBailian(key, voiceMap, persona);
                 if (saved && persona) setActiveTab('roster');

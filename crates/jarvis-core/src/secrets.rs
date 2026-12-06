@@ -117,7 +117,12 @@ fn tts_provider_key_file_path(provider: &str) -> Result<PathBuf, String> {
 fn read_config() -> PersistedConfig {
     config_file_path()
         .ok()
-        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|path| read_config_at(&path))
+        .unwrap_or_default()
+}
+
+fn read_config_at(path: &Path) -> PersistedConfig {
+    fs::read_to_string(path).ok()
         .and_then(|raw| serde_json::from_str::<PersistedConfig>(&raw).ok())
         .unwrap_or_default()
 }
@@ -539,6 +544,46 @@ pub fn dpapi_decrypt_bytes(cipher: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onboarding_missing_config_uses_siliconflow_without_creating_files() {
+        let root = std::env::temp_dir().join(format!("gamemate-new-config-{}", std::process::id()));
+        let path = root.join("missing-config.json");
+        assert!(!path.exists());
+        let loaded = read_config_at(&path);
+        assert_eq!(loaded.advanced_settings.api.base_url, SILICONFLOW_API_URL);
+        assert_eq!(loaded.advanced_settings.api.vision_model, "deepseek-ai/DeepSeek-V4.1-Flash");
+        assert!(!loaded.advanced_settings.api.api_key_configured);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn onboarding_saved_provider_and_keys_are_not_overwritten() {
+        let root = std::env::temp_dir().join(format!("gamemate-saved-config-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let key_path = root.join("api_key.dpapi");
+        let key_bytes = b"opaque-test-key-do-not-rewrite";
+        fs::write(&key_path, key_bytes).unwrap();
+        for (url, model) in [(DEEPSEEK_API_URL, "saved-deepseek-model"),
+            ("https://example.invalid/v1", "saved-custom-model"),
+            (SILICONFLOW_API_URL, "saved-siliconflow-model")] {
+            let mut previous = PersistedConfig::default();
+            previous.advanced_settings.api.base_url = url.into();
+            previous.advanced_settings.api.vision_model = model.into();
+            previous.advanced_settings.api.tts_provider = "fish-tts".into();
+            previous.advanced_settings.player_preferences = "保留我的偏好".into();
+            let bytes = serde_json::to_vec(&previous).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let loaded = read_config_at(&path);
+            assert_eq!(serde_json::to_value(&loaded).unwrap(), serde_json::to_value(&previous).unwrap());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read(&key_path).unwrap(), key_bytes);
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_file(key_path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn shares_siliconflow_by_service_and_keeps_other_origins_isolated() {

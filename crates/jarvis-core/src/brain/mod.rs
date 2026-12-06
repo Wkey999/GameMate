@@ -9,6 +9,7 @@ pub(crate) mod leyndell;
 pub mod gate;
 pub mod http;
 pub mod item_db;
+pub mod meme_db;
 pub mod prompt;
 pub mod quest_db;
 pub mod rag;

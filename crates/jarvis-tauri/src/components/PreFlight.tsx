@@ -627,6 +627,11 @@ export function PreFlight({
               <Text size="sm">
                 {cloudOnly ? '仅使用云端转写，无需加载本地识别模型。' : asr?.detail ?? '本地语音组件缺失，请重新安装或点击修复'}
               </Text>
+              {(needDownload || downloading) && (
+                <Text type="supporting" size="sm">
+                  229 MB 模型仅用于本地语音识别；也可先在「模型与语音」选择云端识别，或直接在伴随主台打字聊天，无需等待下载完成。
+                </Text>
+              )}
 
               {downloading && (
                 <VStack gap={1}>
