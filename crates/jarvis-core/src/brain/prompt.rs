@@ -163,6 +163,12 @@ fn find_upcoming_boss_arena<'a>(
         })
 }
 
+/// Added only by the voice pipeline. Typed messages and emergency combat keep their routing.
+pub(crate) fn voice_followup_hint(voice_input: bool, in_boss_combat: bool, question: &str) -> &'static str {
+    if !voice_input || (in_boss_combat && !is_state_change_claim(question)) { return ""; }
+    "\n[语音输入追问原则] 仅参考最近一至两轮的具体词条与来源理解同音或近音转写：例如刚聊搏击时的薄肌、刚聊大学时的大水。只有读音和上下文都吻合才默默按原词理解；出现明确新主题就切换，不得硬套旧词。若仍有歧义，只用一句简短确认提问。历史联网资料有时效，不是当前游戏状态或存档事实。"
+}
+
 pub fn build_system_prompt(
     status: &SnapshotStatus,
     rag_hits: &[RagHit],
@@ -713,6 +719,17 @@ pub fn build_system_prompt(
 mod tests {
     use super::*;
     use crate::protocol::{AdvancedSettings, AudioConfig, PersonaConfig, VoicePhase};
+
+    #[test]
+    fn voice_followup_rules_are_voice_only_and_yield_to_boss_emergencies() {
+        let hint = voice_followup_hint(true, false, "薄肌是什么");
+        for text in ["最近一至两轮", "搏击", "薄肌", "大水", "大学", "简短确认", "明确新主题", "不是当前游戏状态"] {
+            assert!(hint.contains(text), "{text}");
+        }
+        assert!(voice_followup_hint(false, false, "薄肌是什么").is_empty());
+        assert!(voice_followup_hint(true, true, "怎么躲").is_empty());
+        assert!(!voice_followup_hint(true, true, "我打赢了，聊聊大学").is_empty());
+    }
     use crate::save::SaveProgressSummary;
 
     #[test]

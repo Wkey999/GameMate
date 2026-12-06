@@ -115,9 +115,84 @@ fn lookup_test_answer(text: &str) -> VerifiedAnswer {
             published_date: String::new(),
             official: false,
             cached: false,
-            fetched_at: 1,
+            fetched_at: now_epoch_ms() / 1_000,
         }],
     }
+}
+
+#[tokio::test]
+async fn general_web_cache_refresh_replaces_original_only_on_success_and_is_topic_scoped() {
+    let mut runtime = JarvisRuntime::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fail = Arc::new(AtomicBool::new(false));
+    let count = calls.clone(); let failing = fail.clone();
+    runtime.search_dispatch = Some(Arc::new(move |_| {
+        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+        let failed = failing.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if failed { Err(LookupError::NoEvidence) }
+            else { Ok(Some(lookup_test_answer(&format!("公开资料 {n}")))) }
+        })
+    }));
+    let mut call = lookup_test_call("大学的学费是多少？");
+    call.game_context = None;
+    call.purpose = crate::brain::web_lookup::LookupPurpose::Required;
+    let first = runtime.lookup_with_progress(call.clone(), None, false, true).await.unwrap().unwrap();
+    for _ in 0..3 {
+        runtime.set_tts_notice(Some("缓存不应覆盖提示".into())).await;
+        let before = runtime.tts.playback_generation();
+        let hit = runtime.lookup_with_progress(call.clone(), None, false, true).await.unwrap().unwrap();
+        assert_eq!(hit.answer, first.answer);
+        assert_eq!(hit.sources[0].url, first.sources[0].url);
+        assert_eq!(hit.sources[0].fetched_at, first.sources[0].fetched_at);
+        assert!(hit.sources[0].cached);
+        assert_eq!(runtime.tts.playback_generation(), before);
+        assert_eq!(runtime.state.read().await.last_tts_notice.as_deref(), Some("缓存不应覆盖提示"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let mut refresh = call.clone(); refresh.question = "重新搜一下大学的学费是多少".into();
+    fail.store(true, Ordering::SeqCst);
+    assert!(runtime.lookup_with_progress(refresh.clone(), None, true, false).await.is_err());
+    assert_eq!(runtime.lookup_with_progress(call.clone(), None, false, false).await.unwrap().unwrap().answer, first.answer);
+    fail.store(false, Ordering::SeqCst);
+    let refreshed = runtime.lookup_with_progress(refresh, None, true, false).await.unwrap().unwrap();
+    assert_eq!(refreshed.answer, "公开资料 3");
+    assert!(!refreshed.sources[0].cached);
+    assert_eq!(runtime.lookup_with_progress(call.clone(), None, false, false).await.unwrap().unwrap().answer, refreshed.answer);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    runtime.state.write().await.conversation_revision += 1;
+    runtime.lookup_with_progress(call, None, false, false).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn general_web_followup_routes_the_cited_subject_and_does_not_guess_a_new_topic() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::<SearchCall>::new()));
+    let mut runtime = route_runtime_with_canary(calls.clone(), "unused", true, GameAttachStatus::NoGame, None).await;
+    let recorded = calls.clone();
+    runtime.search_dispatch = Some(Arc::new(move |call| {
+        recorded.lock().unwrap().push(call);
+        Box::pin(async { Ok(Some(lookup_test_answer("这所大学的公开资料"))) })
+    }));
+    execute_voice_question(&runtime, "联网查一下北京大学的排名").await;
+    execute_voice_question(&runtime, "它的学费呢").await;
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].question.contains("北京大学"), "{}", calls[1].question);
+        assert!(calls[1].question.contains("学费"));
+    }
+    execute_voice_question(&runtime, "再查一次").await;
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[1].question, calls[2].question, "bare refresh must keep the specific follow-up focus");
+    }
+    execute_voice_question(&runtime, "联网查一下清华大学的排名").await;
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert!(!calls[3].question.contains("北京大学"), "{}", calls[3].question);
+    assert!(calls[3].question.contains("清华大学"));
 }
 
 #[tokio::test]
@@ -182,7 +257,7 @@ async fn lookup_notice_covers_external_work_and_clears_success_and_errors() {
             })
         }));
         let result = runtime
-            .lookup_with_progress(lookup_test_call("剧情"), None, false)
+            .lookup_with_progress(lookup_test_call("剧情"), None, false, false)
             .await;
         assert_eq!(result.is_err(), fail);
         assert!(runtime.state.read().await.last_tts_notice.is_none());
@@ -202,7 +277,7 @@ async fn lookup_notice_does_not_clear_later_tts_or_audition_notices() {
             })
         }));
         runtime
-            .lookup_with_progress(lookup_test_call("剧情"), None, false)
+            .lookup_with_progress(lookup_test_call("剧情"), None, false, false)
             .await
             .unwrap();
         assert_eq!(
@@ -223,7 +298,7 @@ async fn lore_cache_reuses_citations_without_external_work_or_a_progress_notice(
     }));
     let key = Some("鸣潮|景燃|背景故事".to_owned());
     let first = runtime
-        .lookup_with_progress(lookup_test_call("背景故事"), key.clone(), false)
+        .lookup_with_progress(lookup_test_call("背景故事"), key.clone(), false, false)
         .await
         .unwrap()
         .unwrap();
@@ -232,7 +307,7 @@ async fn lore_cache_reuses_citations_without_external_work_or_a_progress_notice(
         .set_tts_notice(Some("保留系统提示".to_owned()))
         .await;
     let cached = runtime
-        .lookup_with_progress(lookup_test_call("背景故事"), key.clone(), false)
+        .lookup_with_progress(lookup_test_call("背景故事"), key.clone(), false, false)
         .await
         .unwrap()
         .unwrap();
@@ -244,7 +319,7 @@ async fn lore_cache_reuses_citations_without_external_work_or_a_progress_notice(
         Some("保留系统提示")
     );
     let refreshed = runtime
-        .lookup_with_progress(lookup_test_call("重新搜背景故事"), key, true)
+        .lookup_with_progress(lookup_test_call("重新搜背景故事"), key, true, false)
         .await
         .unwrap()
         .unwrap();

@@ -13,6 +13,7 @@ pub struct TeaseEngine {
     last_tease_at: Option<Instant>,
     last_line_idx: Option<usize>,
     last_filler_idx: Option<usize>,
+    last_web_filler_idx: Option<usize>,
     last_rune_idx: Option<usize>,
     last_low_hp_idx: Option<usize>,
     last_idle_idx: Option<usize>,
@@ -315,6 +316,23 @@ fn builtin_low_hp_lines(tone: &PersonaTone) -> &'static [&'static str] {
     }
 }
 
+fn builtin_web_search_fillers(tone: &PersonaTone) -> &'static [&'static str] {
+    match tone {
+        PersonaTone::PureTool => &["正在联网查证。", "正在核对来源。"],
+        PersonaTone::TsundereTease => &["鱼片等我查一下嘛。", "我去网上核对一下。"],
+        PersonaTone::GentleBuddy => &["姐姐帮你查一下。", "等我核对一下来源。"],
+        PersonaTone::ClaudeGentle => &["稍等，我查一下来源。", "我们先核实一下。"],
+        PersonaTone::QwenLively => &["稍候，我去查证一番。", "容我核对一下出处。"],
+        PersonaTone::GeminiQuirky => &["本喵去网上查一下！", "等等喵，我核对一下！"],
+        PersonaTone::GlmFox => &["正在查证，稍等一下。", "我先核对公开资料。"],
+        PersonaTone::KimiMoon => &["等我轻轻翻一下资料。", "我去查一下来源。"],
+        PersonaTone::LlamaSleepy => &["唔，我去查一下喔。", "稍等，我翻一下资料。"],
+        PersonaTone::SavageRoast => &["等着，我去核实一下。", "先查清楚再说。"],
+        PersonaTone::ThanosBro => &["哥们儿，我去查一下。", "等我核对一下消息。"],
+        PersonaTone::Custom => &["我去网上查一下。", "稍等，我核对一下。"],
+    }
+}
+
 fn builtin_thinking_fillers(tone: &PersonaTone) -> &'static [&'static str] {
     match tone {
         PersonaTone::SavageRoast => &["哈？等我一秒。", "啧，让我看看。", "烦死了，帮你看。"],
@@ -444,7 +462,8 @@ fn pick_sample_line_with_manifest(
 /// Collect all deduplicated fixed lines for a persona's 0ms persistent TTS prewarmer.
 pub fn collect_prewarm_lines(tone: &PersonaTone) -> Vec<String> {
     if *tone == PersonaTone::Custom {
-        return Vec::new();
+        // Custom profiles have no fixed audition/death script, but web feedback is shared.
+        return builtin_web_search_fillers(tone).iter().map(|line| (*line).to_string()).collect();
     }
     let mut lines = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -515,6 +534,9 @@ pub fn collect_prewarm_lines(tone: &PersonaTone) -> Vec<String> {
     }
 
     for s in builtin_rune_recovery_lines(tone) {
+        push_unique(s);
+    }
+    for s in builtin_web_search_fillers(tone) {
         push_unique(s);
     }
     for s in builtin_low_hp_lines(tone) {
@@ -589,6 +611,14 @@ impl TeaseEngine {
         let pool = builtin_thinking_fillers(tone);
         let idx = self.last_filler_idx.map_or(0, |i| (i + 1) % pool.len());
         self.last_filler_idx = Some(idx);
+        pool[idx].to_string()
+    }
+
+    /// Pick optional web-search feedback; every line participates in persistent prewarming.
+    pub fn pick_web_search_filler(&mut self, tone: &PersonaTone) -> String {
+        let pool = builtin_web_search_fillers(tone);
+        let idx = self.last_web_filler_idx.map_or(0, |i| (i + 1) % pool.len());
+        self.last_web_filler_idx = Some(idx);
         pool[idx].to_string()
     }
 
@@ -723,6 +753,25 @@ pub fn format_proactive_threat_alert(tone: &PersonaTone, threat: &NearbyThreatIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_search_fillers_rotate_and_are_prewarmed_for_every_persona() {
+        for tone in [PersonaTone::PureTool, PersonaTone::TsundereTease, PersonaTone::GentleBuddy,
+            PersonaTone::ClaudeGentle, PersonaTone::QwenLively, PersonaTone::GeminiQuirky,
+            PersonaTone::GlmFox, PersonaTone::KimiMoon, PersonaTone::LlamaSleepy,
+            PersonaTone::SavageRoast, PersonaTone::ThanosBro, PersonaTone::Custom] {
+            let mut engine = TeaseEngine::default();
+            let first = engine.pick_web_search_filler(&tone);
+            let second = engine.pick_web_search_filler(&tone);
+            assert_ne!(first, second);
+            assert_eq!(engine.pick_web_search_filler(&tone), first);
+            let prewarm = collect_prewarm_lines(&tone);
+            for line in [first, second] {
+                assert!((5..=16).contains(&line.chars().count()), "{tone:?}: {line}");
+                assert!(prewarm.contains(&line));
+            }
+        }
+    }
 
     #[test]
     fn idle_banter_rotates_without_repeat() {

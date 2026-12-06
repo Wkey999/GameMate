@@ -14,6 +14,7 @@ use crate::secrets::replace_file;
 const CONTEXT_TURNS: usize = 4;
 const CASUAL_CONTEXT_TURNS: usize = 8;
 const CASUAL_CONTEXT_CHARS: usize = 6_000;
+pub(crate) const WEB_CONTEXT_TTL_MS: u64 = 10 * 60 * 1_000;
 const STORED_TURNS: usize = 120;
 const STORED_TEXT_CHARS: usize = 3_000;
 const ARCHIVE_LIMIT: usize = 3;
@@ -118,23 +119,33 @@ impl ConversationMemory {
     }
 
     pub(crate) fn casual_history(&self, scope: &ConversationScope) -> Vec<ChatTurn> {
-        let mut context: Vec<_> = self.casual_turns(scope)
-            .map(|turn| ChatTurn { user: turn.question.clone(), assistant: turn.answer.clone() })
+        self.casual_history_at(scope, epoch_ms())
+    }
+
+    fn casual_history_at(&self, scope: &ConversationScope, now_ms: u64) -> Vec<ChatTurn> {
+        let mut context: Vec<_> = self.casual_turns(scope, now_ms)
+            .map(|turn| ChatTurn { user: turn.question.clone(), assistant: contextual_answer(turn) })
             .collect();
         context.reverse();
         context
     }
 
-    fn casual_turns<'a>(&'a self, scope: &'a ConversationScope) -> impl Iterator<Item = &'a SavedTurn> {
+    fn casual_turns<'a>(&'a self, scope: &'a ConversationScope, now_ms: u64) -> impl Iterator<Item = &'a SavedTurn> {
         let mut remaining = CASUAL_CONTEXT_CHARS;
+        let mut web_turns = 0;
         self.turns.iter().rev()
             .filter(move |turn| turn.topic == self.active_topic && turn.scope.tone == scope.tone
-                && turn.casual.unwrap_or(&turn.scope == scope)
+                && (turn.casual.unwrap_or(&turn.scope == scope) || !turn.news_references.is_empty())
                 && !turn.requires_live_context && !turn.refused
-                && turn.news_references.is_empty())
+                && (turn.news_references.is_empty() || (&turn.scope == scope && fresh_web_turn(turn, now_ms))))
+            .filter(move |turn| {
+                if turn.news_references.is_empty() { return true; }
+                web_turns += 1;
+                web_turns <= 2
+            })
             .take(CASUAL_CONTEXT_TURNS)
             .take_while(move |turn| {
-                let size = turn.question.chars().count() + turn.answer.chars().count();
+                let size = turn.question.chars().count() + contextual_answer(turn).chars().count();
                 if size > remaining {
                     return false;
                 }
@@ -145,15 +156,27 @@ impl ConversationMemory {
 
     /// Narrative pronouns must not revive a named character from an old saved conversation.
     pub(crate) fn history_since(&self, scope: &ConversationScope, since_ms: u64) -> Vec<ChatTurn> {
+        let now_ms = epoch_ms();
+        let mut web_turns = 0;
         let mut context: Vec<_> = self
             .turns
             .iter()
             .rev()
             .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope) && turn.timestamp_ms >= since_ms)
+            .filter(|turn| {
+                if turn.news_references.is_empty() { return true; }
+                // Built-in, cited lore uses fetched_at=0 and keeps its existing scoped history
+                // protocol. It is not a newly fetched web answer and cannot seed web follow-ups.
+                if turn.news_references.iter().all(|source| source.cached && source.fetched_at == 0) {
+                    return true;
+                }
+                web_turns += 1;
+                web_turns <= 2 && fresh_web_turn(turn, now_ms)
+            })
             .take(CONTEXT_TURNS)
             .map(|turn| ChatTurn {
                 user: turn.question.clone(),
-                assistant: turn.answer.clone(),
+                assistant: contextual_answer(turn),
             })
             .collect();
         context.reverse();
@@ -166,7 +189,20 @@ impl ConversationMemory {
             .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope))
             .take(CONTEXT_TURNS)
             .count()
-            .max(self.casual_turns(scope).count())
+            .max(self.casual_turns(scope, epoch_ms()).count())
+    }
+
+    /// Follow-up resolution may inspect only the last two turns, in this topic and scope.
+    pub(crate) fn recent_web_context(&self, scope: &ConversationScope, now_ms: u64)
+        -> Vec<(ChatTurn, Vec<NewsReference>)> {
+        let mut turns: Vec<_> = self.turns.iter().rev()
+            .filter(|turn| turn.topic == self.active_topic && &turn.scope == scope)
+            .take(2)
+            .filter(|turn| !turn.requires_live_context && !turn.refused && fresh_web_turn(turn, now_ms))
+            .map(|turn| (ChatTurn { user: turn.question.clone(), assistant: contextual_answer(turn) }, turn.news_references.clone()))
+            .collect();
+        turns.reverse();
+        turns
     }
 
     /// Only scoped, recent turns with attached citations can supply reusable factual evidence.
@@ -408,9 +444,103 @@ impl SavedTurn {
     }
 }
 
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis() as u64
+}
+
+fn fresh_web_turn(turn: &SavedTurn, now_ms: u64) -> bool {
+    !turn.news_references.is_empty()
+        && turn.news_references.iter().any(|source| source.fetched_at != 0)
+        && turn.timestamp_ms <= now_ms
+        && now_ms - turn.timestamp_ms < WEB_CONTEXT_TTL_MS
+        && turn.news_references.iter().all(|source| {
+            if source.fetched_at == 0 { return source.cached; }
+            let fetched_ms = source.fetched_at.saturating_mul(1_000);
+            source.fetched_at != 0 && fetched_ms <= now_ms && now_ms - fetched_ms < WEB_CONTEXT_TTL_MS
+        })
+}
+
+fn contextual_answer(turn: &SavedTurn) -> String {
+    if turn.news_references.is_empty() { return turn.answer.clone(); }
+    let sources: Vec<_> = turn.news_references.iter().map(|source| format!(
+        "{} | {} | {} | 发布={} | 抓取时间={}秒 | {} | {}", source.source, source.title, source.url,
+        source.published_date, source.fetched_at, if source.cached { "缓存" } else { "当轮查证" },
+        if source.official { "官方" } else { "公开资料" })).collect();
+    format!("{}\n[带来源历史，仅供追问；联网资料限十分钟，本地引用未标抓取时间，不代表游戏实时或存档事实]\n{}",
+        turn.answer, sources.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn web_turn(scope: &ConversationScope, n: u64, at: u64) -> SavedTurn {
+        SavedTurn {
+            topic: 0, scope: scope.clone(), id: format!("web-{n}"), timestamp_ms: at,
+            question: format!("大学 {n}"), answer: format!("公开资料 {n}"), refused: false,
+            news_references: vec![NewsReference {
+                title: "学校官网".into(), source: "离线来源".into(), url: "https://example.org/university".into(),
+                published_date: "2026-12-06".into(), official: true, cached: true, fetched_at: at / 1_000,
+            }], requires_live_context: false, casual: Some(false), live_context_available: true,
+        }
+    }
+
+    #[test]
+    fn casual_web_context_keeps_two_cited_turns_with_source_times_and_local_chat() {
+        let scope = ConversationScope::new(&PersonaTone::PureTool, &GameAttachStatus::NoGame);
+        let now = 1_000_000;
+        let mut memory = ConversationMemory::default();
+        memory.turns = (0..3).map(|n| web_turn(&scope, n, now - 1_000)).collect();
+        let mut chat = web_turn(&scope, 9, now);
+        chat.news_references.clear(); chat.casual = Some(true); chat.answer = "今天累了".into();
+        memory.turns.push(chat);
+        let history = memory.casual_history_at(&scope, now);
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].user, "大学 1");
+        assert_eq!(history[2].assistant, "今天累了");
+        for turn in &history[..2] {
+            for text in ["学校官网", "离线来源", "https://example.org/university", "2026-12-06",
+                "抓取时间=999秒", "缓存", "不代表游戏实时或存档事实"] {
+                assert!(turn.assistant.contains(text), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn web_context_expires_by_original_fetch_time_without_renewing_on_cached_answer() {
+        let scope = ConversationScope::new(&PersonaTone::PureTool, &GameAttachStatus::NoGame);
+        let at = 1_000_000;
+        let mut memory = ConversationMemory::default();
+        memory.turns.push(web_turn(&scope, 1, at));
+        assert_eq!(memory.recent_web_context(&scope, at + WEB_CONTEXT_TTL_MS - 1).len(), 1);
+        assert!(memory.casual_history_at(&scope, at + WEB_CONTEXT_TTL_MS).is_empty());
+        memory.turns[0].timestamp_ms = at + WEB_CONTEXT_TTL_MS;
+        assert!(memory.recent_web_context(&scope, at + WEB_CONTEXT_TTL_MS).is_empty());
+        memory.turns[0].news_references[0].fetched_at = 0;
+        assert!(memory.casual_history_at(&scope, at + WEB_CONTEXT_TTL_MS).is_empty());
+    }
+
+    #[test]
+    fn web_context_respects_topics_personas_game_scope_and_live_fact_boundary() {
+        let scope = ConversationScope::new(&PersonaTone::PureTool, &GameAttachStatus::NoGame);
+        let game = ConversationScope::new(&PersonaTone::PureTool, &GameAttachStatus::Attached {
+            game_id: "elden_ring".into(), display_name: "法环".into(), save_tier: "T0".into(),
+        });
+        let other = ConversationScope::new(&PersonaTone::GentleBuddy, &GameAttachStatus::NoGame);
+        let at = 1_000_000;
+        let mut memory = ConversationMemory::default();
+        memory.turns.push(web_turn(&scope, 1, at));
+        assert!(memory.casual_history_at(&game, at).is_empty());
+        assert!(memory.casual_history_at(&other, at).is_empty());
+        memory.turns[0].requires_live_context = true;
+        assert!(memory.casual_history_at(&scope, at).is_empty());
+        assert!(memory.recent_web_context(&scope, at).is_empty());
+        memory.turns[0].requires_live_context = false;
+        memory.switch_topic(None).unwrap();
+        assert!(memory.casual_history_at(&scope, at).is_empty());
+        assert!(memory.recent_web_context(&scope, at).is_empty());
+    }
 
     #[test]
     fn casual_history_keeps_six_turns_across_games_and_respects_context_limits() {

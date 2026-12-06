@@ -95,6 +95,7 @@ enum PlayerMsg {
     },
     StopBgmFade { bgm_gen: u64 },
     StopBgm,
+    StopGeneration { play_gen: u64, reply_tx: Sender<()> },
     Stop,
     Shutdown,
 }
@@ -173,6 +174,22 @@ impl TtsHandle {
 
     pub(crate) fn playback_generation(&self) -> u64 {
         self.active_gen.load(Ordering::SeqCst)
+    }
+
+    /// Reserve one cancellable file playback without letting a late task take a newer owner.
+    pub(crate) fn claim_playback(&self, expected: u64) -> Option<u64> {
+        self.active_gen.compare_exchange(expected, expected.wrapping_add(1),
+            Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| expected.wrapping_add(1))
+    }
+
+    pub(crate) fn stop_generation(&self, play_gen: u64) -> mpsc::Receiver<()> {
+        // Invalidate queued playback first. The player also checks its actual owner, so a
+        // delayed stop cannot close a newer file or SAPI voice already on the player thread.
+        let _ = self.active_gen.compare_exchange(play_gen, play_gen.wrapping_add(1),
+            Ordering::SeqCst, Ordering::SeqCst);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let _ = self.tx.send(PlayerMsg::StopGeneration { play_gen, reply_tx });
+        reply_rx
     }
 
     pub fn synthesize_and_play(&self, req: TtsSpeakRequest) -> TtsPlayOutcome {
@@ -1206,6 +1223,11 @@ fn find_existing_persistent_cache(
     req: &TtsSpeakRequest,
 ) -> Option<(PathBuf, bool, String, String)> {
     let dir = tts_persistent_dir().ok()?;
+    find_existing_persistent_cache_in(&dir, cleaned_text, req)
+}
+
+fn find_existing_persistent_cache_in(dir: &Path, cleaned_text: &str, req: &TtsSpeakRequest)
+    -> Option<(PathBuf, bool, String, String)> {
     let (eff_prov, pid, fp, default_wav) = effective_cache_identity(req);
     for is_wav in [default_wav, !default_wav] {
         let name = persistent_cache_filename(&eff_prov, &pid, &fp, cleaned_text, is_wav);
@@ -1225,6 +1247,23 @@ pub fn has_persistent_cache_hit(req: &TtsSpeakRequest) -> bool {
         return false;
     }
     find_existing_persistent_cache(&cleaned, req).is_some()
+}
+
+/// Cache-only preparation for optional feedback. Never synthesizes or falls back to a network.
+pub(crate) fn prepare_cached_tts_audio(req: &TtsSpeakRequest) -> Option<PreparedTtsAudio> {
+    prepare_cached_tts_audio_in(req, &tts_persistent_dir().ok()?)
+}
+
+fn prepare_cached_tts_audio_in(req: &TtsSpeakRequest, dir: &Path) -> Option<PreparedTtsAudio> {
+    let cleaned = format_text_for_tts_backend(&req.text, &req.provider, &req.model);
+    if cleaned.is_empty() { return None; }
+    let (path, is_wav, engine_label, voice_used) = find_existing_persistent_cache_in(dir, &cleaned, req)?;
+    Some(PreparedTtsAudio {
+        path: Some(path), is_wav, engine_label, voice_used, persistent: true,
+        fallback_est_ms: 0,
+        // Failed optional feedback must not start an uncached SAPI fallback.
+        cleaned_text: String::new(), fallback_reason: None,
+    })
 }
 
 fn promote_to_persistent_cache(
@@ -1889,6 +1928,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
         };
 
         let mut fade: Option<BgmFade> = None;
+        let mut playing_generation = None;
         let mut bgm_volume = 0;
         // Channel messages wake immediately: no sleep on the Stop or StopBgm path.
         loop {
@@ -1938,6 +1978,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                         continue;
                     }
                     stop_tts_only();
+                    playing_generation = Some(play_gen);
                     let res = mci_play_file(&path, is_wav).map(|duration| (duration, Instant::now()));
                     let _ = reply_tx.send(res);
                 }
@@ -1946,6 +1987,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                         continue;
                     }
                     stop_tts_only();
+                    playing_generation = Some(play_gen);
                     if let Some(ref v) = voice {
                         let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
                         if v.Speak(PCWSTR(utf16.as_ptr()), sapi_flags, None).is_ok() {
@@ -1979,7 +2021,15 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                     bgm_volume = 0;
                     mci_stop_and_close_bgm();
                 }
+                PlayerMsg::StopGeneration { play_gen, reply_tx } => {
+                    if playing_generation == Some(play_gen) {
+                        stop_tts_only();
+                        playing_generation = None;
+                    }
+                    let _ = reply_tx.send(());
+                }
                 PlayerMsg::Stop => {
+                    playing_generation = None;
                     fade = None;
                     bgm_volume = 0;
                     stop_all();
@@ -2002,6 +2052,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
 fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _bgm_gen: Arc<AtomicU64>) {
     while let Ok(msg) = rx.recv() {
         match msg {
+            PlayerMsg::StopGeneration { reply_tx, .. } => { let _ = reply_tx.send(()); }
             PlayerMsg::PlayFile { reply_tx, .. } => {
                 let _ = reply_tx.send(Err("Audio playback is only implemented on Windows".to_string()));
             }
@@ -2014,6 +2065,54 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_cached_feedback_handles_cold_hot_truncated_and_missing_files_offline() {
+        let dir = std::env::temp_dir().join(format!("gamemate-filler-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        let req = TtsSpeakRequest { text: "正在核对来源。".into(), provider: "openai-tts".into(),
+            voice: "alloy".into(), base_url: "http://127.0.0.1:9".into(), model: "offline-fixture".into(),
+            api_key: None, tone: PersonaTone::PureTool, persistent_cache: true };
+        assert!(prepare_cached_tts_audio_in(&req, &dir).is_none());
+        let cleaned = format_text_for_tts_backend(&req.text, &req.provider, &req.model);
+        let (provider, persona, fingerprint, wav) = effective_cache_identity(&req);
+        let path = dir.join(persistent_cache_filename(&provider, &persona, &fingerprint, &cleaned, wav));
+        fs::write(&path, [0; 257]).unwrap();
+        let prepared = prepare_cached_tts_audio_in(&req, &dir).unwrap();
+        assert_eq!(prepared.path.as_ref(), Some(&path));
+        assert!(prepared.persistent);
+        assert!(prepared.cleaned_text.is_empty(), "failed feedback cannot speak an uncached fallback");
+        fs::write(&path, [0; 10]).unwrap();
+        assert!(prepare_cached_tts_audio_in(&req, &dir).is_none());
+        fs::remove_file(&path).unwrap();
+        assert!(prepare_cached_tts_audio_in(&req, &dir).is_none());
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn owned_feedback_cancellation_invalidates_late_play_without_taking_a_new_owner() {
+        let (tx, rx) = mpsc::channel();
+        let tts = TtsHandle { tx, active_gen: Arc::new(AtomicU64::new(0)),
+            bgm_gen: Arc::new(AtomicU64::new(0)), join_handle: None };
+        let filler = tts.claim_playback(0).unwrap();
+        assert!(tts.claim_playback(0).is_none());
+        let _ = tts.stop_generation(filler);
+        let body = tts.claim_playback(tts.playback_generation()).unwrap();
+        let _ = tts.stop_generation(filler);
+        assert_eq!(tts.playback_generation(), body);
+        // Late file work is rejected before touching the player or SAPI.
+        let outcome = tts.play_prepared_audio(PreparedTtsAudio {
+            path: Some(PathBuf::from("missing-offline-filler.wav")), is_wav: true,
+            engine_label: "fixture".into(), voice_used: "fixture".into(), persistent: true,
+            fallback_est_ms: 0, cleaned_text: String::new(), fallback_reason: None,
+        }, Some(filler));
+        assert!(outcome.playback_started_at.is_none());
+        for _ in 0..2 {
+            assert!(matches!(rx.try_recv().unwrap(), PlayerMsg::StopGeneration { play_gen, .. } if play_gen == filler));
+        }
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn evidence_tags_are_spoken_naturally_only_in_the_synthesis_copy() {

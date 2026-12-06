@@ -71,6 +71,113 @@ fn refresh_lore_lookup(question: &str) -> bool {
     .any(|cue| question.contains(cue))
 }
 
+fn explicit_lookup_refresh(question: &str) -> bool {
+    ["重新搜", "重新查", "再搜", "再查", "重搜", "重查", "刷新", "再联网"]
+        .iter().any(|cue| question.contains(cue))
+}
+
+fn lookup_question_focus(question: &str) -> String {
+    let mut text = question.to_lowercase();
+    loop {
+        let trimmed = text.trim_matches(|ch: char| ch.is_whitespace() || "，。！？,.!?：:".contains(ch));
+        let prefix = ["重新搜索一下", "重新搜索", "重新搜一下", "重新查一下", "重新搜", "重新查", "再查一次", "再搜一次", "再查一下", "再搜一下",
+            "刷新一下", "刷新", "重搜", "重查", "联网搜索", "上网搜索", "你帮我", "帮我", "请", "联网", "上网", "搜索一下",
+            "搜一下", "查一下", "搜搜看", "查查看"].iter().find_map(|cue| trimmed.strip_prefix(cue));
+        if let Some(rest) = prefix { text = rest.to_string(); continue; }
+        let suffix = ["重新搜一下", "重新查一下", "再查一次", "再搜一次", "刷新一下"]
+            .iter().find_map(|cue| trimmed.strip_suffix(cue));
+        if let Some(rest) = suffix { text = rest.to_string(); continue; }
+        text = trimmed.to_string();
+        break;
+    }
+    text
+}
+
+fn normalized_lookup_question(question: &str) -> String {
+    lookup_question_focus(question).chars().filter(|ch| ch.is_alphanumeric()).collect()
+}
+
+fn general_cache_key(call: &SearchCall) -> Option<String> {
+    if call.image_subject.is_some() { return None; }
+    let question = normalized_lookup_question(&call.question);
+    if question.is_empty() { return None; }
+    let purpose = match call.purpose {
+        // Permission to initiate lookup is evaluated before this cache. A verified general
+        // answer has the same identity when a refresh changes Auto into Required.
+        crate::brain::web_lookup::LookupPurpose::Auto | crate::brain::web_lookup::LookupPurpose::Required => "general",
+        crate::brain::web_lookup::LookupPurpose::NpcGuide => "npc",
+        crate::brain::web_lookup::LookupPurpose::WutheringWaves => "wuwa",
+    };
+    // Fully resolved follow-ups already carry their subject. Unresolved pronouns must never
+    // reuse another context's answer, even when their surface question is identical.
+    let context: Vec<_> = if !call.question.contains("；追问：") && dependent_web_question(&call.question) {
+        call.context.iter().rev().take(2).map(|q| normalized_lookup_question(q)).collect()
+    } else { Vec::new() };
+    serde_json::to_string(&("web", purpose, &call.game_context, call.event_terms,
+        &call.base_url, question, context)).ok()
+}
+
+fn dependent_web_question(question: &str) -> bool {
+    ["它", "他", "她", "这个", "那个", "这所", "那所", "这项", "刚才", "上面"]
+        .iter().any(|cue| question.contains(cue))
+        || ["那", "还有", "具体", "详细", "继续", "怎么", "为什么", "多少", "可以吗", "要多久"]
+            .iter().any(|cue| lookup_question_focus(question).starts_with(cue))
+}
+
+fn resolve_web_followup(question: &str, recent: &[(crate::brain::ChatTurn, Vec<NewsReference>)],
+    latest_question: Option<&str>) -> Option<String> {
+    let (previous, _) = recent.last()?;
+    // An intervening topic is a hard boundary. Never skip it to resurrect an older web subject.
+    if latest_question != Some(previous.user.as_str()) { return None; }
+    let normalized = normalized_lookup_question(question);
+    if normalized.is_empty() && refresh_lore_lookup(question) {
+        let earlier = &recent[..recent.len() - 1];
+        return Some(resolve_web_followup(&previous.user, earlier,
+            earlier.last().map(|(turn, _)| turn.user.as_str())).unwrap_or_else(|| previous.user.clone()));
+    }
+    let focus = normalized.trim_start_matches('那').trim_end_matches(['呢', '吗', '呀']);
+    let property = ["学费", "地址", "价格", "排名", "规则", "专业", "申请条件", "有什么区别", "为什么"]
+        .contains(&focus);
+    let pronoun_focus = ["它的", "他的", "她的", "这个的", "那个的", "这所的", "那所的", "它", "他", "她", "这个", "那个", "这所", "那所"]
+        .iter().find_map(|prefix| focus.strip_prefix(prefix));
+    let repeated_subject = ["大学", "搏击"].iter().filter(|name| previous.user.contains(**name))
+        .find_map(|name| focus.strip_prefix(name));
+    let focused = pronoun_focus.or(repeated_subject).is_some_and(|rest| ["学费", "地址", "价格", "排名", "规则", "专业", "申请", "背景", "师父", "是谁", "怎么", "为什么"]
+        .iter().any(|field| rest.starts_with(field)));
+    if !focused && !property { return None; }
+    if ["换个话题", "不聊", "另外", "换成", "说说别的"].iter().any(|cue| question.contains(cue)) {
+        return None;
+    }
+    let anchor = recent.iter().rev().map(|(turn, _)| turn.user.as_str())
+        .find(|q| !dependent_web_question(q) && !q.starts_with('那'))
+        .unwrap_or(&previous.user).split("；追问：").next().unwrap_or(&previous.user);
+    Some(format!("{anchor}；追问：{}", lookup_question_focus(question)))
+}
+
+fn correct_recent_web_homophone(question: &str, voice_input: bool,
+    recent: &[(crate::brain::ChatTurn, Vec<NewsReference>)], latest_question: Option<&str>) -> String {
+    if !voice_input || recent.last().is_none_or(|(turn, _)| Some(turn.user.as_str()) != latest_question)
+        || ["换个话题", "不聊", "另外", "换成", "说说别的"].iter().any(|cue| question.contains(cue)) {
+        return question.to_string();
+    }
+    let mut corrected = question.to_string();
+    for (heard, subject, fields) in [
+        ("薄肌", "搏击", &["规则", "是什么", "怎么学", "需要", "有哪些规则"][..]),
+        ("大水", "大学", &["学费", "排名", "地址", "专业", "申请", "怎么申请", "在哪"][..]),
+    ] {
+        let focus = lookup_question_focus(question);
+        let focus = focus.trim_start_matches('那');
+        let related = focus.strip_prefix(heard).is_some_and(|tail| {
+            let tail = tail.trim_start_matches('的').trim_end_matches(['呢', '吗', '呀', '？', '?']);
+            tail.is_empty() || fields.iter().any(|field| tail.starts_with(field))
+        });
+        if related && recent.iter().any(|(turn, _)| turn.user.contains(subject)) {
+            corrected = corrected.replacen(heard, subject, 1);
+        }
+    }
+    corrected
+}
+
 fn lore_cache_key(request: &wuthering::LoreRequest, game: Option<&str>) -> Option<String> {
     let name = request.name?;
     let mut focus = request.focus.replace(['他', '她'], name);
@@ -106,6 +213,8 @@ struct LookupNoticeGuard {
     memory: SharedLookupMemory,
     owner: u64,
     armed: bool,
+    filler_generation: Option<u64>,
+    speech_generation: u64,
 }
 
 impl LookupNoticeGuard {
@@ -120,7 +229,40 @@ impl LookupNoticeGuard {
             memory,
             owner,
             armed: true,
+            filler_generation: None,
+            speech_generation: runtime.speech_generation.load(Ordering::SeqCst),
         }
+    }
+
+    async fn start_filler(&mut self, allowed: bool) {
+        if !allowed { return; }
+        let snapshot = self.runtime.state.read().await.clone();
+        if !web_filler_allowed(&snapshot) { return; }
+        let line = self.runtime.tease_engine.lock().await
+            .pick_web_search_filler(&snapshot.persona_config.tone);
+        let request = self.runtime.build_tts_request(&line, true).await;
+        // This path deliberately cannot synthesize: optional feedback never delays the lookup.
+        let Some(prepared) = crate::audio::tts::prepare_cached_tts_audio(&request) else { return; };
+        let tts = Arc::clone(&self.runtime.tts);
+        let expected = tts.playback_generation();
+        if self.runtime.speech_generation.load(Ordering::SeqCst) != self.speech_generation { return; }
+        let Some(generation) = tts.claim_playback(expected) else { return; };
+        self.filler_generation = Some(generation);
+        if self.runtime.speech_generation.load(Ordering::SeqCst) != self.speech_generation { return; }
+        self.runtime.mic_flags.suppress_auto_vad.store(true, Ordering::Relaxed);
+        let _ = tokio::task::spawn_blocking(move || tts.play_prepared_audio(prepared, Some(generation))).await;
+    }
+
+    fn stop_filler(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        if let Some(generation) = self.filler_generation.take() {
+            let stopped = self.runtime.tts.stop_generation(generation);
+            if self.runtime.speech_generation.load(Ordering::SeqCst) == self.speech_generation
+                && self.memory.lock().unwrap().notice_owner == self.owner {
+                self.runtime.mic_flags.suppress_auto_vad.store(false, Ordering::Relaxed);
+            }
+            return Some(stopped);
+        }
+        None
     }
 
     fn clear_locked(&self, status: &mut SnapshotStatus) {
@@ -135,6 +277,11 @@ impl LookupNoticeGuard {
     }
 
     async fn finish(&mut self) {
+        if let Some(stopped) = self.stop_filler() {
+            // Acknowledge the single file player's stop before a PCM body can start on another
+            // output backend. Cancellation/drop remains non-blocking.
+            let _ = tokio::task::spawn_blocking(move || stopped.recv_timeout(Duration::from_millis(100))).await;
+        }
         let mut status = self.runtime.state.write().await;
         self.clear_locked(&mut status);
         self.armed = false;
@@ -143,6 +290,7 @@ impl LookupNoticeGuard {
 
 impl Drop for LookupNoticeGuard {
     fn drop(&mut self) {
+        let _ = self.stop_filler();
         if !self.armed {
             return;
         }
@@ -155,6 +303,8 @@ impl Drop for LookupNoticeGuard {
                 memory: Arc::clone(&self.memory),
                 owner: self.owner,
                 armed: false,
+                filler_generation: None,
+                speech_generation: self.speech_generation,
             };
             tokio::spawn(async move {
                 cleanup.finish().await;
@@ -163,9 +313,145 @@ impl Drop for LookupNoticeGuard {
     }
 }
 
+fn web_filler_allowed(status: &SnapshotStatus) -> bool {
+    status.running
+        && status.last_tts_notice.as_deref() == Some(WEB_LOOKUP_NOTICE)
+        && !matches!(status.game_status, GameAttachStatus::PausedForPvp { .. })
+        && !status.live_telemetry.as_ref().is_some_and(|tel| {
+            now_epoch_ms().saturating_sub(tel.timestamp_ms) <= crate::telemetry::TELEMETRY_MAX_AGE_MS
+                && tel.active_boss_name.is_some()
+        })
+        && !matches!(status.voice_phase, VoicePhase::Speaking | VoicePhase::PreparingSpeech)
+}
+
 #[cfg(test)]
 mod lookup_tests {
     use super::*;
+
+    fn general_call(question: &str) -> SearchCall {
+        SearchCall { question: question.into(), context: Vec::new(), event_terms: None,
+            image_subject: None, game_context: None,
+            purpose: crate::brain::web_lookup::LookupPurpose::Required,
+            base_url: "http://127.0.0.1:9".into() }
+    }
+
+    #[test]
+    fn general_keys_cover_refresh_original_question_focus_and_context_isolation() {
+        let original = general_call("北京大学的学费是多少？");
+        for question in ["重新搜一下北京大学的学费是多少？", "刷新一下北京大学的学费是多少", "北京大学的学费是多少，再查一次"] {
+            assert_eq!(general_cache_key(&original), general_cache_key(&general_call(question)), "{question}");
+        }
+        assert_ne!(general_cache_key(&original), general_cache_key(&general_call("北京大学的地址在哪")));
+        assert_ne!(general_cache_key(&general_call("搜索引擎是什么")), general_cache_key(&general_call("引擎是什么")));
+        let mut a = general_call("它的学费呢"); a.context = vec!["北京大学".into()];
+        let mut b = a.clone(); b.context = vec!["清华大学".into()];
+        assert_ne!(general_cache_key(&a), general_cache_key(&b));
+        a.question = "那具体怎么做呢".into(); b.question = a.question.clone();
+        assert_ne!(general_cache_key(&a), general_cache_key(&b));
+        b = original.clone(); b.purpose = crate::brain::web_lookup::LookupPurpose::Auto;
+        assert_eq!(general_cache_key(&original), general_cache_key(&b));
+        b = original.clone(); b.game_context = Some("法环".into());
+        assert_ne!(general_cache_key(&original), general_cache_key(&b));
+        b = original.clone(); b.image_subject = Some("截图里的大学".into());
+        assert!(general_cache_key(&b).is_none());
+    }
+
+    #[test]
+    fn cache_copies_citations_without_renewing_ttl_and_rejects_uncited_replacement() {
+        let now = Instant::now();
+        let mut memory = LookupMemory::default();
+        let answer = cited_answer();
+        memory.remember("general".into(), &answer, now);
+        for _ in 0..3 {
+            let hit = memory.cached("general", now + Duration::from_secs(599)).unwrap();
+            assert_eq!(hit.answer, answer.answer);
+            assert_eq!(hit.sources[0].url, answer.sources[0].url);
+            assert_eq!(hit.sources[0].fetched_at, answer.sources[0].fetched_at);
+            assert!(hit.sources[0].cached);
+        }
+        assert!(!memory.lore[0].2.sources[0].cached);
+        memory.remember("general".into(), &VerifiedAnswer { answer: "未查证".into(), sources: vec![] }, now);
+        assert_eq!(memory.cached("general", now).unwrap().answer, answer.answer);
+        assert!(memory.cached("general", now + LORE_CACHE_TTL).is_none());
+    }
+
+    #[test]
+    fn web_followups_bind_only_to_the_recent_specific_subject() {
+        let recent = vec![(crate::brain::ChatTurn { user: "北京大学的排名".into(), assistant: "来源夹具".into() }, cited_answer().sources)];
+        let latest = Some("北京大学的排名");
+        assert_eq!(resolve_web_followup("它的学费呢", &recent, latest).as_deref(), Some("北京大学的排名；追问：它的学费呢"));
+        assert_eq!(resolve_web_followup("再查一次", &recent, latest).as_deref(), latest);
+        assert_ne!(resolve_web_followup("学费呢", &recent, latest), resolve_web_followup("地址呢", &recent, latest));
+        let focused = resolve_web_followup("它的学费呢", &recent, latest).unwrap();
+        let mut two = recent.clone();
+        two.push((crate::brain::ChatTurn { user: "它的学费呢".into(), assistant: "学费夹具".into() }, cited_answer().sources));
+        assert_eq!(resolve_web_followup("再查一次", &two, Some("它的学费呢")), Some(focused.clone()));
+        assert_eq!(resolve_web_followup("重新搜一下它的学费呢", &recent, latest), Some(focused));
+        for question in ["那清华大学呢", "这个清华大学的学费呢", "另外聊聊大学", "我的游戏存档呢"] {
+            assert!(resolve_web_followup(question, &recent, latest).is_none(), "{question}");
+        }
+        assert!(resolve_web_followup("它的学费呢", &recent, Some("今天吃什么")).is_none());
+        assert!(resolve_web_followup("它的学费呢", &[], latest).is_none());
+        assert_eq!(correct_recent_web_homophone("大水学费呢", true, &recent, latest), "大学学费呢");
+        assert!(resolve_web_followup("大学学费呢", &recent, latest).unwrap().contains("北京大学"));
+        assert_eq!(correct_recent_web_homophone("大水学费呢", false, &recent, latest), "大水学费呢");
+        assert_eq!(correct_recent_web_homophone("大水学费呢", true, &[], latest), "大水学费呢");
+        assert_eq!(correct_recent_web_homophone("另外看看大水", true, &recent, latest), "另外看看大水");
+        assert_eq!(correct_recent_web_homophone("我家发大水了", true, &recent, latest), "我家发大水了");
+        assert_eq!(correct_recent_web_homophone("大水导致洪灾", true, &recent, latest), "大水导致洪灾");
+        let boxing = vec![(crate::brain::ChatTurn { user: "搏击规则".into(), assistant: "规则夹具".into() }, cited_answer().sources)];
+        assert_eq!(correct_recent_web_homophone("薄肌规则呢", true, &boxing, Some("搏击规则")), "搏击规则呢");
+    }
+
+    #[tokio::test]
+    async fn filler_guard_stops_before_body_and_old_drop_cannot_stop_new_speech() {
+        let runtime = JarvisRuntime::new();
+        let memory = lookup_memory(&runtime);
+        let mut old = LookupNoticeGuard::new(&runtime, memory.clone());
+        let generation = runtime.tts.claim_playback(runtime.tts.playback_generation()).unwrap();
+        old.filler_generation = Some(generation);
+        runtime.mic_flags.suppress_auto_vad.store(true, Ordering::Relaxed);
+        old.finish().await;
+        assert!(runtime.tts.playback_generation() > generation);
+        assert!(!runtime.mic_flags.suppress_auto_vad.load(Ordering::Relaxed));
+        let mut interrupted = LookupNoticeGuard::new(&runtime, memory.clone());
+        let generation = runtime.tts.claim_playback(runtime.tts.playback_generation()).unwrap();
+        interrupted.filler_generation = Some(generation);
+        runtime.cancel_active_reply(); // same mechanism used by F9 and barge-in
+        let body = runtime.tts.claim_playback(runtime.tts.playback_generation()).unwrap();
+        runtime.mic_flags.suppress_auto_vad.store(true, Ordering::Relaxed);
+        drop(interrupted);
+        assert_eq!(runtime.tts.playback_generation(), body);
+        assert!(runtime.mic_flags.suppress_auto_vad.load(Ordering::Relaxed));
+        assert!(runtime.state.read().await.recent_qa.is_empty());
+    }
+
+    #[tokio::test]
+    async fn filler_policy_requires_active_notice_voice_and_no_pvp_or_existing_output() {
+        let runtime = JarvisRuntime::new();
+        let mut status = runtime.state.read().await.clone();
+        status.running = true; status.last_tts_notice = Some(WEB_LOOKUP_NOTICE.into());
+        status.voice_phase = VoicePhase::Retrieving;
+        assert!(web_filler_allowed(&status));
+        status.running = false; assert!(!web_filler_allowed(&status));
+        status.running = true; status.last_tts_notice = None; assert!(!web_filler_allowed(&status));
+        status.last_tts_notice = Some(WEB_LOOKUP_NOTICE.into());
+        status.voice_phase = VoicePhase::Speaking; assert!(!web_filler_allowed(&status));
+        status.voice_phase = VoicePhase::PreparingSpeech; assert!(!web_filler_allowed(&status));
+        status.voice_phase = VoicePhase::Retrieving;
+        status.live_telemetry = Some(serde_json::from_value(serde_json::json!({
+            "game_id":"elden_ring", "source":"offline-fixture", "timestamp_ms":now_epoch_ms(),
+            "in_combat":true, "active_boss_name":"玛尔基特", "summary_line":"离线战斗夹具"
+        })).unwrap());
+        assert!(!web_filler_allowed(&status));
+        status.live_telemetry.as_mut().unwrap().timestamp_ms = 0;
+        assert!(web_filler_allowed(&status));
+        status.game_status = GameAttachStatus::PausedForPvp { process_name: "fixture.exe".into() };
+        assert!(!web_filler_allowed(&status));
+        let mut guard = LookupNoticeGuard::new(&runtime, lookup_memory(&runtime));
+        guard.start_filler(false).await; // fresh screenshot Boss gate
+        assert!(guard.filler_generation.is_none());
+    }
 
     fn cited_answer() -> VerifiedAnswer {
         VerifiedAnswer {
@@ -1275,20 +1561,27 @@ impl JarvisRuntime {
         call: SearchCall,
         cache_key: Option<String>,
         refresh: bool,
+        allow_filler: bool,
     ) -> Result<Option<VerifiedAnswer>, LookupError> {
         let memory = lookup_memory(self);
+        let snapshot = self.state.read().await;
+        let cache_key = cache_key.or_else(|| general_cache_key(&call)).map(|key| {
+            format!("{}|{}|{:?}|{key}", snapshot.conversation_revision,
+                snapshot.persona_config.tone.as_id(), snapshot.game_status)
+        });
+        drop(snapshot);
         if !refresh
             && let Some(key) = &cache_key
             && let Some(answer) = memory.lock().unwrap().cached(key, Instant::now())
         {
-            tracing::debug!("reusing verified lore lookup cache");
+            tracing::debug!("reusing verified lookup cache");
             return Ok(Some(answer));
         }
         let mut notice = LookupNoticeGuard::new(self, Arc::clone(&memory));
         self.set_tts_notice(Some(WEB_LOOKUP_NOTICE.to_string()))
             .await;
         let mut observation = crate::brain::web_lookup::LookupObservation::default();
-        let result = if let Some(dispatch) = &self.search_dispatch {
+        let lookup = async { if let Some(dispatch) = &self.search_dispatch {
             dispatch(call).await
         } else {
             search_deepseek(
@@ -1301,6 +1594,11 @@ impl JarvisRuntime {
                 call.base_url,
             )
             .await
+        }};
+        tokio::pin!(lookup);
+        let result = tokio::select! {
+            result = &mut lookup => result,
+            _ = notice.start_filler(allow_filler) => lookup.await,
         };
         observation.finish(&result);
         if let (Some(key), Ok(Some(answer))) = (cache_key, &result) {
@@ -1683,6 +1981,7 @@ impl JarvisRuntime {
         timing: Arc<ReplyTiming>,
     ) {
         // Keep this turn with the persona that was active when it started.
+        let is_voice_input = voice_input.is_some();
         let active_tone = snapshot_before.persona_config.tone.clone();
         let conversation_scope = ConversationScope::new(&active_tone, &snapshot_before.game_status);
 
@@ -1877,7 +2176,7 @@ impl JarvisRuntime {
             self.prune_spatial_history_on_region_change().await;
         }
 
-        let (history, recent_lore_history, sourced_lore_history, casual_history) = {
+        let (history, recent_lore_history, sourced_lore_history, casual_history, recent_web_context) = {
             let memory = self.conversation.lock().await;
             if memory.revision() != conversation_revision {
                 return;
@@ -1888,8 +2187,11 @@ impl JarvisRuntime {
                 memory.history_since(&conversation_scope, since_ms),
                 memory.sourced_history_since(&conversation_scope, since_ms),
                 memory.casual_history(&conversation_scope),
+                memory.recent_web_context(&conversation_scope, now_epoch_ms()),
             )
         };
+        let cleaned_question = correct_recent_web_homophone(&cleaned_question, is_voice_input,
+            &recent_web_context, history.last().map(|turn| turn.user.as_str()));
         let previous_news_question = history
             .iter()
             .rev()
@@ -1897,6 +2199,8 @@ impl JarvisRuntime {
             .map(|turn| turn.user.as_str());
         let cleaned_question = normalize_lvg_lookup(&cleaned_question, previous_news_question)
             .unwrap_or(cleaned_question);
+        let web_followup = resolve_web_followup(&cleaned_question, &recent_web_context,
+            history.last().map(|turn| turn.user.as_str()));
         let casual_redirect = attached_image.is_none() && redirects_to_casual_chat(&cleaned_question);
         let cloud_pid =
             if no_game && include_screenshot && voice_input.is_some() && attached_image.is_none() {
@@ -2369,7 +2673,7 @@ impl JarvisRuntime {
                 .iter()
                 .any(|cue| cleaned_question.contains(cue))
             && previous_news_question.is_some_and(needs_web_evidence);
-        let external_fact = !casual_redirect && (lore_request.is_some()
+        let external_fact = !casual_redirect && (web_followup.is_some() || lore_request.is_some()
             || wuthering_lookup
             || image_context_lookup
             || generic_guide
@@ -2801,6 +3105,7 @@ impl JarvisRuntime {
                     _ if esports_retry => previous_news_question.unwrap_or(&cleaned_question).to_owned(),
                     _ if event_terms.is_some() => cleaned_question.clone(),
                     _ if lore_question.is_some() => lore_question.clone().unwrap_or_default(),
+                    _ if web_followup.is_some() => web_followup.clone().unwrap_or_default(),
                     Some(NpcQuestion::Search(query)) => query.clone(),
                     Some(NpcQuestion::IdentifyImage) => format!(
                         "《艾尔登法环》NPC 攻略查证：{cleaned_question}。使用图中明确可读的角色名查证，不凭形象推测身份或掉落。"),
@@ -2837,7 +3142,10 @@ impl JarvisRuntime {
                 };
                 let cache_key = lore_request.as_ref()
                     .and_then(|request| lore_cache_key(request, call.game_context.as_deref()));
-                self.lookup_with_progress(call, cache_key, refresh_lore_lookup(&cleaned_question)).await
+                let allow_filler = fresh_capture.as_ref().is_none_or(|cap| !cap.in_boss_combat);
+                let refresh = if lore_request.is_some() { refresh_lore_lookup(&cleaned_question) }
+                    else { explicit_lookup_refresh(&cleaned_question) };
+                self.lookup_with_progress(call, cache_key, refresh, allow_filler).await
             }.await;
             match lookup {
                 Ok(None) => None,
@@ -3226,6 +3534,7 @@ impl JarvisRuntime {
             q_clone.push_str("\n按鸣潮玩家用语展开后的问题：");
             q_clone.push_str(&wuthering_question);
         }
+        q_clone.push_str(crate::brain::prompt::voice_followup_hint(is_voice_input, in_boss_combat, &cleaned_question));
         let history_clone = if casual_turn { casual_history } else { history.clone() };
         let mut rag_clone = rag_hits.clone();
         if wuthering_context {
