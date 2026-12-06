@@ -1635,91 +1635,16 @@ impl JarvisRuntime {
         &self,
         id: &str,
         accept: bool,
-        save: impl FnOnce(&AudioConfig, &PersonaConfig, &AdvancedSettings) -> Result<(), String>,
     ) -> Result<(), &'static str> {
-        let mut status = self.state.write().await;
-        let suggestion = status
-            .memory_suggestion
-            .as_ref()
-            .filter(|suggestion| suggestion.id == id)
-            .ok_or("memory_suggestion_unavailable")?;
+        let suggestion = self.state.read().await.memory_suggestion.clone()
+            .filter(|s| s.id == id).ok_or("memory_suggestion_unavailable")?;
         if accept {
-            let mut settings = status.advanced_settings.clone();
-            settings.player_preferences =
-                memory_suggestion::append_confirmed(&settings.player_preferences, &suggestion.text)
-                    .ok_or("player_preferences_full")?;
-            save(&status.audio_config, &status.persona_config, &settings)
-                .map_err(|err| command_failure("settings_write_failed", err))?;
-            let _ = self.events_tx.send(CoreEvent::PlayerPreferencesUpdated(
-                settings.player_preferences.clone(),
-            ));
-            status.advanced_settings = settings;
+            self.memory_command(super::memory::MemoryAction::Add {
+                text: suggestion.text, kind: "profile".into(), source: "manual", turn: None,
+            }).await?;
         }
-        self.clear_memory_suggestion(&mut status);
+        self.clear_memory_suggestion(&mut *self.state.write().await);
         Ok(())
-    }
-
-    pub(super) async fn handle_idle_memory(
-        &self,
-        question: &str,
-        snapshot: &SnapshotStatus,
-        speech_generation: u64,
-        timing: &Arc<ReplyTiming>,
-    ) -> bool {
-        let reply = if let (Some(accept), Some(suggestion)) = (
-            memory_suggestion::decision(question),
-            &snapshot.memory_suggestion,
-        ) {
-            match self
-                .resolve_memory_suggestion(&suggestion.id, accept, save_config)
-                .await
-            {
-                Ok(()) if accept => "这条我记下了。",
-                Ok(()) => "好，那条我就不记了。",
-                Err("player_preferences_full") => "长期偏好已经满了。你可以先在设置里删掉几条。",
-                Err("memory_suggestion_unavailable") => "这条建议已经结束了。",
-                Err(_) => "刚才没能保存这条偏好，你可以再试一次。",
-            }
-        } else if let Some(text) = memory_suggestion::candidate(question) {
-            let mut status = self.state.write().await;
-            if status.conversation_revision != snapshot.conversation_revision {
-                return true;
-            }
-            if status.game_status != GameAttachStatus::NoGame
-                || status.persona_config.tone != snapshot.persona_config.tone
-                || status.advanced_settings.player_preferences.contains(text)
-            {
-                return false;
-            }
-            if status.memory_suggestion.is_some() {
-                "上一条还等你确认。可以说记住，或者不用记。"
-            } else {
-                let suggestion = MemorySuggestion {
-                    id: timing.id.clone(),
-                    text: text.to_string(),
-                };
-                status.memory_suggestion = Some(suggestion.clone());
-                let _ = self
-                    .events_tx
-                    .send(CoreEvent::MemorySuggestionChanged(Some(suggestion)));
-                "这条偏好要帮你记住吗？可以说记住，或者不用记。"
-            }
-        } else {
-            return false;
-        };
-
-        let req = make_tts_request_from_config(
-            companion_tts_config(
-                snapshot.advanced_settings.api.clone(),
-                &snapshot.persona_config,
-            ),
-            snapshot.persona_config.tone.clone(),
-            "",
-            false,
-        );
-        let tx = self.spawn_streaming_tts_consumer(speech_generation, req, Arc::clone(timing));
-        let _ = tx.send(reply.to_string());
-        true
     }
 
     pub(super) async fn execute_qa_pipeline(
@@ -1742,7 +1667,8 @@ impl JarvisRuntime {
         {
             return;
         }
-        let snapshot_before = self.state.read().await.clone();
+        self.ensure_memories().await;
+        let mut snapshot_before = self.state.read().await.clone();
         let conversation_revision = snapshot_before.conversation_revision;
         let corrected_address = if voice_input.is_some() {
             normalize_voice_wake_name(&raw_question, &snapshot_before.audio_config.wake_name)
@@ -1919,18 +1845,11 @@ impl JarvisRuntime {
             input_ended_at,
             voice_input.as_ref().map(|(_, ms, _)| *ms),
         ));
-        if attached_image.is_none()
-            && snapshot_before.game_status == GameAttachStatus::NoGame
-            && self
-                .handle_idle_memory(
-                    &cleaned_question,
-                    &snapshot_before,
-                    initial_speech_gen,
-                    &timing,
-                )
-                .await
-        {
-            return;
+        if attached_image.is_none() {
+            self.auto_memory(&cleaned_question, &timing.id).await;
+            let state = self.state.read().await;
+            snapshot_before.memories = state.memories.clone();
+            snapshot_before.memories_migrated = state.memories_migrated;
         }
         self.run_interruptible_qa(
             interrupts,
@@ -3560,7 +3479,15 @@ impl JarvisRuntime {
         }
         let web_clone = web_snippets.clone();
         let streaming_tx = sentence_tx.clone();
+        let memory_store = self.memory_store.clone();
+        let memory_ids = if in_boss_combat && !crate::brain::prompt::is_state_change_claim(&cleaned_question) {
+            Vec::new()
+        } else {
+            crate::memory_store::prompt_items(&snapshot_for_llm.memories, &cleaned_question)
+                .iter().map(|item| item.id.clone()).collect::<Vec<_>>()
+        };
         let qa_res = tokio::task::spawn_blocking(move || {
+            let _ = memory_store.mark_used(&memory_ids);
             run_multimodal_qa_streaming(
                 &q_clone,
                 &history_clone,

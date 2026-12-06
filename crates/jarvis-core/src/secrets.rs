@@ -23,9 +23,22 @@ pub struct PersistedConfig {
     legacy_openai_tts_endpoint: Option<String>,
 }
 
-fn app_config_dir() -> Result<PathBuf, String> {
-    let base = dirs::config_dir().ok_or_else(|| "Unable to resolve OS config directory".to_string())?;
-    Ok(base.join("GameJarvis"))
+pub(crate) fn app_config_dir() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    {
+        // Unit tests must never read user config, keys, or the real memory database.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        thread_local! {
+            static DIR: PathBuf = std::env::temp_dir().join(format!("gamemate-config-test-{}-{}",
+                std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        }
+        return Ok(DIR.with(Clone::clone));
+    }
+    #[cfg(not(test))]
+    {
+        let base = dirs::config_dir().ok_or_else(|| "Unable to resolve OS config directory".to_string())?;
+        Ok(base.join("GameJarvis"))
+    }
 }
 
 fn config_file_path() -> Result<PathBuf, String> {

@@ -93,6 +93,8 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
       return prev;
     case 'memory_suggestion_changed':
       return { ...prev, memory_suggestion: ev.payload };
+    case 'memories_changed':
+      return { ...prev, memories: ev.payload };
     case 'player_preferences_updated':
       return {
         ...prev,

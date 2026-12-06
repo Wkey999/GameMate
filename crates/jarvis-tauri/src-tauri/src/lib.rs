@@ -780,6 +780,18 @@ fn show_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn manage_memories(
+    state: tauri::State<'_, JarvisRuntime>, cmd: CoreCommand,
+) -> Result<SnapshotStatus, &'static str> {
+    match cmd {
+        CoreCommand::ListMemories | CoreCommand::AddMemory { .. }
+        | CoreCommand::UpdateMemory { .. } | CoreCommand::DeleteMemory { .. }
+        | CoreCommand::PurgeMemories => state.handle_command(cmd).await,
+        _ => Err("memory_invalid_command"),
+    }
+}
+
+#[tauri::command]
 async fn dispatch_core_command(
     state: tauri::State<'_, JarvisRuntime>,
     cmd: CoreCommand,
@@ -1040,6 +1052,7 @@ pub fn run() {
             check_app_update,
             open_release_page,
             dispatch_core_command,
+            manage_memories,
             open_preparation_report,
             show_main_model_settings,
             system_readings::system_readings,

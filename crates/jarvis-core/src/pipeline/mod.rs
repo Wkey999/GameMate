@@ -47,10 +47,10 @@ use crate::brain::{
     run_multimodal_qa_streaming,
 };
 use crate::conversation::{ConversationMemory, ConversationScope};
-use crate::memory_suggestion::{self, PREFERENCE_LIMIT};
+use crate::memory_suggestion;
 use crate::protocol::{
     AdvancedSettings, ApiProviderConfig, AsrRuntimeMode, AudioConfig, CoreCommand, CoreEvent,
-    EnvironmentHealthReport, GameAttachStatus, ListeningMode, LocalAsrState, LocalAsrStatus, MemorySuggestion, NewsReference,
+    EnvironmentHealthReport, GameAttachStatus, ListeningMode, LocalAsrState, LocalAsrStatus, NewsReference,
     PersonaConfig, PersonaTone, QaEvidenceRecord, QaFailure, QaLatency, SnapshotStatus, VoicePhase,
 };
 use crate::save::{active_save_mtime, sync_game_save};
@@ -72,6 +72,8 @@ use crate::vision::{
     frame_changed, sample_foreground_to_ring_buffer,
 };
 use crate::watcher::GameProcessWatcher;
+#[cfg(test)]
+use crate::protocol::MemorySuggestion;
 
 /// Central event-driven runtime orchestrating audio, vision, save adapters, RAG, and LLM/TTS.
 #[derive(Clone)]
@@ -121,6 +123,9 @@ pub struct JarvisRuntime {
     frame_buffer: Arc<std::sync::Mutex<FrameRingBuffer>>,
     /// 仅测试注入：拦截最终检索出口，断言 route 是否真的发起外呼与检索词。
     search_dispatch: Option<SearchDispatch>,
+    memory_store: crate::memory_store::MemoryStore,
+    memory_gate: Arc<Mutex<()>>,
+    memory_loaded: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -254,6 +259,7 @@ fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
 
 mod background;
 mod mic;
+mod memory;
 mod qa;
 mod speech;
 
@@ -317,6 +323,8 @@ impl JarvisRuntime {
             conversation_revision: conversation.revision(),
             conversation_archives: conversation.archives(),
             memory_suggestion: None,
+            memories: Vec::new(),
+            memories_migrated: false,
             mimo_master_personas: list_available_master_persona_ids(),
             fish_voice_options: list_fish_voice_options_by_persona(),
             bailian_voice_personas,
@@ -372,6 +380,10 @@ impl JarvisRuntime {
             wuwa_input_generation: Arc::new(AtomicU64::new(0)),
             frame_buffer: Arc::new(std::sync::Mutex::new(FrameRingBuffer::default())),
             search_dispatch: None,
+            memory_store: crate::memory_store::MemoryStore::at(
+                crate::memory_store::MemoryStore::default_path().unwrap_or_default()),
+            memory_gate: Arc::new(Mutex::new(())),
+            memory_loaded: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -710,17 +722,31 @@ impl JarvisRuntime {
                 self.state.read().await.clone()
             }
             CoreCommand::UpdatePlayerPreferences(preferences) => {
-                let mut guard = self.state.write().await;
-                let mut settings = guard.advanced_settings.clone();
-                settings.player_preferences =
-                    preferences.trim().chars().take(PREFERENCE_LIMIT).collect();
-                save_config(&guard.audio_config, &guard.persona_config, &settings)
-                    .map_err(|err| command_failure("settings_write_failed", err))?;
-                guard.advanced_settings = settings;
-                guard.clone()
+                self.memory_command(memory::MemoryAction::Legacy(preferences)).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::ListMemories => {
+                self.memory_command(memory::MemoryAction::List).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::AddMemory { text, kind } => {
+                self.memory_command(memory::MemoryAction::Add { text, kind, source: "manual", turn: None }).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::UpdateMemory { id, text, kind } => {
+                self.memory_command(memory::MemoryAction::Update { id, text, kind }).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::DeleteMemory { id } => {
+                self.memory_command(memory::MemoryAction::Delete(id)).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::PurgeMemories => {
+                self.memory_command(memory::MemoryAction::Purge).await?;
+                self.state.read().await.clone()
             }
             CoreCommand::ResolveMemorySuggestion { id, accept } => {
-                self.resolve_memory_suggestion(&id, accept, save_config)
+                self.resolve_memory_suggestion(&id, accept)
                     .await?;
                 self.state.read().await.clone()
             }
@@ -1258,6 +1284,7 @@ impl JarvisRuntime {
                 guard.clone()
             }
             CoreCommand::GetSnapshotStatus => {
+                self.ensure_memories().await;
                 let (api_cfg, tone) = {
                     let guard = self.state.read().await;
                     (

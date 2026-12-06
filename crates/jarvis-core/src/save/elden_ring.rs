@@ -568,6 +568,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "reads an optional real user snapshot; excluded from isolated unit tests"]
     fn parses_real_local_snapshot_if_present() {
         let Some(local_data) = dirs::data_local_dir() else {
             return;

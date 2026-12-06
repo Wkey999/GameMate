@@ -1,5 +1,3 @@
-pub(crate) const PREFERENCE_LIMIT: usize = 500;
-
 pub(crate) fn candidate(question: &str) -> Option<&str> {
     let question = question.trim();
     let explicit = ["请帮我记住", "帮我记住", "请记住", "记住"]
@@ -43,26 +41,6 @@ pub(crate) fn candidate(question: &str) -> Option<&str> {
     .trim_end_matches(['。', '！', '!', '；', ';'])
     .trim();
 
-    let lower = text.to_lowercase();
-    let sensitive = [
-        "密码",
-        "口令",
-        "验证码",
-        "密钥",
-        "身份证",
-        "银行卡",
-        "住址",
-        "手机号",
-        "api key",
-        "api_key",
-        "password",
-        "token",
-    ]
-    .iter()
-    .any(|word| lower.contains(word));
-    let has_long_number = text
-        .split(|ch: char| !ch.is_ascii_digit())
-        .any(|part| part.len() >= 7);
     let temporary = [
         "今天",
         "刚才",
@@ -80,12 +58,68 @@ pub(crate) fn candidate(question: &str) -> Option<&str> {
     ]
     .iter()
     .any(|word| text.contains(word));
-    ((5..=100).contains(&text.chars().count())
-        && !temporary
+    (safe_text(text) && !temporary && !text.contains(['?', '？'])).then_some(text)
+}
+
+/// Shared admission gate for auto/manual/migration and legacy prompt fallback.
+/// Errors and callers must never log the rejected text.
+pub(crate) fn safe_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let sensitive = [
+        "密码",
+        "口令",
+        "验证码",
+        "密钥",
+        "身份证",
+        "银行卡",
+        "住址",
+        "手机号",
+        "api key",
+        "api_key",
+        "password",
+        "token",
+        "私钥",
+        "凭证",
+        "邮箱",
+        "家庭住址",
+        "地址",
+        "真实姓名",
+        "护照",
+        "社保",
+        "医保",
+        "车牌",
+        "学号",
+        "工号",
+        "cookie",
+        "ip 地址",
+        "ip地址",
+        "private key",
+        "credential",
+        "email",
+        "e-mail",
+        "passport",
+        "social security",
+        "license plate",
+        "real name",
+        "home address",
+        "full name",
+        "student id",
+        "employee id",
+        "@",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    let has_long_number = text
+        .split(|ch: char| !ch.is_numeric())
+        .any(|part| part.chars().count() >= 7);
+    let has_ip = lower
+        .split(|ch: char| !ch.is_ascii_hexdigit() && ch != '.' && ch != ':')
+        .any(|part| part.trim_matches('.').parse::<std::net::IpAddr>().is_ok());
+    (5..=100).contains(&text.chars().count())
         && !sensitive
         && !has_long_number
-        && !text.contains(['?', '？']))
-    .then_some(text)
+        && !has_ip
+        && !text.chars().any(char::is_control)
 }
 
 pub(crate) fn decision(question: &str) -> Option<bool> {
@@ -93,24 +127,10 @@ pub(crate) fn decision(question: &str) -> Option<bool> {
         "记住" | "记住吧" | "记下来" | "可以记住" | "可以记下来" | "保存这条" | "确认记住" => {
             Some(true)
         }
-        "不用记" | "不用记了" | "不用记住" | "别记" | "算了不用记" | "算了，不用记" => {
-            Some(false)
-        }
+        "不用记" | "不用记了" | "不用记住" | "别记" | "忘了刚才那条" | "算了不用记"
+        | "算了，不用记" => Some(false),
         _ => None,
     }
-}
-
-pub(crate) fn append_confirmed(current: &str, text: &str) -> Option<String> {
-    let current = current.trim();
-    if current.contains(text) {
-        return Some(current.to_string());
-    }
-    let combined = if current.is_empty() {
-        text.to_string()
-    } else {
-        format!("{}；{text}", current.trim_end_matches('；'))
-    };
-    (combined.chars().count() <= PREFERENCE_LIMIT).then_some(combined)
 }
 
 #[cfg(test)]
@@ -140,20 +160,11 @@ mod tests {
     }
 
     #[test]
-    fn requires_explicit_decisions_and_does_not_evict_preferences() {
+    fn requires_explicit_memory_decisions() {
         assert_eq!(decision("记住。"), Some(true));
         assert_eq!(decision("不用记"), Some(false));
         for ordinary in ["好", "嗯", "知道了", "记住？", "我不确定你该不该记住"] {
             assert_eq!(decision(ordinary), None);
         }
-        assert_eq!(
-            append_confirmed("先给结论", "叫我大肥鱼").as_deref(),
-            Some("先给结论；叫我大肥鱼")
-        );
-        assert_eq!(
-            append_confirmed("先给结论；叫我大肥鱼", "先给结论").as_deref(),
-            Some("先给结论；叫我大肥鱼")
-        );
-        assert!(append_confirmed(&"好".repeat(PREFERENCE_LIMIT), "叫我大肥鱼").is_none());
     }
 }

@@ -8,6 +8,7 @@ import type {
   ConversationArchive,
   CoreCommand,
   CoreEvent,
+  MemoryCommand,
   ModelDownloadFinished,
   ModelDownloadProgress,
   SnapshotStatus,
@@ -41,6 +42,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     death_tease_cooldown_secs: 300,
   },
   advanced_settings: {
+    auto_memory_enabled: true,
     api: {
       base_url: 'https://api.siliconflow.cn/v1',
       vision_model: 'deepseek-ai/DeepSeek-V4.1-Flash',
@@ -436,6 +438,12 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         browserPreviewState = { ...browserPreviewState, memory_suggestion: null };
       }
       break;
+    case 'list_memories':
+    case 'add_memory':
+    case 'update_memory':
+    case 'delete_memory':
+    case 'purge_memories':
+      throw new Error('memory_desktop_required');
     case 'update_player_preferences':
       browserPreviewState = {
         ...browserPreviewState,
@@ -506,6 +514,12 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
 export async function dispatchCoreCommand(cmd: CoreCommand): Promise<SnapshotStatus> {
   if (!isTauri()) return applyCommandInMemory(cmd);
   return invoke<SnapshotStatus>('dispatch_core_command', { cmd });
+}
+
+/** Memory validation and persistence live exclusively in the Rust core. */
+export async function manageMemories(cmd: MemoryCommand): Promise<SnapshotStatus> {
+  if (!isTauri()) throw new Error('memory_desktop_required');
+  return invoke<SnapshotStatus>('manage_memories', { cmd });
 }
 
 export async function openPreparationReport(): Promise<void> {

@@ -9,6 +9,7 @@ pub mod audio;
 pub mod brain;
 mod conversation;
 mod memory_suggestion;
+pub mod memory_store;
 pub mod pipeline;
 pub mod protocol;
 pub mod save;

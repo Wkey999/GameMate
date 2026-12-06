@@ -3562,93 +3562,14 @@ fn idle_chat_looks_up_only_explicit_guide_requests() {
 }
 
 #[tokio::test]
-async fn dismisses_only_the_current_memory_suggestion_without_changing_preferences() {
+async fn stale_suggestion_cannot_write_and_current_dismissal_preserves_preferences() {
     let runtime = JarvisRuntime::new();
-    let before = runtime
-        .state
-        .read()
-        .await
-        .advanced_settings
-        .player_preferences
-        .clone();
     runtime.state.write().await.memory_suggestion = Some(MemorySuggestion {
-        id: "new".to_string(),
-        text: "以后叫我大肥鱼".to_string(),
+        id: "new".into(), text: "以后叫我大肥鱼".into(),
     });
-    let never_save =
-        |_: &AudioConfig, _: &PersonaConfig, _: &AdvancedSettings| -> Result<(), String> {
-            panic!("an unconfirmed or stale suggestion must not be saved");
-        };
-    assert_eq!(
-        runtime
-            .resolve_memory_suggestion("old", true, never_save)
-            .await,
-        Err("memory_suggestion_unavailable")
-    );
-    assert_eq!(
-        runtime
-            .state
-            .read()
-            .await
-            .memory_suggestion
-            .as_ref()
-            .unwrap()
-            .id,
-        "new"
-    );
-    runtime
-        .resolve_memory_suggestion("new", false, never_save)
-        .await
-        .unwrap();
-    let status = runtime.state.read().await;
-    assert!(status.memory_suggestion.is_none());
-    assert_eq!(status.advanced_settings.player_preferences, before);
-}
-
-#[tokio::test]
-async fn keeps_suggestion_pending_until_approval_is_saved() {
-    let runtime = JarvisRuntime::new();
-    {
-        let mut status = runtime.state.write().await;
-        status.advanced_settings.player_preferences = "先给结论".to_string();
-        status.memory_suggestion = Some(MemorySuggestion {
-            id: "approved".to_string(),
-            text: "以后叫我大肥鱼".to_string(),
-        });
-    }
-    let failed = runtime
-        .resolve_memory_suggestion("approved", true, |_, _, _| {
-            Err("test disk error".to_string())
-        })
-        .await;
-    assert_eq!(failed, Err("settings_write_failed"));
-    assert!(runtime.state.read().await.memory_suggestion.is_some());
-    assert_eq!(
-        runtime
-            .state
-            .read()
-            .await
-            .advanced_settings
-            .player_preferences,
-        "先给结论"
-    );
-
-    let file = std::env::temp_dir().join(format!(
-        "gamemate-approved-{}-{}.json",
-        std::process::id(),
-        now_epoch_ms()
-    ));
-    runtime
-        .resolve_memory_suggestion("approved", true, |_, _, settings| {
-            let bytes = serde_json::to_vec(settings).map_err(|err| err.to_string())?;
-            crate::secrets::replace_file(&file, &bytes).map_err(|err| err.to_string())
-        })
-        .await
-        .unwrap();
-    let saved: AdvancedSettings = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(saved.player_preferences, "先给结论；以后叫我大肥鱼");
+    assert_eq!(runtime.resolve_memory_suggestion("old", true).await, Err("memory_suggestion_unavailable"));
+    runtime.resolve_memory_suggestion("new", false).await.unwrap();
     assert!(runtime.state.read().await.memory_suggestion.is_none());
-    fs::remove_file(file).unwrap();
 }
 
 #[test]

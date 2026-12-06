@@ -21,6 +21,7 @@ import {
   VStack,
 } from '@astryxdesign/core';
 import { useEffect, useRef, useState } from 'react';
+import { MemorySettingsCard } from './MemorySettingsCard';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
 import { isTauri } from '../theme/native';
 import { ABOUT_CONTENT } from '../data/aboutContent';
@@ -488,7 +489,6 @@ export function ModelsAndVoicePanel({
   onInterruptSpeech,
   onSaveSettings,
   onConfigureBailian,
-  onSavePlayerPreferences,
   onOpenApiKey,
   onGoToCompanion,
 }: ModelsAndVoicePanelProps) {
@@ -517,9 +517,6 @@ export function ModelsAndVoicePanel({
   const [bailianFileError, setBailianFileError] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
-  const savedPreferences = initialSettings.player_preferences ?? '';
-  const [preferences, setPreferences] = useState(savedPreferences);
-  const [savingPreferences, setSavingPreferences] = useState(false);
   const [songLibrary, setSongLibrary] = useState<LocalSongLibraryInfo | null>(null);
   const [songNotice, setSongNotice] = useState('');
   const [songBusy, setSongBusy] = useState(false);
@@ -551,10 +548,6 @@ export function ModelsAndVoicePanel({
     catch (error) { setSongNotice(`歌单操作未完成：${String(error)}`); }
     finally { setSongBusy(false); }
   }
-
-  useEffect(() => {
-    setPreferences(savedPreferences);
-  }, [savedPreferences]);
 
   useEffect(() => {
     const previous = lastSyncedSettings.current.api;
@@ -1141,41 +1134,8 @@ export function ModelsAndVoicePanel({
               </Dialog>
             </VStack>
           </Collapsible>
-          <Card padding={3}>
-            <VStack gap={2}>
-              <HStack justify="between" align="center" wrap="wrap" gap={2}>
-                <Heading level={5}>长期偏好</Heading>
-                <Button
-                  label="保存偏好"
-                  size="sm"
-                  isDisabled={preferences.trim() === savedPreferences}
-                  isLoading={savingPreferences}
-                  onClick={async () => {
-                    setSavingPreferences(true);
-                    try {
-                      await onSavePlayerPreferences(preferences);
-                    } finally {
-                      setSavingPreferences(false);
-                    }
-                  }}
-                />
-              </HStack>
-              <TextInput
-                label="希望搭档记住什么"
-                value={preferences}
-                placeholder="比如叫我大肥鱼、先给结论、支线提醒不要剧透"
-                isDisabled={savingPreferences}
-                width="100%"
-                onChange={(text) => setPreferences([...text].slice(0, 500).join(''))}
-              />
-              <Text type="supporting" size="sm">
-                最多 500 字，清空后保存即可删除。
-              </Text>
-              <Text type="supporting" size="sm">
-                近期对话保存在本机。「开启新话题」会保存当前对话并清空对话区。「对话存档」可继续最近三个话题。使用云端模型时，本轮所需的对话和偏好会随请求发送。
-              </Text>
-            </VStack>
-          </Card>
+          <MemorySettingsCard status={status} onAutoChange={(enabled) =>
+            onSaveSettings({ ...initialSettings, auto_memory_enabled: enabled }, null, null, null)} />
         </VStack>
       )}
     </VStack>

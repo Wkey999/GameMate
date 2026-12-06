@@ -492,12 +492,42 @@ impl Default for SaveIntegrationConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdvancedSettings {
     pub api: ApiProviderConfig,
     pub save: SaveIntegrationConfig,
     #[serde(default)]
     pub player_preferences: String,
+    #[serde(default = "default_auto_memory_enabled")]
+    pub auto_memory_enabled: bool,
+}
+
+fn default_auto_memory_enabled() -> bool {
+    true
+}
+
+impl Default for AdvancedSettings {
+    fn default() -> Self {
+        Self {
+            api: ApiProviderConfig::default(),
+            save: SaveIntegrationConfig::default(),
+            player_preferences: String::new(),
+            auto_memory_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryItem {
+    pub id: String,
+    pub text: String,
+    pub kind: String,
+    pub source: String,
+    pub source_turn_id: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub last_used_ms: Option<u64>,
+    pub hits: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -637,6 +667,11 @@ pub struct SnapshotStatus {
     #[serde(default)]
     pub memory_suggestion: Option<MemorySuggestion>,
     #[serde(default)]
+    pub memories: Vec<MemoryItem>,
+    /// True only after a successful DB read; blocks duplicate legacy injection.
+    #[serde(default)]
+    pub memories_migrated: bool,
+    #[serde(default)]
     pub mimo_master_personas: Vec<String>,
     #[serde(default)]
     pub fish_voice_options: HashMap<String, Vec<FishVoiceOption>>,
@@ -703,6 +738,11 @@ pub enum CoreCommand {
     ClearConversation,
     OpenConversationArchive(u64),
     UpdatePlayerPreferences(String),
+    ListMemories,
+    AddMemory { text: String, kind: String },
+    UpdateMemory { id: String, text: String, kind: String },
+    DeleteMemory { id: String },
+    PurgeMemories,
     ResolveMemorySuggestion { id: String, accept: bool },
     AskTextQuestion {
         question: String,
@@ -755,6 +795,7 @@ pub enum CoreEvent {
     ConversationStorageFailed,
     ConversationStorageRecovered,
     MemorySuggestionChanged(Option<MemorySuggestion>),
+    MemoriesChanged(Vec<MemoryItem>),
     PlayerPreferencesUpdated(String),
     QaPlaybackStarted {
         id: String,

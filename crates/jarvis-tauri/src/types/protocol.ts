@@ -139,6 +139,7 @@ export interface SaveIntegrationConfig {
 
 export interface AdvancedSettings {
   player_preferences?: string;
+  auto_memory_enabled?: boolean;
   api: ApiProviderConfig;
   save: SaveIntegrationConfig;
 }
@@ -263,6 +264,26 @@ export interface MemorySuggestion {
   text: string;
 }
 
+export type MemoryKind = 'profile' | 'fact' | 'event';
+export interface MemoryItem {
+  id: string;
+  text: string;
+  kind: MemoryKind;
+  source: 'auto' | 'manual' | 'migration';
+  source_turn_id: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+  last_used_ms: number | null;
+  hits: number;
+}
+
+export type MemoryCommand =
+  | { cmd: 'list_memories' }
+  | { cmd: 'add_memory'; payload: { text: string; kind: MemoryKind } }
+  | { cmd: 'update_memory'; payload: { id: string; text: string; kind: MemoryKind } }
+  | { cmd: 'delete_memory'; payload: { id: string } }
+  | { cmd: 'purge_memories' };
+
 /** 本地识别（SenseVoice sidecar）状态：缺失必须可见，不允许静默降级。 */
 export type LocalAsrState =
   | { kind: 'disabled' }
@@ -347,6 +368,8 @@ export interface SnapshotStatus {
   conversation_revision: number;
   conversation_archives: ConversationArchive[];
   memory_suggestion?: MemorySuggestion | null;
+  memories?: MemoryItem[];
+  memories_migrated?: boolean;
   mimo_master_personas: string[];
   fish_voice_options?: Record<string, FishVoiceOption[]>;
   bailian_voice_personas?: string[];
@@ -381,6 +404,7 @@ export type CoreCommand =
   | { cmd: 'clear_conversation' }
   | { cmd: 'open_conversation_archive'; payload: number }
   | { cmd: 'update_player_preferences'; payload: string }
+  | MemoryCommand
   | { cmd: 'resolve_memory_suggestion'; payload: { id: string; accept: boolean } }
   | {
       cmd: 'ask_text_question';
@@ -418,6 +442,7 @@ export type CoreEvent =
   | { event: 'conversation_storage_failed' }
   | { event: 'conversation_storage_recovered' }
   | { event: 'memory_suggestion_changed'; payload: MemorySuggestion | null }
+  | { event: 'memories_changed'; payload: MemoryItem[] }
   | { event: 'player_preferences_updated'; payload: string }
   | { event: 'game_state_changed'; payload: GameAttachStatus }
   | {
