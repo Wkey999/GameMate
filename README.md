@@ -8,10 +8,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.5.4**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.5.4/GameMate-Setup-1.5.4.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.5.4/SHA256SUMS.txt)
+- 当前版本为 **1.6.0**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.0/GameMate-Setup-1.6.0.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.0/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 1.6.0 更新
+
+- **联网查证更准也更跟得上话。** 语音转写截断或同音听错时，用 T=0 热缓存给检索词垫词纠偏，只补检索词、不改写你说的话。通用查证加了 10 分钟缓存，重复问不会白跑；追问会沿用刚说过的赛事、角色和阶段。查证过程可以取消，也会先说在进行中，查不到时给真实原因。
+- **长期记忆落地。** 偏好改成本机 SQLite 记录集，聊天和语音共用；平时静默自动记，不再每次问你一遍。设置里能逐条增删，删掉时连带清理关联记录；老的长偏好会自动迁移，失败就整体回退旧方式。记忆只存本机，用云端模型时只按需随请求发送，密码、证件、地址、长数字这类敏感信息不落库。
 
 ## 1.5.4 更新
 
