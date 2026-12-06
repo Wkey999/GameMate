@@ -8,10 +8,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.5.3**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.5.3/GameMate-Setup-1.5.3.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.5.3/SHA256SUMS.txt)
+- 当前版本为 **1.5.4**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.5.4/GameMate-Setup-1.5.4.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.5.4/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 1.5.4 更新
+
+- **新手一 Key 通与保存引导。** 新用户只填一把硅基流动 Key，就能同时用上聊天与语音；已领取的 16 元体验券优先抵扣，账号是否有券以平台显示为准。设置页会提示同一把 Key 的复用范围，保存成功后可直接前往伴随主台。语音模型还在下载时，也可以先用云端识别或在主台打字聊天。
+- **接梗与反串接梗引擎（#32）。** 内置 53 条中文热梗与经典老梗词库，闲聊时能顺着玩家玩梗、适度反串吐槽。梗只当语气素材，不当事实输出，不说教也不越界。
 
 ## 1.5.3 更新
 
@@ -25,6 +30,10 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 - **播报服务多一个国内选项。** 支持小米 MiMo，填小米 Key 后，有本地参考音频的 6 位搭档可以试听。也可选择硅基流动 CosyVoice2。Fish 社区预设只保留原第一项，改名为「Fish Audio 来源（需要加速器）」。Fish 连不上时会切到 Windows 离线语音。
 - **对话和识图可以用硅基流动。** DeepSeek 官方与硅基流动的 Key 分开保存。只配硅基流动就能聊天和截图问答，已领取的 16 元券可自动抵扣符合条件的用量。查询实时比分、最新公告等通用联网查证仍使用 DeepSeek 官方 Key，单独结算。
 - **电影字幕默认关闭。** 部分游戏在语音播报时开启字幕会明显掉帧，需要时可在设置里手动开启。语音识别可选本地优先、本地离线或仅云端。
+
+### 路线图
+
+完整近期、中期与中长期规划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 开始使用
 
@@ -107,6 +116,7 @@ crates/jarvis-daemon    无界面宿主，供插件化嵌入
 crates/jarvis-tauri     桌面外壳（Tauri 2 + React 19 + Astryx）
 mod                     法环实时遥测 Mod（独立工程）
 packaging               本地识别 sidecar 打包工具链与安装器素材
+docs/ROADMAP.md         近期、中期与中长期迭代路线图
 docs/design-history.md  历史设计与性能验收方案
 tools/measure_overhead.ps1        零侵入只读进程性能采样与对比脚本
 docs/performance-acceptance.md    三阶段性能验收指南与法环映射盘点
