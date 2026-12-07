@@ -181,6 +181,7 @@ struct ReplyTiming {
     input_ended_at: Instant,
     asr_ms: Option<u32>,
     playback_start: OnceLock<(u32, bool)>,
+    trace: crate::voice_timing::VoiceTrace,
 }
 
 impl ReplyTiming {
@@ -192,6 +193,7 @@ impl ReplyTiming {
             input_ended_at,
             asr_ms,
             playback_start: OnceLock::new(),
+            trace: crate::voice_timing::VoiceTrace::new(input_ended_at),
         }
     }
 

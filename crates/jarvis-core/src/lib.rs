@@ -18,6 +18,7 @@ pub mod telemetry;
 pub mod tools;
 pub mod update;
 pub mod vision;
+mod voice_timing;
 pub mod watcher;
 
 pub use pipeline::JarvisRuntime;

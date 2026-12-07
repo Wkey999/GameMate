@@ -182,6 +182,55 @@ pub(super) async fn sleep_unless_cancelled(
     gen_ref.load(Ordering::SeqCst) == expected
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn bailian_needs_whole_reply_fallback(output_started: bool, cancelled: bool) -> bool {
+    !output_started && !cancelled
+}
+
+#[cfg(windows)]
+pub(super) async fn forward_bailian_text(
+    first: String,
+    mut sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+    text_tx: tokio::sync::mpsc::Sender<String>,
+    cancelled: crate::audio::fish_stream::CancelCheck,
+) -> Option<String> {
+    let mut full_text = String::new();
+    let mut count = 0usize;
+    let mut next = Some(first);
+    let mut live = true;
+    loop {
+        if cancelled() { return None; }
+        if let Some(text) = next.take() {
+            count = count.saturating_add(text.chars().count());
+            if count <= 200_000 { full_text.push_str(&text); }
+            if live {
+                let send = text_tx.send(text);
+                tokio::pin!(send);
+                loop {
+                    tokio::select! {
+                        result = &mut send => { live = result.is_ok(); break; }
+                        _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                            if cancelled() { return None; }
+                        }
+                    }
+                }
+            }
+            // The transport receives the overflow and rejects it explicitly;
+            // never silently finish a truncated spoken answer or local fallback.
+            if count > 200_000 { return None; }
+        }
+        loop {
+            tokio::select! {
+                text = sentences.recv() => { next = text; break; }
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    if cancelled() { return None; }
+                }
+            }
+        }
+        if next.is_none() { return Some(full_text); }
+    }
+}
+
 impl JarvisRuntime {
     pub(super) async fn record_qa_playback(
         &self,
@@ -198,6 +247,7 @@ impl JarvisRuntime {
         {
             return;
         }
+        timing.trace.record_at(crate::voice_timing::Stage::PlaybackSubmitted, started_at);
         if let Some(latency) = guard
             .recent_qa
             .iter_mut()
@@ -428,6 +478,8 @@ impl JarvisRuntime {
             let Some(first_sentence) = sentence_rx.recv().await else {
                 return;
             };
+            timing.trace.provider(&base_req.provider)
+                .record(crate::voice_timing::Stage::TtsSegmentReady);
             let speech_gen = expected_initial_gen.wrapping_add(1);
             if runtime
                 .speech_generation
@@ -576,6 +628,10 @@ impl JarvisRuntime {
         timing: Option<&ReplyTiming>,
         has_bgm: bool,
     ) {
+        if base_req.provider.eq_ignore_ascii_case(bailian::PROVIDER) {
+            self.play_bailian_turn(base_req, first, sentences, speech_gen, timing, has_bgm).await;
+            return;
+        }
         use crate::audio::fish_stream::{self, CancelCheck, PcmPackets};
         use crate::audio::tts::FISH_FIRST_AUDIO_TIMEOUT;
 
@@ -597,6 +653,9 @@ impl JarvisRuntime {
             Arc::new(move || generation.load(Ordering::SeqCst) != speech_gen);
         let producer_cancelled = Arc::clone(&playback_cancelled);
         let network = Arc::new(tokio::sync::Semaphore::new(1));
+        // Startup diagnostics cover the first request only; following prefetches
+        // must not look like duplicate first-byte/task-started events.
+        let mut trace = timing.map(|timing| timing.trace.provider(&base_req.provider));
         tokio::spawn(async move {
             let mut sentence = first;
             while let Ok(permit) = segments.reserve().await {
@@ -616,6 +675,7 @@ impl JarvisRuntime {
                             generation_cancelled() || !still_streaming.load(Ordering::Acquire)
                         }),
                         Arc::clone(&network),
+                        trace.take(),
                     ))
                 } else {
                     None
@@ -691,6 +751,10 @@ impl JarvisRuntime {
                     return;
                 }
                 if let Some(fault) = fault {
+                    if let Some(timing) = timing {
+                        timing.trace.provider(&req.provider)
+                            .record(crate::voice_timing::Stage::StreamFailure);
+                    }
                     streaming.store(false, Ordering::Release);
                     if is_bailian {
                         offline_reason = Some(fault.clone());
@@ -761,6 +825,108 @@ impl JarvisRuntime {
             }
             chunk += 1;
         }
+    }
+
+    /// Bailian accepts incremental text in a single duplex task. Keep its PCM
+    /// stream and waveOut device alive across sentence boundaries.
+    #[cfg(windows)]
+    async fn play_bailian_turn(
+        &self,
+        base_req: TtsSpeakRequest,
+        first: String,
+        sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+        speech_gen: u64,
+        timing: Option<&ReplyTiming>,
+        has_bgm: bool,
+    ) {
+        use crate::audio::fish_stream::{self, CancelCheck};
+        use crate::audio::tts::FISH_FIRST_AUDIO_TIMEOUT;
+        let generation = Arc::clone(&self.speech_generation);
+        let cancelled: CancelCheck = Arc::new(move || generation.load(Ordering::SeqCst) != speech_gen);
+        let input_cancelled = Arc::clone(&cancelled);
+        let (text_tx, text_rx) = tokio::sync::mpsc::channel(4);
+        // Retain text only for an all-or-nothing fallback before output starts.
+        // No uncertain suffix is replayed after any PCM has been submitted.
+        let input = tokio::spawn(forward_bailian_text(first, sentences, text_tx, input_cancelled));
+        let trace = timing.map(|timing| timing.trace.provider(bailian::PROVIDER));
+        let mut packets = fish_stream::start_bailian_turn(base_req.clone(), text_rx, Arc::clone(&cancelled), trace);
+        let first = {
+            let wait = tokio::time::timeout(FISH_FIRST_AUDIO_TIMEOUT, packets.recv());
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    packet = &mut wait => break packet,
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                        if cancelled() { input.abort(); return; }
+                    }
+                }
+            }
+        };
+        let mut pending_packets = Some(packets);
+        if cancelled() { input.abort(); return; }
+        let mut played = false;
+        let fault = match first {
+            Ok(Some(Ok(first))) => {
+                if !has_bgm {
+                    if !self.activate_speaking(speech_gen).await { input.abort(); return; }
+                    self.tts.stop_now();
+                }
+                let stop = Arc::clone(&cancelled);
+                let packets = pending_packets.take().unwrap();
+                let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+                let player = tokio::task::spawn_blocking(move || fish_stream::play(first, packets, stop, |at| {
+                    let _ = started_tx.send(at);
+                }));
+                if let Ok(at) = started_rx.await {
+                    played = true;
+                    if let Some(timing) = timing { self.record_qa_playback(timing, at, false).await; }
+                }
+                match player.await {
+                    Ok(Ok(())) if played => None,
+                    Ok(Ok(())) => Some("百炼 PCM 播放没有开始".to_string()),
+                    Ok(Err(error)) => Some(error),
+                    Err(_) => Some("百炼 PCM 播放任务失败".to_string()),
+                }
+            }
+            Ok(Some(Err(error))) => Some(error),
+            _ => Some("百炼未及时返回音频".to_string()),
+        };
+        if cancelled() { input.abort(); return; }
+        let Some(fault) = fault else {
+            input.abort();
+            self.set_tts_notice(None).await;
+            return;
+        };
+        if let Some(timing) = timing {
+            timing.trace.provider(bailian::PROVIDER).record(crate::voice_timing::Stage::StreamFailure);
+        }
+        if !bailian_needs_whole_reply_fallback(played, cancelled()) {
+            input.abort();
+            if cancelled() { return; }
+            self.set_tts_notice(Some("百炼流式播报中断，本轮剩余内容请看文字。".into())).await;
+            return;
+        }
+        drop(pending_packets);
+        self.set_tts_notice(Some("百炼暂不可用，改用 Windows 离线语音。".into())).await;
+        let Ok(Some(text)) = input.await else { return };
+        if cancelled() || text.trim().is_empty() { return; }
+        let local_req = TtsSpeakRequest { text, provider: "local-sapi".into(), ..base_req };
+        let stop = Arc::clone(&cancelled);
+        let prepared = tokio::task::spawn_blocking(move || {
+            if stop() { return None; }
+            let mut prepared = prepare_tts_audio(&local_req, speech_gen.saturating_mul(100));
+            prepared.fallback_reason = Some(fault);
+            Some(prepared)
+        }).await;
+        let Ok(Some(prepared)) = prepared else { return };
+        if !has_bgm && !self.activate_speaking(speech_gen).await {
+            if !prepared.persistent {
+                if let Some(path) = prepared.path { let _ = fs::remove_file(path); }
+            }
+            return;
+        }
+        let _ = self.play_prepared_audio_and_wait_bounds(prepared, speech_gen, 70, 450, 30_000,
+            false, "Bailian turn fallback", timing).await;
     }
 
     pub(super) async fn speak_with_ducking(&self, text: &str, persistent_cache: bool) {

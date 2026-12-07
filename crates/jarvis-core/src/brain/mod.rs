@@ -291,6 +291,7 @@ fn send_chat_request(
 
     let body_bytes = serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
     let started = Instant::now();
+    crate::voice_timing::mark(crate::voice_timing::Stage::LlmRequest);
     let mut first_token_ms: Option<u32> = None;
     let mut sse_buf = Vec::new();
     let mut assembled = String::new();
@@ -307,9 +308,13 @@ fn send_chat_request(
                 if let Some(delta) = extract_sse_delta(line) {
                     if first_token_ms.is_none() {
                         first_token_ms = Some(started.elapsed().as_millis() as u32);
+                        crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstToken);
                     }
                     assembled.push_str(&delta);
                     emitter.push_delta(&delta, &mut |sentence| {
+                        if !emitted_any {
+                            crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
+                        }
                         emitted_any = true;
                         on_sentence(sentence);
                     });
@@ -327,9 +332,13 @@ fn send_chat_request(
         if let Some(delta) = extract_sse_delta(tail) {
             if first_token_ms.is_none() {
                 first_token_ms = Some(started.elapsed().as_millis() as u32);
+                crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstToken);
             }
             assembled.push_str(&delta);
             emitter.push_delta(&delta, &mut |sentence| {
+                if !emitted_any {
+                    crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
+                }
                 emitted_any = true;
                 on_sentence(sentence);
             });
@@ -340,6 +349,9 @@ fn send_chat_request(
         if let Some(msg) = extract_non_stream_message(&raw_str) {
             if !emitted_any {
                 emitter.push_delta(&msg, &mut |sentence| {
+                    if !emitted_any {
+                        crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
+                    }
                     emitted_any = true;
                     on_sentence(sentence);
                 });
@@ -349,10 +361,14 @@ fn send_chat_request(
     }
 
     emitter.finish(&mut |tail| {
+        if !emitted_any {
+            crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
+        }
         emitted_any = true;
         on_sentence(tail);
     });
     let _ = emitted_any;
+    crate::voice_timing::mark(crate::voice_timing::Stage::LlmFinished);
 
     Ok((
         http_status,
@@ -897,6 +913,102 @@ mod tests {
             vec!["没有在图里看到目标。", "请靠近一点再看。"]
         );
         assert!(!refused_emitted[0].contains("[REFUSED]"));
+    }
+
+    #[test]
+    fn scheduled_openers_separate_first_token_from_first_speakable_segment() {
+        // Synthetic clocks, not service measurements. Match the two observed
+        // boundary lengths without replaying or logging the private replies.
+        let mut emitter = StreamSentenceEmitter::default();
+        let mut emitted = Vec::new();
+        emitter.push_delta("我在这里，", &mut |s| emitted.push((500, s)));
+        assert!(emitted.is_empty(), "a five-character greeting stays with its next clause");
+        emitter.push_delta("今天也很高兴见到你！", &mut |s| emitted.push((1200, s)));
+        assert_eq!(emitted[0].0 - 500, 700);
+        assert_eq!(emitted[0].1.chars().count(), 15);
+        emitter.push_delta("现在可以开始聊聊。", &mut |s| emitted.push((7000, s)));
+        emitter.finish(&mut |s| emitted.push((7000, s)));
+        assert_eq!(emitted.iter().map(|(_, s)| s.as_str()).collect::<String>(),
+            "我在这里，今天也很高兴见到你！现在可以开始聊聊。");
+
+        let mut emitter = StreamSentenceEmitter::default();
+        let mut emitted = Vec::new();
+        emitter.push_delta("我先说明一下这边能确认的信息，", &mut |s| emitted.push((1200, s)));
+        assert_eq!(emitted[0].1.chars().count(), 15);
+        assert_eq!(emitted[0].0, 1200, "the second shape is already dispatched before EOF");
+        emitter.push_delta("剩下部分稍后说明。", &mut |s| emitted.push((7000, s)));
+        emitter.finish(&mut |s| emitted.push((7000, s)));
+        assert_eq!(emitted.len(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loopback_llm_diagnostics_observe_first_segment_before_response_eof() {
+        use crate::voice_timing::VoiceTrace;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                        std::thread::sleep(Duration::from_millis(5)),
+                    Err(e) => panic!("loopback fixture accept failed: {e}"),
+                }
+            };
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let count = socket.read(&mut buffer).unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&buffer[..count]);
+                if let Some(end) = request.windows(4).position(|b| b == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length: usize = headers.lines().find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap().trim().parse().unwrap();
+                    if request.len() >= end + 4 + length { break; }
+                }
+            }
+            let event = |text: &str| format!("data: {}\n\n", json!({"choices":[{"delta":{"content":text}}]}));
+            let first = event("我先说明一下");
+            let segment = event("这边能确认的信息，");
+            let tail = format!("{}data: [DONE]\n\n", event("剩下部分稍后说明。"));
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", first.len() + segment.len() + tail.len()).unwrap();
+            socket.write_all(first.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+            socket.write_all(segment.as_bytes()).unwrap();
+            let before_eof = received.recv_timeout(Duration::from_secs(2)).is_ok();
+            socket.write_all(tail.as_bytes()).unwrap();
+            before_eof
+        });
+        let (trace, path) = VoiceTrace::capture(Instant::now());
+        let mut emitted = Vec::new();
+        let result = trace.scope(|| send_chat_request(
+            &format!("http://127.0.0.1:{port}/chat/completions"), "loopback-only", "fixture",
+            "fixture", &[], "fixture", None, 128, false, None, &mut |sentence| {
+                let _ = sent.send(());
+                emitted.push(sentence);
+            },
+        ));
+        assert!(server.join().unwrap(), "the first segment must be delivered while EOF is withheld");
+        let (status, answer, _) = result.unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(answer, emitted.concat());
+        assert_eq!(emitted.len(), 2);
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(&path).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(entries.iter().map(|v| v["stage"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["LlmRequest", "LlmFirstToken", "LlmFirstSegment", "LlmFinished"]);
+        assert!(entries[2]["elapsed_ms"].as_u64().unwrap() >= entries[1]["elapsed_ms"].as_u64().unwrap() + 20);
+        drop(trace);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

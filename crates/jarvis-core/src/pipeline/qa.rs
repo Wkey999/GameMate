@@ -1795,6 +1795,8 @@ impl JarvisRuntime {
         voice_input: Option<(String, u32, u64)>,
         input_ended_at: Instant,
     ) {
+        crate::voice_timing::VoiceTrace::new(input_ended_at)
+            .record(crate::voice_timing::Stage::PipelineEntered);
         *self.last_activity_at.lock().await = Instant::now();
         if voice_input.is_none() {
             self.yield_proactive_speech_to_player().await;
@@ -1991,6 +1993,7 @@ impl JarvisRuntime {
             input_ended_at,
             voice_input.as_ref().map(|(_, ms, _)| *ms),
         ));
+        timing.trace.record(crate::voice_timing::Stage::InputAccepted);
         if attached_image.is_none() {
             self.auto_memory(&cleaned_question, &timing.id).await;
             let state = self.state.read().await;
@@ -3627,6 +3630,7 @@ impl JarvisRuntime {
         }
         let web_clone = web_snippets.clone();
         let streaming_tx = sentence_tx.clone();
+        let llm_trace = timing.trace.clone();
         let memory_store = self.memory_store.clone();
         let memory_ids = if in_boss_combat && !crate::brain::prompt::is_state_change_claim(&cleaned_question) {
             Vec::new()
@@ -3636,7 +3640,7 @@ impl JarvisRuntime {
         };
         let qa_res = tokio::task::spawn_blocking(move || {
             let _ = memory_store.mark_used(&memory_ids);
-            run_multimodal_qa_streaming(
+            llm_trace.scope(|| run_multimodal_qa_streaming(
                 &q_clone,
                 &history_clone,
                 attached_image.as_deref().or(screenshot_bytes.as_deref()),
@@ -3650,7 +3654,7 @@ impl JarvisRuntime {
                         sent_counter.fetch_add(1, Ordering::SeqCst);
                     }
                 },
-            )
+            ))
         })
         .await
         .map_err(|_| QaRequestError::Transport)
@@ -3802,6 +3806,7 @@ impl JarvisRuntime {
     }
 
     pub(super) fn set_record_latency(record: &mut QaEvidenceRecord, timing: &ReplyTiming) {
+        timing.trace.record(crate::voice_timing::Stage::ReplyReady);
         let playback = timing.playback_start.get();
         record.latency = Some(QaLatency {
             asr_ms: timing.asr_ms,

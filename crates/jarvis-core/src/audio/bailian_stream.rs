@@ -6,6 +6,7 @@
 //! interruptible (including while applying playback backpressure).
 
 use super::tts::TtsSpeakRequest;
+use crate::voice_timing::{Stage, mark};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -46,7 +47,9 @@ pub(super) fn stream(
         return Err("百炼单次播报文本不能超过 20000 字符".into());
     }
     let result = (|| {
+        mark(Stage::SocketConnecting);
         let mut socket = native::Socket::open(&host, token, &cancelled)?;
+        mark(Stage::SocketReady);
         let task_id = native::task_id()?;
         run_session(&mut socket, req, &task_id, &cancelled, on_pcm)
     })();
@@ -119,6 +122,87 @@ trait Wire {
         cancelled: &impl Fn() -> bool,
         deadline: Instant,
     ) -> Result<Frame, String>;
+    fn poll(
+        &mut self,
+        cancelled: &impl Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<Option<Frame>, String> {
+        self.receive(cancelled, deadline).map(Some)
+    }
+}
+
+enum TextInput {
+    Text(String),
+    Pending,
+    End,
+}
+
+/// One duplex task for a whole reply. The bounded input receiver is polled
+/// between socket completions, so a pending receive never blocks later text.
+pub(super) fn stream_turn(
+    req: &TtsSpeakRequest,
+    text: tokio::sync::mpsc::Receiver<String>,
+    cancelled: impl Fn() -> bool,
+    on_pcm: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    stream_turn_with(req, text, cancelled, on_pcm, native::Socket::open)
+}
+
+fn stream_turn_with<W: Wire, C: Fn() -> bool>(
+    req: &TtsSpeakRequest,
+    mut text: tokio::sync::mpsc::Receiver<String>,
+    cancelled: C,
+    on_pcm: impl FnMut(&[u8]) -> Result<(), String>,
+    connect: impl FnOnce(&str, &str, &C) -> Result<W, String>,
+) -> Result<(), String> {
+    check_cancel(&cancelled)?;
+    let host = endpoint_host(&req.base_url)?;
+    let token = req.api_key.as_deref().unwrap_or_default().trim();
+    if token.is_empty() || token.bytes().any(|b| b <= 32 || b >= 127) {
+        return Err("百炼 API Key 为空或包含非法字符".into());
+    }
+    if req.model.trim() != MODEL
+        || req.voice.trim().is_empty()
+        || req.voice.chars().any(char::is_control)
+    {
+        return Err("百炼模型或音色不正确".into());
+    }
+    let result = (|| {
+        mark(Stage::SocketConnecting);
+        let mut socket = connect(&host, token, &cancelled)?;
+        mark(Stage::SocketReady);
+        let task = native::task_id()?;
+        run_session_input(
+            &mut socket,
+            req,
+            &task,
+            &cancelled,
+            || {
+                loop {
+                    match text.try_recv() {
+                        Ok(text) => {
+                            let text = super::tts::format_text_for_tts_backend(
+                                &text,
+                                &req.provider,
+                                &req.model,
+                            );
+                            if !text.is_empty() {
+                                return TextInput::Text(text);
+                            }
+                        }
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                            return TextInput::Pending;
+                        }
+                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            return TextInput::End;
+                        }
+                    }
+                }
+            },
+            on_pcm,
+        )
+    })();
+    result.map_err(|err| err.replace(token, "[redacted]").chars().take(512).collect())
 }
 
 fn run_session(
@@ -126,24 +210,76 @@ fn run_session(
     req: &TtsSpeakRequest,
     task: &str,
     cancelled: &impl Fn() -> bool,
+    on_pcm: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut first = Some(req.text.clone());
+    run_session_input(
+        wire,
+        req,
+        task,
+        cancelled,
+        || first.take().map(TextInput::Text).unwrap_or(TextInput::End),
+        on_pcm,
+    )
+}
+
+fn run_session_input(
+    wire: &mut impl Wire,
+    req: &TtsSpeakRequest,
+    task: &str,
+    cancelled: &impl Fn() -> bool,
+    mut next_text: impl FnMut() -> TextInput,
     mut on_pcm: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     check_cancel(cancelled)?;
     let total_deadline = Instant::now() + TASK_TIMEOUT;
     let mut deadline = Instant::now() + IO_TIMEOUT;
     wire.send(run_task(req, task), cancelled)?;
+    mark(Stage::RunTaskSent);
     let mut started = false;
     let mut text = Vec::new();
     let mut text_open = false;
     let mut binary_open = false;
     let mut tail = None;
     let mut received_pcm = false;
+    let mut received_audio_bytes = false;
+    let mut input_finished = false;
+    let mut text_chars = 0usize;
     loop {
         check_cancel(cancelled)?;
         if Instant::now() >= deadline.min(total_deadline) {
             return Err("百炼语音流超时".into());
         }
-        let frame = wire.receive(cancelled, deadline.min(total_deadline))?;
+        if started && !input_finished {
+            // Limit each batch to keep receiving PCM even with queued text.
+            for _ in 0..4 {
+                match next_text() {
+                    TextInput::Text(text) => {
+                        let count = text.chars().count();
+                        text_chars = text_chars.saturating_add(count);
+                        if count > 20_000 || text_chars > 200_000 {
+                            return Err("百炼播报文本超过单段或整轮限制".into());
+                        }
+                        wire.send(
+                            event(task, "continue-task", json!({"input": {"text": text}})),
+                            cancelled,
+                        )?;
+                        mark(Stage::TextSent);
+                        deadline = Instant::now() + AUDIO_TIMEOUT;
+                    }
+                    TextInput::Pending => break,
+                    TextInput::End => {
+                        wire.send(event(task, "finish-task", json!({"input": {}})), cancelled)?;
+                        mark(Stage::FinishTaskSent);
+                        input_finished = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(frame) = wire.poll(cancelled, deadline.min(total_deadline))? else {
+            continue;
+        };
         check_cancel(cancelled)?;
         match frame {
             Frame::Close => return Err("百炼连接在 task-finished 前断开".into()),
@@ -153,6 +289,10 @@ fn run_session(
                 }
                 binary_open = !last;
                 if !bytes.is_empty() {
+                    if !received_audio_bytes {
+                        mark(Stage::FirstAudioBytes);
+                        received_audio_bytes = true;
+                    }
                     deadline = Instant::now() + AUDIO_TIMEOUT;
                 }
                 let mut offset = 0;
@@ -194,14 +334,10 @@ fn run_session(
                 match header["event"].as_str() {
                     Some("task-started") if !started => {
                         started = true;
-                        wire.send(
-                            event(task, "continue-task", json!({"input": {"text": req.text}})),
-                            cancelled,
-                        )?;
-                        wire.send(event(task, "finish-task", json!({"input": {}})), cancelled)?;
+                        mark(Stage::TaskStarted);
                         deadline = Instant::now() + AUDIO_TIMEOUT;
                     }
-                    Some("task-finished") if started => {
+                    Some("task-finished") if started && input_finished => {
                         if tail.is_some() {
                             return Err("百炼 PCM16 流末尾存在不完整采样".into());
                         }
@@ -403,11 +539,30 @@ mod native {
         socket: Handle,
         context: Arc<Context>,
         rx: mpsc::Receiver<Notice>,
+        pending_read: bool,
+        ready: Option<Frame>,
         _connect: Handle,
         _session: Handle,
     }
 
     impl Socket {
+        fn wait_write(
+            &mut self,
+            cancelled: &impl Fn() -> bool,
+            deadline: Instant,
+        ) -> Result<(), String> {
+            loop {
+                match wait(&self.rx, cancelled, deadline)? {
+                    Notice::Complete(WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE) => return Ok(()),
+                    Notice::Read(bytes, kind) if self.pending_read && self.ready.is_none() => {
+                        self.pending_read = false;
+                        self.ready = Some(read_frame(bytes, kind)?);
+                    }
+                    _ => return Err("百炼 WinHTTP 发送事件顺序错误".into()),
+                }
+            }
+        }
+
         pub(super) fn open(
             host: &str,
             token: &str,
@@ -534,6 +689,8 @@ mod native {
                     socket,
                     context,
                     rx,
+                    pending_read: false,
+                    ready: None,
                     _connect: connect,
                     _session: session,
                 })
@@ -562,12 +719,8 @@ mod native {
                     return Err(format!("WinHttpWebSocketSend failed ({code})"));
                 }
             }
-            complete(
-                &self.rx,
-                WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE,
-                cancelled,
-                Instant::now() + IO_TIMEOUT,
-            )
+            let deadline = Instant::now() + IO_TIMEOUT;
+            self.wait_write(cancelled, deadline)
         }
 
         fn receive(
@@ -575,32 +728,71 @@ mod native {
             cancelled: &impl Fn() -> bool,
             deadline: Instant,
         ) -> Result<Frame, String> {
-            check_cancel(cancelled)?;
-            let code = unsafe {
-                WinHttpWebSocketReceive(
-                    self.socket.0,
-                    self.context.receive.get().cast(),
-                    BUFFER_SIZE as u32,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            if code != 0 {
-                return Err(format!("WinHttpWebSocketReceive failed ({code})"));
+            loop {
+                if let Some(frame) = self.poll(cancelled, deadline)? {
+                    return Ok(frame);
+                }
             }
-            match wait(&self.rx, cancelled, deadline)? {
-                Notice::Read(bytes, kind) => match kind {
-                    WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE => Ok(Frame::Text(bytes, true)),
-                    WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE => Ok(Frame::Text(bytes, false)),
-                    WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE => Ok(Frame::Binary(bytes, true)),
-                    WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE => {
-                        Ok(Frame::Binary(bytes, false))
-                    }
-                    WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE => Ok(Frame::Close),
-                    _ => Err("百炼返回未知 WebSocket 分片类型".into()),
-                },
+        }
+
+        fn poll(
+            &mut self,
+            cancelled: &impl Fn() -> bool,
+            deadline: Instant,
+        ) -> Result<Option<Frame>, String> {
+            check_cancel(cancelled)?;
+            if let Some(frame) = self.ready.take() {
+                return Ok(Some(frame));
+            }
+            if Instant::now() >= deadline {
+                return Err("百炼 WinHTTP 操作超时".into());
+            }
+            if !self.pending_read {
+                let code = unsafe {
+                    WinHttpWebSocketReceive(
+                        self.socket.0,
+                        self.context.receive.get().cast(),
+                        BUFFER_SIZE as u32,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                };
+                if code != 0 {
+                    return Err(format!("WinHttpWebSocketReceive failed ({code})"));
+                }
+                self.pending_read = true;
+            }
+            // Leave the native receive outstanding on a poll timeout. The same
+            // worker can send subsequent text while that receive is in flight.
+            match self
+                .rx
+                .recv_timeout(POLL.min(deadline.saturating_duration_since(Instant::now())))
+            {
+                Ok(Notice::Read(bytes, kind)) => {
+                    self.pending_read = false;
+                    read_frame(bytes, kind).map(Some)
+                }
+                Ok(Notice::Error(code)) => Err(format!("百炼 WinHTTP 传输失败 ({code})")),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    check_cancel(cancelled)?;
+                    Ok(None)
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err("百炼 WinHTTP 回调通道断开".into())
+                }
                 _ => Err("百炼 WinHTTP 接收事件顺序错误".into()),
             }
+        }
+    }
+
+    fn read_frame(bytes: Vec<u8>, kind: WINHTTP_WEB_SOCKET_BUFFER_TYPE) -> Result<Frame, String> {
+        match kind {
+            WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE => Ok(Frame::Text(bytes, true)),
+            WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE => Ok(Frame::Text(bytes, false)),
+            WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE => Ok(Frame::Binary(bytes, true)),
+            WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE => Ok(Frame::Binary(bytes, false)),
+            WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE => Ok(Frame::Close),
+            _ => Err("百炼返回未知 WebSocket 分片类型".into()),
         }
     }
 
@@ -637,6 +829,40 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn receive_completion_during_send_is_retained_for_the_next_poll() {
+            let (context, rx) = state();
+            context
+                .tx
+                .send(Notice::Read(
+                    vec![1, 2],
+                    WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE,
+                ))
+                .unwrap();
+            context
+                .tx
+                .send(Notice::Complete(WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE))
+                .unwrap();
+            let mut socket = Socket {
+                socket: Handle(std::ptr::null_mut()),
+                context,
+                rx,
+                pending_read: true,
+                ready: None,
+                _connect: Handle(std::ptr::null_mut()),
+                _session: Handle(std::ptr::null_mut()),
+            };
+            socket
+                .wait_write(&|| false, Instant::now() + IO_TIMEOUT)
+                .unwrap();
+            assert!(!socket.pending_read);
+            assert!(
+                matches!(socket.poll(&|| false, Instant::now() + IO_TIMEOUT).unwrap(),
+                Some(Frame::Binary(bytes, true)) if bytes == [1, 2])
+            );
+            assert!(socket.ready.is_none());
+        }
 
         #[test]
         fn callback_registration_rejects_invalid_status_callback() {
@@ -905,6 +1131,311 @@ mod tests {
         assert_eq!(fake.sent.len(), 3);
         assert_eq!(fake.sent[0]["payload"]["parameters"]["enable_ssml"], false);
         assert_eq!(fake.sent[1]["payload"]["input"]["text"], req.text);
+    }
+
+    #[test]
+    fn timed_fake_session_separates_task_start_from_audio_without_waiting_for_eof() {
+        use crate::voice_timing::VoiceTrace;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Paced {
+            fake: Fake,
+            reads: Rc<Cell<usize>>,
+        }
+        impl Wire for Paced {
+            fn send(&mut self, event: Value, cancel: &impl Fn() -> bool) -> Result<(), String> {
+                self.fake.send(event, cancel)
+            }
+            fn receive(
+                &mut self,
+                cancel: &impl Fn() -> bool,
+                deadline: Instant,
+            ) -> Result<Frame, String> {
+                self.reads.set(self.reads.get() + 1);
+                if self.reads.get() == 1 || self.reads.get() == 3 {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                self.fake.receive(cancel, deadline)
+            }
+        }
+        let reads = Rc::new(Cell::new(0));
+        let mut wire = Paced {
+            fake: Fake {
+                incoming: [
+                    server("task-started"),
+                    Frame::Binary(vec![], true),
+                    Frame::Binary(vec![1, 2, 3, 4], true),
+                    server("task-finished"),
+                ]
+                .into(),
+                ..Default::default()
+            },
+            reads: reads.clone(),
+        };
+        let (trace, path) = VoiceTrace::capture(Instant::now());
+        let trace = trace.provider("bailian-tts");
+        let mut pcm = Vec::new();
+        trace
+            .scope(|| {
+                run_session(&mut wire, &request(), "test", &|| false, |bytes| {
+                    assert_eq!(
+                        reads.get(),
+                        3,
+                        "first PCM must reach the consumer before task-finished"
+                    );
+                    pcm.extend_from_slice(bytes);
+                    Ok(())
+                })
+            })
+            .unwrap();
+        let entries: Vec<Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|v| v["stage"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "RunTaskSent",
+                "TaskStarted",
+                "TextSent",
+                "FinishTaskSent",
+                "FirstAudioBytes"
+            ]
+        );
+        assert!(entries[1]["elapsed_ms"].as_u64().unwrap() >= 20);
+        assert!(
+            entries[4]["elapsed_ms"].as_u64().unwrap()
+                >= entries[2]["elapsed_ms"].as_u64().unwrap() + 20
+        );
+        assert!(
+            entries
+                .iter()
+                .all(|v| v["provider"] == "bailian" && v.as_object().unwrap().len() == 5)
+        );
+        assert_eq!(pcm, [1, 2, 3, 4]);
+        drop(trace);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn whole_reply_uses_one_connection_and_task_and_accepts_text_after_first_pcm() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Log {
+            sent: Vec<Value>,
+            closed: usize,
+            clock_ms: u64,
+            pcm_at: Vec<u64>,
+        }
+        struct Duplex {
+            log: Arc<Mutex<Log>>,
+            incoming: VecDeque<Frame>,
+        }
+        impl Drop for Duplex {
+            fn drop(&mut self) {
+                self.log.lock().unwrap().closed += 1;
+            }
+        }
+        impl Wire for Duplex {
+            fn send(&mut self, value: Value, stop: &impl Fn() -> bool) -> Result<(), String> {
+                check_cancel(stop)?;
+                let task = value["header"]["task_id"].as_str().unwrap();
+                match value["header"]["action"].as_str().unwrap() {
+                    "run-task" => {
+                        self.log.lock().unwrap().clock_ms += 400;
+                        self.incoming.push_back(Frame::Text(
+                            serde_json::to_vec(
+                                &json!({"header":{"event":"task-started","task_id":task}}),
+                            )
+                            .unwrap(),
+                            true,
+                        ));
+                    }
+                    "continue-task" => self.incoming.push_back(Frame::Binary(vec![0; 1920], true)),
+                    "finish-task" => self.incoming.push_back(Frame::Text(
+                        serde_json::to_vec(
+                            &json!({"header":{"event":"task-finished","task_id":task}}),
+                        )
+                        .unwrap(),
+                        true,
+                    )),
+                    _ => panic!("unexpected event"),
+                }
+                self.log.lock().unwrap().sent.push(value);
+                Ok(())
+            }
+            fn receive(&mut self, _: &impl Fn() -> bool, _: Instant) -> Result<Frame, String> {
+                panic!("duplex driver must poll rather than block waiting for audio")
+            }
+            fn poll(
+                &mut self,
+                stop: &impl Fn() -> bool,
+                _: Instant,
+            ) -> Result<Option<Frame>, String> {
+                check_cancel(stop)?;
+                Ok(self.incoming.pop_front())
+            }
+        }
+        let log = Arc::new(Mutex::new(Log::default()));
+        let opens = AtomicUsize::new(0);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.try_send("保持距离，等待机会。".into()).unwrap();
+        let mut later_text = Some(tx);
+        let mut frames = 0;
+        stream_turn_with(
+            &request(),
+            rx,
+            || false,
+            |_| {
+                frames += 1;
+                {
+                    let mut log = log.lock().unwrap();
+                    log.clock_ms += 40;
+                    let at = log.clock_ms;
+                    log.pcm_at.push(at);
+                }
+                if let Some(tx) = later_text.take() {
+                    let guard = log.lock().unwrap();
+                    assert_eq!(
+                        guard.sent.len(),
+                        2,
+                        "first PCM precedes finish-task and the later text"
+                    );
+                    drop(guard);
+                    tx.try_send("看到破绽之后再行动。".into()).unwrap();
+                    // Closing input now must send exactly one finish-task.
+                }
+                Ok(())
+            },
+            |_, _, _| {
+                opens.fetch_add(1, Ordering::SeqCst);
+                log.lock().unwrap().clock_ms += 300;
+                Ok(Duplex {
+                    log: log.clone(),
+                    incoming: VecDeque::new(),
+                })
+            },
+        )
+        .unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+        assert_eq!(log.closed, 1);
+        assert_eq!(frames, 2);
+        assert_eq!(
+            log.sent
+                .iter()
+                .map(|v| v["header"]["action"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["run-task", "continue-task", "continue-task", "finish-task"]
+        );
+        let id = &log.sent[0]["header"]["task_id"];
+        assert!(log.sent.iter().all(|v| &v["header"]["task_id"] == id));
+        let texts: String = log
+            .sent
+            .iter()
+            .filter_map(|v| v["payload"]["input"]["text"].as_str())
+            .collect();
+        assert_eq!(texts, "保持距离，等待机会。看到破绽之后再行动。");
+        let continuous_pcm_at = log.pcm_at.clone();
+        drop(log);
+
+        // Reproduce the old speech.rs policy: invoke the transport separately
+        // for each sentence. This is a lifecycle comparison, not a cloud benchmark.
+        let baseline = Arc::new(Mutex::new(Log::default()));
+        let baseline_opens = AtomicUsize::new(0);
+        for sentence in ["保持距离，等待机会。", "看到破绽之后再行动。"] {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            tx.try_send(sentence.to_string()).unwrap();
+            drop(tx);
+            stream_turn_with(
+                &request(),
+                rx,
+                || false,
+                |_| {
+                    let mut log = baseline.lock().unwrap();
+                    log.clock_ms += 40;
+                    let at = log.clock_ms;
+                    log.pcm_at.push(at);
+                    Ok(())
+                },
+                |_, _, _| {
+                    baseline_opens.fetch_add(1, Ordering::SeqCst);
+                    baseline.lock().unwrap().clock_ms += 300;
+                    Ok(Duplex {
+                        log: baseline.clone(),
+                        incoming: VecDeque::new(),
+                    })
+                },
+            )
+            .unwrap();
+        }
+        let baseline = baseline.lock().unwrap();
+        assert_eq!(baseline_opens.load(Ordering::SeqCst), 2);
+        assert_eq!(baseline.closed, 2);
+        assert_eq!(
+            baseline
+                .sent
+                .iter()
+                .filter(|v| v["header"]["action"] == "run-task")
+                .count(),
+            2
+        );
+        // Controlled logical time: 300 ms connection + 400 ms task startup +
+        // 40 ms first PCM. These are injected fixture costs, never live metrics.
+        assert_eq!(baseline.pcm_at, [740, 1480]);
+        assert_eq!(continuous_pcm_at, [740, 780]);
+    }
+
+    #[test]
+    fn pending_text_does_not_finish_the_task_and_can_be_cancelled() {
+        let stop = std::cell::Cell::new(false);
+        struct Idle<'a> {
+            stop: &'a std::cell::Cell<bool>,
+            sent: Vec<Value>,
+            polls: usize,
+        }
+        impl Wire for Idle<'_> {
+            fn send(&mut self, value: Value, _: &impl Fn() -> bool) -> Result<(), String> {
+                self.sent.push(value);
+                Ok(())
+            }
+            fn receive(&mut self, _: &impl Fn() -> bool, _: Instant) -> Result<Frame, String> {
+                panic!()
+            }
+            fn poll(&mut self, _: &impl Fn() -> bool, _: Instant) -> Result<Option<Frame>, String> {
+                self.polls += 1;
+                if self.polls == 1 {
+                    return Ok(Some(server("task-started")));
+                }
+                self.stop.set(true);
+                Ok(None)
+            }
+        }
+        let mut wire = Idle {
+            stop: &stop,
+            sent: Vec::new(),
+            polls: 0,
+        };
+        let error = run_session_input(
+            &mut wire,
+            &request(),
+            "test",
+            &|| stop.get(),
+            || TextInput::Pending,
+            |_| panic!(),
+        )
+        .unwrap_err();
+        assert_eq!(error, "stream cancelled");
+        assert_eq!(
+            wire.sent.len(),
+            1,
+            "pending input must never be mistaken for EOF"
+        );
     }
 
     #[test]

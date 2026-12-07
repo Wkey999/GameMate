@@ -5,6 +5,7 @@ use super::tts::{
     resolve_fish_tts_endpoint, resolve_fish_tts_model,
 };
 use crate::brain::http::post_stream;
+use crate::voice_timing::{Stage, VoiceTrace, mark};
 use std::collections::VecDeque;
 use std::mem::size_of;
 use std::ptr::addr_of;
@@ -26,22 +27,65 @@ pub(crate) fn start(
     req: TtsSpeakRequest,
     cancelled: CancelCheck,
     network: Arc<Semaphore>,
+    trace: Option<VoiceTrace>,
 ) -> PcmPackets {
     let (tx, rx) = mpsc::channel(BUFFERED_FRAMES);
     tokio::spawn(async move {
+        if let Some(trace) = &trace {
+            trace.record(Stage::NetworkQueued);
+        }
         let Ok(permit) = network.acquire_owned().await else {
             return;
         };
         if cancelled() || tx.is_closed() {
             return;
         }
+        if let Some(trace) = &trace {
+            trace.record(Stage::NetworkAcquired);
+        }
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let result = download(&req, &tx, &cancelled);
+            let download = || download(&req, &tx, &cancelled);
+            let result = match trace {
+                Some(trace) => trace.scope(download),
+                None => download(),
+            };
             if let Err(err) = result {
                 let _ = send(&tx, Err(err), &*cancelled);
             }
         });
+    });
+    rx
+}
+
+/// The whole Bailian reply shares one network task and one PCM receiver.
+pub(crate) fn start_bailian_turn(
+    req: TtsSpeakRequest,
+    text: tokio::sync::mpsc::Receiver<String>,
+    cancelled: CancelCheck,
+    trace: Option<VoiceTrace>,
+) -> PcmPackets {
+    let (tx, rx) = mpsc::channel(BUFFERED_FRAMES);
+    tokio::task::spawn_blocking(move || {
+        let stopped = || cancelled() || tx.is_closed();
+        let work = || {
+            mark(Stage::TtsRequest);
+            let mut pcm = PcmFramer::new();
+            super::bailian_stream::stream_turn(&req, text, stopped, |bytes| {
+                pcm.push(bytes, |frame| send(&tx, Ok(frame), &stopped))
+            })?;
+            if let Some(tail) = pcm.finish()? {
+                send(&tx, Ok(tail), &stopped)?;
+            }
+            Ok::<_, String>(())
+        };
+        let result = match trace {
+            Some(trace) => trace.scope(work),
+            None => work(),
+        };
+        if let Err(error) = result {
+            let _ = send(&tx, Err(error), &stopped);
+        }
     });
     rx
 }
@@ -118,6 +162,9 @@ impl PcmFramer {
                 return Err("流式音频响应带有非 PCM 音频头".to_string());
             }
             if self.pending.len() == FRAME_BYTES {
+                if !self.emitted {
+                    mark(Stage::FirstPcmFrame);
+                }
                 emit(std::mem::replace(
                     &mut self.pending,
                     Vec::with_capacity(FRAME_BYTES),
@@ -135,6 +182,9 @@ impl PcmFramer {
         if self.pending.is_empty() && !self.emitted {
             return Err("没有返回 PCM 音频".to_string());
         }
+        if !self.pending.is_empty() && !self.emitted {
+            mark(Stage::FirstPcmFrame);
+        }
         Ok((!self.pending.is_empty()).then_some(self.pending))
     }
 }
@@ -146,13 +196,26 @@ fn download(
 ) -> Result<(), String> {
     let stopped = || cancelled() || tx.is_closed();
     let mut pcm = PcmFramer::new();
-    let mut on_pcm = |bytes: &[u8]| pcm.push(bytes, |frame| send(tx, Ok(frame), &stopped));
+    let mut received_bytes = false;
+    let mut on_pcm = |bytes: &[u8]| {
+        if !received_bytes && !bytes.is_empty() {
+            if !req.provider.eq_ignore_ascii_case(super::bailian::PROVIDER) {
+                mark(Stage::FirstAudioBytes);
+            }
+            received_bytes = true;
+        }
+        pcm.push(bytes, |frame| send(tx, Ok(frame), &stopped))
+    };
     if req.provider.eq_ignore_ascii_case(super::bailian::PROVIDER) {
         let text = format_text_for_tts_backend(&req.text, &req.provider, &req.model);
         if text.is_empty() {
             return Ok(());
         }
-        let req = TtsSpeakRequest { text, ..req.clone() };
+        let req = TtsSpeakRequest {
+            text,
+            ..req.clone()
+        };
+        mark(Stage::TtsRequest);
         super::bailian_stream::stream(&req, stopped, &mut on_pcm)?;
     } else {
         let token = req.api_key.as_deref().map(str::trim).unwrap_or_default();
@@ -166,6 +229,7 @@ fn download(
             return Ok(());
         }
         let body = fish_request_body(&text, req, true)?;
+        mark(Stage::TtsRequest);
         post_stream(
             &endpoint,
             token,
@@ -185,14 +249,30 @@ fn download(
 
 pub(crate) fn play(
     first: Vec<u8>,
+    packets: PcmPackets,
+    cancelled: CancelCheck,
+    on_started: impl FnOnce(Instant),
+) -> Result<(), String> {
+    play_with_output(first, packets, cancelled, on_started, WaveOutput::open)
+}
+
+trait PcmOutput {
+    fn write(&mut self, bytes: Vec<u8>) -> Result<(), String>;
+    fn reap(&mut self) -> Result<(), String>;
+    fn queued(&self) -> usize;
+}
+
+fn play_with_output<O: PcmOutput>(
+    first: Vec<u8>,
     mut packets: PcmPackets,
     cancelled: CancelCheck,
     on_started: impl FnOnce(Instant),
+    open: impl FnOnce() -> Result<O, String>,
 ) -> Result<(), String> {
     if cancelled() {
         return Ok(());
     }
-    let mut output = WaveOutput::open()?;
+    let mut output = open()?;
     if cancelled() {
         return Ok(());
     }
@@ -204,7 +284,7 @@ pub(crate) fn play(
             return Ok(());
         }
         output.reap()?;
-        if output.queued.len() >= OUTPUT_FRAMES {
+        if output.queued() >= OUTPUT_FRAMES {
             std::thread::sleep(POLL);
             continue;
         }
@@ -215,9 +295,9 @@ pub(crate) fn play(
             Err(TryRecvError::Empty) => std::thread::sleep(POLL),
         }
     };
-    while !output.queued.is_empty() && !cancelled() {
+    while output.queued() > 0 && !cancelled() {
         output.reap()?;
-        if !output.queued.is_empty() {
+        if output.queued() > 0 {
             std::thread::sleep(POLL);
         }
     }
@@ -240,6 +320,18 @@ impl Drop for WaveBlock {
 struct WaveOutput {
     device: HWAVEOUT,
     queued: VecDeque<WaveBlock>,
+}
+
+impl PcmOutput for WaveOutput {
+    fn write(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        WaveOutput::write(self, bytes)
+    }
+    fn reap(&mut self) -> Result<(), String> {
+        WaveOutput::reap(self)
+    }
+    fn queued(&self) -> usize {
+        self.queued.len()
+    }
 }
 
 fn mm_ok(result: u32, action: &str) -> Result<(), String> {
@@ -386,5 +478,115 @@ mod tests {
         let mut framer = PcmFramer::new();
         framer.push(&[0, 1, 2], |_| Ok(())).unwrap();
         assert!(framer.finish().is_err());
+    }
+
+    #[test]
+    fn first_pcm_diagnostic_marks_full_frames_and_short_eof_tails_once() {
+        for size in [FRAME_BYTES + 2, 2] {
+            let (trace, path) = VoiceTrace::capture(Instant::now());
+            trace.scope(|| {
+                let mut framer = PcmFramer::new();
+                let mut samples = Vec::new();
+                framer
+                    .push(&vec![0; size], |frame| {
+                        samples.extend(frame);
+                        Ok(())
+                    })
+                    .unwrap();
+                if let Some(tail) = framer.finish().unwrap() {
+                    samples.extend(tail);
+                }
+                assert_eq!(samples.len(), size);
+            });
+            let log = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(log.lines().count(), 1);
+            assert!(log.contains("FirstPcmFrame"));
+            drop(trace);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn full_pcm_queue_can_be_cancelled_without_waiting_for_the_consumer() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(Ok(vec![0; FRAME_BYTES])).unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stopped = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            send(&tx, Ok(vec![0; FRAME_BYTES]), &|| {
+                stopped.load(Ordering::Acquire)
+            })
+        });
+        cancelled.store(true, Ordering::Release);
+        assert_eq!(worker.join().unwrap().unwrap_err(), "stream cancelled");
+    }
+
+    #[test]
+    fn continuous_turn_opens_and_closes_one_player_and_never_replays_after_error() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct Counts {
+            opens: AtomicUsize,
+            closes: AtomicUsize,
+            bytes: Mutex<Vec<u8>>,
+        }
+        struct Output(Arc<Counts>);
+        impl PcmOutput for Output {
+            fn write(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+                self.0.bytes.lock().unwrap().extend(bytes);
+                Ok(())
+            }
+            fn reap(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn queued(&self) -> usize {
+                0
+            }
+        }
+        impl Drop for Output {
+            fn drop(&mut self) {
+                self.0.closes.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        for fail_after_first in [false, true] {
+            let counts = Arc::new(Counts::default());
+            let (tx, rx) = mpsc::channel(BUFFERED_FRAMES);
+            let started = Arc::new(AtomicUsize::new(0));
+            let result = play_with_output(
+                vec![1, 2],
+                rx,
+                Arc::new(|| false),
+                |_| {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(&*counts.bytes.lock().unwrap(), &[1, 2]);
+                    // The rest of the turn arrives only after playback starts.
+                    tx.try_send(if fail_after_first {
+                        Err("fixture failure".into())
+                    } else {
+                        Ok(vec![3, 4])
+                    })
+                    .unwrap();
+                    drop(tx);
+                },
+                || {
+                    counts.opens.fetch_add(1, Ordering::SeqCst);
+                    Ok(Output(counts.clone()))
+                },
+            );
+            assert_eq!(result.is_err(), fail_after_first);
+            assert_eq!(started.load(Ordering::SeqCst), 1);
+            assert_eq!(counts.opens.load(Ordering::SeqCst), 1);
+            assert_eq!(counts.closes.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                &*counts.bytes.lock().unwrap(),
+                if fail_after_first {
+                    &[1, 2][..]
+                } else {
+                    &[1, 2, 3, 4][..]
+                }
+            );
+        }
     }
 }

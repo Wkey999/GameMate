@@ -2249,8 +2249,11 @@ async fn fish_pcm_starts_before_eof_and_interrupt_closes_the_request() {
         let _ = closed_tx.send(socket.read(&mut buffer));
     });
 
-    let runtime = JarvisRuntime::new();
-    let timing = Arc::new(ReplyTiming::new(Instant::now(), None));
+    let runtime = JarvisRuntime::new_synthetic();
+    let mut timing = ReplyTiming::new(Instant::now(), None);
+    let (trace, trace_path) = crate::voice_timing::VoiceTrace::capture(timing.input_ended_at);
+    timing.trace = trace;
+    let timing = Arc::new(timing);
     let req = TtsSpeakRequest {
         text: String::new(),
         provider: "fish-tts".to_string(),
@@ -2292,6 +2295,15 @@ async fn fish_pcm_starts_before_eof_and_interrupt_closes_the_request() {
             .get()
             .is_some_and(|(_, streaming)| *streaming)
     );
+    let entries: Vec<serde_json::Value> = fs::read_to_string(&trace_path).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    for stage in ["TtsSegmentReady", "NetworkQueued", "NetworkAcquired", "TtsRequest",
+        "FirstAudioBytes", "FirstPcmFrame", "PlaybackSubmitted"] {
+        assert!(entries.iter().any(|v| v["stage"] == stage), "missing {stage}");
+    }
+    assert!(entries.iter().any(|v| v["stage"] == "TtsRequest" && v["provider"] == "fish"));
+    drop(timing);
+    fs::remove_file(trace_path).unwrap();
     let disconnected = match &closed {
         Ok(Ok(Ok(0))) => true,
         Ok(Ok(Err(err))) => matches!(
@@ -4078,6 +4090,51 @@ fn bailian_streams_dynamic_audio_but_keeps_existing_file_cache_path() {
     assert!(narration.uses_pcm && narration.skip_stop_all_for_bgm);
     assert!(!pcm_playback_policy("bailian-tts", true, true, false).uses_pcm);
     assert!(!pcm_playback_policy("bailian-tts", false, false, false).uses_pcm);
+}
+
+#[test]
+fn bailian_fault_replays_the_whole_reply_only_before_any_output_and_never_on_cancel() {
+    assert!(super::speech::bailian_needs_whole_reply_fallback(false, false));
+    assert!(!super::speech::bailian_needs_whole_reply_fallback(true, false));
+    assert!(!super::speech::bailian_needs_whole_reply_fallback(false, true));
+    assert!(!super::speech::bailian_needs_whole_reply_fallback(true, true));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn bailian_text_queue_is_bounded_and_retains_all_text_for_preplay_fallback() {
+    let (source, sentences) = tokio::sync::mpsc::unbounded_channel();
+    source.send("第二句保留原来的句读。".into()).unwrap();
+    source.send("第三句也不会丢失。".into()).unwrap();
+    drop(source);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let forwarding = tokio::spawn(super::speech::forward_bailian_text(
+        "第一句。".into(), sentences, tx, Arc::new(|| false)));
+    tokio::task::yield_now().await;
+    assert_eq!(rx.len(), 1);
+    assert!(!forwarding.is_finished(), "backpressure must stop forwarding into a full queue");
+    // A failed connection closes the transport input; the forwarder must still
+    // gather the complete reply once for the existing offline fallback.
+    assert_eq!(rx.recv().await.unwrap(), "第一句。");
+    drop(rx);
+    assert_eq!(forwarding.await.unwrap().unwrap(),
+        "第一句。第二句保留原来的句读。第三句也不会丢失。");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn bailian_cancel_releases_full_text_backpressure_without_waiting_for_llm_eof() {
+    let (source, sentences) = tokio::sync::mpsc::unbounded_channel();
+    source.send("第二句。".into()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::clone(&stop);
+    let forwarding = tokio::spawn(super::speech::forward_bailian_text(
+        "第一句。".into(), sentences, tx, Arc::new(move || cancel.load(Ordering::SeqCst))));
+    tokio::task::yield_now().await;
+    stop.store(true, Ordering::SeqCst);
+    assert!(tokio::time::timeout(Duration::from_millis(200), forwarding).await.unwrap().unwrap().is_none());
+    assert!(source.send("取消后内容。".into()).is_err());
 }
 
 #[test]

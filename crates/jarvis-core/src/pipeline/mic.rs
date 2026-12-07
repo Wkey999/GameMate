@@ -60,6 +60,8 @@ impl JarvisRuntime {
                             runtime.set_tts_notice(Some("上一句还在处理，这句未发送。".to_string())).await;
                             return;
                         }
+                        let trace = crate::voice_timing::VoiceTrace::new(input_ended_at);
+                        trace.record(crate::voice_timing::Stage::CaptureComplete);
                         let Ok(asr_guard) = asr_in_flight.try_lock() else {
                             return;
                         };
@@ -85,12 +87,14 @@ impl JarvisRuntime {
                             asr_api_key: None,
                         };
                         let asr_started = Instant::now();
+                        trace.record(crate::voice_timing::Stage::AsrStarted);
                         let session = Arc::clone(&asr_session);
                         let transcript = tokio::task::spawn_blocking(move || {
                             session.transcribe(req, || load_cloud_asr_key(&asr_url, &llm_url))
                         }).await;
                         drop(asr_guard);
                         let asr_ms = asr_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        trace.record(crate::voice_timing::Stage::AsrFinished);
                         if asr_session.is_stopped()
                             || runtime.speech_generation.load(Ordering::SeqCst) != speech_generation
                         {
