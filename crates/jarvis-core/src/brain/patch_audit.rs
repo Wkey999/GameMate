@@ -353,6 +353,7 @@ pub(super) fn verify(
         || title.contains("黑夜君临")
     {
         return Ok(VerifiedAnswer {
+            direct_confirmation: true,
             answer: "暂时没有这款游戏可核对的官方补丁目录，无法确认最近几个版本的改动。"
                 .to_string(),
             sources: Vec::new(),
@@ -459,7 +460,7 @@ pub(super) fn verify(
         ));
         sources.push(note.source);
     }
-    Ok(VerifiedAnswer { answer, sources })
+    Ok(VerifiedAnswer { direct_confirmation: true, answer, sources })
 }
 
 #[cfg(test)]

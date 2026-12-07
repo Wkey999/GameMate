@@ -318,18 +318,18 @@ fn builtin_low_hp_lines(tone: &PersonaTone) -> &'static [&'static str] {
 
 fn builtin_web_search_fillers(tone: &PersonaTone) -> &'static [&'static str] {
     match tone {
-        PersonaTone::PureTool => &["正在联网查证。", "正在核对来源。"],
-        PersonaTone::TsundereTease => &["鱼片等我查一下嘛。", "我去网上核对一下。"],
-        PersonaTone::GentleBuddy => &["姐姐帮你查一下。", "等我核对一下来源。"],
-        PersonaTone::ClaudeGentle => &["稍等，我查一下来源。", "我们先核实一下。"],
-        PersonaTone::QwenLively => &["稍候，我去查证一番。", "容我核对一下出处。"],
-        PersonaTone::GeminiQuirky => &["本喵去网上查一下！", "等等喵，我核对一下！"],
-        PersonaTone::GlmFox => &["正在查证，稍等一下。", "我先核对公开资料。"],
-        PersonaTone::KimiMoon => &["等我轻轻翻一下资料。", "我去查一下来源。"],
-        PersonaTone::LlamaSleepy => &["唔，我去查一下喔。", "稍等，我翻一下资料。"],
-        PersonaTone::SavageRoast => &["等着，我去核实一下。", "先查清楚再说。"],
-        PersonaTone::ThanosBro => &["哥们儿，我去查一下。", "等我核对一下消息。"],
-        PersonaTone::Custom => &["我去网上查一下。", "稍等，我核对一下。"],
+        PersonaTone::PureTool => &["正在联网查找并核对相关来源。", "正在检索公开资料并核实出处。"],
+        PersonaTone::TsundereTease => &["鱼片等我一下，我去查查最新消息。", "鱼片别急嘛，我去网上核对一下。"],
+        PersonaTone::GentleBuddy => &["姐姐帮你查查，先核对一下来源。", "别着急，姐姐去看看最新的消息。"],
+        PersonaTone::ClaudeGentle => &["稍等一会儿，我先核对公开来源。", "我去查查资料，咱们核实了再聊。"],
+        PersonaTone::QwenLively => &["稍候片刻，容我替你查证一番。", "容我翻翻资料，替你核对下出处。"],
+        PersonaTone::GeminiQuirky => &["本喵去查查资料，你先稍等一下！", "等一等喵，我去核对最新消息！"],
+        PersonaTone::GlmFox => &["收到，我先查阅资料并核实出处。", "请稍等一下，我去核对公开消息。"],
+        PersonaTone::KimiMoon => &["等我轻轻翻翻资料，核对下来源。", "我去找找相关消息，你稍等一下。"],
+        PersonaTone::LlamaSleepy => &["唔，等我慢慢翻翻资料核对一下。", "稍等一小会儿，我去查查来源喔。"],
+        PersonaTone::SavageRoast => &["等着啊，我先查清楚消息再跟你说。", "先别急着下结论，我去核对来源。"],
+        PersonaTone::ThanosBro => &["哥们儿等我一下，我去查查消息。", "先别着急，哥们儿去核对下来源。"],
+        PersonaTone::Custom => &["我去网上查查资料，核对下来源。", "稍等一下，我先核实相关的消息。"],
     }
 }
 
@@ -767,7 +767,8 @@ mod tests {
             assert_eq!(engine.pick_web_search_filler(&tone), first);
             let prewarm = collect_prewarm_lines(&tone);
             for line in [first, second] {
-                assert!((5..=16).contains(&line.chars().count()), "{tone:?}: {line}");
+                assert!((11..=16).contains(&line.chars().filter(|ch| ch.is_alphanumeric()).count()), "{tone:?}: {line}");
+                if tone == PersonaTone::TsundereTease { assert!(line.contains("鱼片")); }
                 assert!(prewarm.contains(&line));
             }
         }

@@ -107,6 +107,7 @@ fn lookup_test_call(question: &str) -> SearchCall {
 
 fn lookup_test_answer(text: &str) -> VerifiedAnswer {
     VerifiedAnswer {
+        direct_confirmation: true,
         answer: text.to_owned(),
         sources: vec![NewsReference {
             title: "离线剧情夹具".to_owned(),
@@ -193,6 +194,51 @@ async fn general_web_followup_routes_the_cited_subject_and_does_not_guess_a_new_
     assert_eq!(calls.len(), 4);
     assert!(!calls[3].question.contains("北京大学"), "{}", calls[3].question);
     assert!(calls[3].question.contains("清华大学"));
+}
+
+#[tokio::test]
+async fn related_updates_and_query_specific_failures_stay_visible_and_are_never_confirmed_cache_hits() {
+    for mode in ["related", "no_evidence", "service", "authentication"] {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<SearchCall>::new()));
+        let mut runtime = route_runtime_with_canary(calls.clone(), "unused", true, GameAttachStatus::NoGame, None).await;
+        let recorded = calls.clone();
+        runtime.search_dispatch = Some(Arc::new(move |call| {
+            recorded.lock().unwrap().push(call);
+            Box::pin(async move {
+                match mode {
+                    "related" => {
+                        let mut answer = lookup_test_answer("本次来源未找到对这个问题的直接确认；相关最新动态：发布了更新。");
+                        answer.direct_confirmation = false;
+                        Ok(Some(answer))
+                    }
+                    "no_evidence" => Err(LookupError::NoEvidenceForQuery("搜了『Google Antigravity quota reset』，暂时没找到能直接佐证这个问题的原文。".into())),
+                    "service" => Err(LookupError::Service),
+                    "authentication" => Err(LookupError::Authentication),
+                    _ => unreachable!(),
+                }
+            })
+        }));
+        for _ in 0..2 {
+            execute_voice_question(&runtime, "联网查 Google Antigravity 额度多久重置").await;
+            let state = runtime.state.read().await;
+            let displayed = &state.recent_qa[0];
+            match mode {
+                "related" => {
+                    assert!(displayed.answer.contains("未找到对这个问题的直接确认"));
+                    assert_eq!(displayed.news_references.len(), 1);
+                    assert!(displayed.evidence_sources.iter().any(|label| label.contains("相关动态，未直接确认")));
+                }
+                "no_evidence" => {
+                    assert!(displayed.answer.contains("搜了『Google Antigravity quota reset』"));
+                    assert!(displayed.news_references.is_empty());
+                }
+                "service" => assert!(displayed.answer.contains(LookupError::Service.message())),
+                "authentication" => assert!(displayed.answer.contains(LookupError::Authentication.message())),
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(calls.lock().unwrap().len(), 2, "{mode} must not be cached as a confirmed fact");
+    }
 }
 
 #[tokio::test]
@@ -569,6 +615,7 @@ async fn route_runtime_with_canary(
         Box::pin(async move {
             recorded.lock().unwrap().push(call.clone());
             Ok(Some(VerifiedAnswer {
+                direct_confirmation: true,
                 answer,
                 sources: Vec::new(),
             }))
@@ -783,6 +830,7 @@ async fn lore_original_multiturn_sequence_keeps_subject_goal_and_visible_sources
         recorded.lock().unwrap().push(call);
         Box::pin(async {
             Ok(Some(VerifiedAnswer {
+                direct_confirmation: true,
                 answer: "剧情事件核对样例（仅注入测试）：主角与伙伴会面。".to_owned(),
                 sources: vec![NewsReference {
                     title: "剧情注入测试来源".to_owned(),
@@ -1465,6 +1513,7 @@ fn local_direct_answers_keep_verified_results_and_dedupe_sources() {
         &mut sources,
         &mut references,
         VerifiedAnswer {
+            direct_confirmation: true,
             answer: "联网查证：V2正式服以一苍一羽混合短轴为主推。".to_owned(),
             sources: vec![community_score_reference("社区攻略", "https://example.com")],
         },
@@ -1489,6 +1538,7 @@ fn local_direct_answers_keep_verified_results_and_dedupe_sources() {
         &mut sources,
         &mut references,
         VerifiedAnswer {
+            direct_confirmation: true,
             answer: "联网查证：暴击门槛 63.5%。".to_owned(),
             sources: vec![community_score_reference("阈值卡", "https://example.org")],
         },
@@ -1566,7 +1616,7 @@ fn review_success_without_lookup_keeps_explicit_search_failures_visible() {
             result.lookup = has_lookup.then(|| "配装查证".to_owned());
             let mut sources = Vec::new();
             let mut references = Vec::new();
-            let expected = error.message();
+            let expected = error.message().to_owned();
             let answer = review_direct_answer(
                 Ok(result),
                 Some(Err(error)),
@@ -1575,7 +1625,7 @@ fn review_success_without_lookup_keeps_explicit_search_failures_visible() {
                 &mut references,
             );
             assert!(
-                answer.contains("本地画面分析") && answer.contains(expected),
+                answer.contains("本地画面分析") && answer.contains(&expected),
                 "{answer}"
             );
             assert!(
@@ -1596,6 +1646,7 @@ fn failed_review_preserves_simultaneous_verified_answer_and_its_sources() {
     let answer = review_direct_answer(
         Err("这次识图失败。"),
         Some(Ok(VerifiedAnswer {
+            direct_confirmation: true,
             answer: "同期查证结果。".to_owned(),
             sources: vec![reference.clone()],
         })),

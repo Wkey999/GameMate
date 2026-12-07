@@ -40,8 +40,8 @@ impl LookupMemory {
     }
 
     fn remember(&mut self, key: String, answer: &VerifiedAnswer, now: Instant) {
-        // A claim without a visible citation is never a reusable verified result.
-        if answer.sources.is_empty() {
+        // Related updates and claims without citations are never reusable confirmed answers.
+        if !answer.direct_confirmation || answer.sources.is_empty() {
             return;
         }
         self.lore
@@ -415,7 +415,14 @@ mod lookup_tests {
             assert!(hit.sources[0].cached);
         }
         assert!(!memory.lore[0].2.sources[0].cached);
-        memory.remember("general".into(), &VerifiedAnswer { answer: "未查证".into(), sources: vec![] }, now);
+        memory.remember("general".into(), &VerifiedAnswer { direct_confirmation: true, answer: "未查证".into(), sources: vec![] }, now);
+        assert_eq!(memory.cached("general", now).unwrap().answer, answer.answer);
+        let mut related = answer.clone();
+        related.direct_confirmation = false;
+        related.answer = "本次来源未找到直接确认；相关动态。".into();
+        memory.remember("related".into(), &related, now);
+        assert!(memory.cached("related", now).is_none());
+        memory.remember("general".into(), &related, now);
         assert_eq!(memory.cached("general", now).unwrap().answer, answer.answer);
         assert!(memory.cached("general", now + LORE_CACHE_TTL).is_none());
     }
@@ -583,6 +590,7 @@ mod lookup_tests {
 
     fn cited_answer() -> VerifiedAnswer {
         VerifiedAnswer {
+            direct_confirmation: true,
             answer: "剧情夹具".into(),
             sources: vec![NewsReference {
                 title: "夹具".into(),
@@ -1079,6 +1087,8 @@ pub(super) fn append_verified_answer(
     verified: VerifiedAnswer,
     source_label: &str,
 ) {
+    let source_label = if verified.direct_confirmation { source_label }
+        else { "DeepSeek Search & Fetch · 相关动态，未直接确认" };
     news_references.extend(verified.sources);
     if !sources.iter().any(|source| source == source_label) {
         sources.push(source_label.to_owned());
@@ -1218,6 +1228,7 @@ pub(super) fn previous_lore_evidence(
             .collect();
         if !sources.is_empty() {
             return Some(VerifiedAnswer {
+                direct_confirmation: true,
                 answer: format!("此前对话查证（非本轮联网）：{text}"),
                 sources,
             });
@@ -3237,6 +3248,7 @@ impl JarvisRuntime {
                             || wuthering::lore_detail(&verified.answer) =>
                     {
                         let supplement = VerifiedAnswer {
+                            direct_confirmation: verified.direct_confirmation,
                             answer: format!("补充查证：{}", verified.answer),
                             sources: verified.sources,
                         };
@@ -3316,7 +3328,8 @@ impl JarvisRuntime {
             match general_lookup {
                 Some(Ok(verified)) => {
                     news_references = verified.sources;
-                    sources.push("DeepSeek Search & Fetch · 原文查证".to_string());
+                    sources.push(if verified.direct_confirmation { "DeepSeek Search & Fetch · 原文查证" }
+                        else { "DeepSeek Search & Fetch · 相关动态，未直接确认" }.to_string());
                     Some(verified.answer)
                 }
                 Some(Err(error)) => {

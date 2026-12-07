@@ -918,7 +918,7 @@ pub(super) const FISH_PCM_RATE: u32 = 24_000;
 
 fn fish_msgpack_payload(text: &str, ref_audio: &[u8], ref_text: &str, pcm: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(ref_audio.len() + text.len() + ref_text.len() + 128);
-    mp_write_map_len(&mut out, if pcm { 6 } else { 5 });
+    mp_write_map_len(&mut out, 6);
     mp_write_str(&mut out, "text");
     mp_write_str(&mut out, text);
     mp_write_str(&mut out, "references");
@@ -929,12 +929,10 @@ fn fish_msgpack_payload(text: &str, ref_audio: &[u8], ref_text: &str, pcm: bool)
     mp_write_str(&mut out, "text");
     mp_write_str(&mut out, ref_text);
     mp_write_str(&mut out, "format");
-    mp_write_str(&mut out, if pcm { "pcm" } else { "mp3" });
-    if pcm {
-        mp_write_str(&mut out, "sample_rate");
-        out.push(0xcd);
-        out.extend_from_slice(&(FISH_PCM_RATE as u16).to_be_bytes());
-    }
+    mp_write_str(&mut out, if pcm { "pcm" } else { "wav" });
+    mp_write_str(&mut out, "sample_rate");
+    out.push(0xcd);
+    out.extend_from_slice(&(FISH_PCM_RATE as u16).to_be_bytes());
     mp_write_str(&mut out, "normalize");
     mp_write_bool(&mut out, true);
     mp_write_str(&mut out, "latency");
@@ -947,7 +945,8 @@ pub fn build_fish_tts_json_payload(text: &str, reference_id: &str) -> serde_json
     serde_json::json!({
         "text": text,
         "reference_id": reference_id,
-        "format": "mp3",
+        "format": "wav",
+        "sample_rate": FISH_PCM_RATE,
         "normalize": true,
         "latency": "balanced"
     })
@@ -1165,7 +1164,7 @@ fn effective_cache_identity(req: &TtsSpeakRequest) -> (String, String, String, b
                     "fish-tts".to_string(),
                     pid,
                     format!("ref_{trimmed_voice}_{eff_model}"),
-                    false,
+                    true,
                 );
             }
             if let Some(master) = resolve_master_wav(&req.tone) {
@@ -1173,7 +1172,7 @@ fn effective_cache_identity(req: &TtsSpeakRequest) -> (String, String, String, b
                     "fish-tts".to_string(),
                     pid,
                     format!("{}_{eff_model}", master.fingerprint),
-                    false,
+                    true,
                 );
             }
         }
@@ -1246,6 +1245,15 @@ fn find_existing_persistent_cache_in(dir: &Path, cleaned_text: &str, req: &TtsSp
         let name = persistent_cache_filename(&eff_prov, &pid, &fp, cleaned_text, is_wav);
         let path = dir.join(name);
         if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > 256 {
+            if eff_prov == "fish-tts" {
+                use std::io::Read;
+                let mut header = [0; 12];
+                if fs::File::open(&path).and_then(|mut file| file.read_exact(&mut header)).is_err()
+                    || is_wav_bytes(&header) != is_wav
+                {
+                    continue;
+                }
+            }
             let label = describe_tts_engine(&eff_prov, &req.voice, &req.model, &req.tone);
             return Some((path, is_wav, format!("0ms 缓存·{label}"), pid));
         }
@@ -2516,8 +2524,8 @@ mod tests {
     fn builds_fish_msgpack_and_json_payloads() {
         let wav_bytes = vec![0x52u8; 300];
         let packed = build_fish_tts_msgpack_payload("你好哥们", &wav_bytes, "参考台词");
-        // Starts with fixmap(5) = 0x85 and fixstr(4) "text"
-        assert_eq!(packed[0], 0x85);
+        // Six fields include the explicit 24 kHz output rate for file and stream requests.
+        assert_eq!(packed[0], 0x86);
         assert_eq!(&packed[1..6], b"\xa4text");
         // Contains 16-bit bin header 0xc5 + big-endian length 300 (0x01, 0x2c) followed by wav_bytes
         let bin_hdr = [0xc5u8, 0x01, 0x2c];
@@ -2526,9 +2534,90 @@ mod tests {
 
         let json = build_fish_tts_json_payload("别送了", "cloud-ref-99");
         assert_eq!(json["reference_id"], "cloud-ref-99");
-        assert_eq!(json["format"], "mp3");
+        assert_eq!(json["format"], "wav");
+        assert_eq!(json["sample_rate"], 24_000);
         assert_eq!(json["normalize"], true);
         assert_eq!(json["latency"], "balanced");
+        assert!(packed.windows(4).any(|w| w == b"\xa3wav"));
+        assert!(packed.windows(15).any(|w| w == b"\xabsample_rate\xcd\x5d\xc0"));
+        let stream = fish_msgpack_payload("你好哥们", &wav_bytes, "参考台词", true);
+        assert!(stream.windows(4).any(|w| w == b"\xa3pcm"));
+        assert!(stream.windows(15).any(|w| w == b"\xabsample_rate\xcd\x5d\xc0"));
+    }
+
+    #[test]
+    fn fish_filler_and_body_keep_persona_reference_and_default_speed_with_wav_and_pcm() {
+        let manifest: crate::audio::masters::VoiceMasterManifest = serde_json::from_str(
+            include_str!("../../../../assets/voice_masters/manifest.json")).unwrap();
+        let tone = PersonaTone::TsundereTease;
+        let original_reference = manifest.voices.get("deepseek").or_else(|| manifest.voices.get(tone.as_id()))
+            .expect("DeepSeek persona entry").first_fish_reference_id().unwrap();
+        let mut api = ApiProviderConfig::default();
+        api.tts_provider = "fish-tts".into();
+        api.character_voice_overrides.insert(tone.as_id().into(), original_reference.into());
+        let voice = resolve_effective_voice_override(&api, &tone);
+        assert_eq!(voice, original_reference);
+        let filler = crate::brain::tease::TeaseEngine::default().pick_web_search_filler(&tone);
+        let req = TtsSpeakRequest { text: filler.clone(), provider: "fish-tts".into(), voice,
+            base_url: "http://127.0.0.1:9".into(), model: "s2.1-pro-free".into(),
+            api_key: None, tone, persistent_cache: true };
+        for (text, pcm) in [(filler.as_str(), false), ("这是一段正常回答的测试正文。", true)] {
+            let body = fish_request_body(text, &req, pcm).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body.bytes).unwrap();
+            assert_eq!(json["reference_id"], original_reference);
+            assert_eq!(json["format"], if pcm { "pcm" } else { "wav" });
+            assert_eq!(json["sample_rate"], 24_000);
+            assert!(json.get("prosody").is_none(), "both requests keep Fish's default speed");
+            assert!(json.get("speed").is_none());
+        }
+    }
+
+    #[test]
+    fn fish_cache_prefers_wav_and_reuses_legacy_mp3_with_the_correct_playback_type() {
+        let dir = std::env::temp_dir().join(format!("gamemate-fish-format-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        let req = TtsSpeakRequest { text: "鱼片等我一下，我去查查最新消息。".into(), provider: "fish-tts".into(),
+            voice: "offline-reference".into(), base_url: "http://127.0.0.1:9".into(), model: "s2.1-pro-free".into(),
+            api_key: None, tone: PersonaTone::TsundereTease, persistent_cache: true };
+        let (provider, persona, fingerprint, default_wav) = effective_cache_identity(&req);
+        assert!(default_wav);
+        let mp3_path = dir.join(persistent_cache_filename(&provider, &persona, &fingerprint, &req.text, false));
+        let wav_path = dir.join(persistent_cache_filename(&provider, &persona, &fingerprint, &req.text, true));
+        let wav = super::super::mic::encode_pcm16_wav(&vec![0; 240], FISH_PCM_RATE);
+        assert_eq!(&wav[22..24], &1u16.to_le_bytes());
+        assert_eq!(&wav[24..28], &24_000u32.to_le_bytes());
+        assert_eq!(&wav[34..36], &16u16.to_le_bytes());
+        let cold = prepare_tts_audio_with(&req, 6, || Ok(dir.clone()), |_, _, _, _| {
+            let temp = dir.join("response.wav"); fs::write(&temp, &wav).unwrap();
+            Ok((temp, is_wav_bytes(&wav), "Fish Audio fixture".into(), req.voice.clone(), None))
+        });
+        assert!(cold.is_wav);
+        assert_eq!(cold.path.as_ref(), Some(&wav_path));
+        assert_eq!(fs::read(&wav_path).unwrap(), wav);
+        let hot = prepare_tts_audio_with(&req, 7, || Ok(dir.clone()), |_, _, _, _| panic!("hot WAV must skip synthesis"));
+        assert_eq!(hot.path.as_ref(), Some(&wav_path));
+        fs::remove_file(&wav_path).unwrap();
+        let mut mp3 = vec![0; 300]; mp3[..3].copy_from_slice(b"ID3");
+        fs::write(&mp3_path, &mp3).unwrap();
+        let old = prepare_cached_tts_audio_in(&req, &dir).unwrap();
+        assert_eq!(old.path.as_ref(), Some(&mp3_path));
+        assert!(!old.is_wav);
+        fs::write(&wav_path, &mp3).unwrap();
+        assert_eq!(prepare_cached_tts_audio_in(&req, &dir).unwrap().path.as_ref(), Some(&mp3_path), "MP3 under a WAV filename must not be loaded as WAV");
+        fs::remove_file(&wav_path).unwrap();
+        let legacy = prepare_tts_audio_with(&req, 8, || Ok(dir.clone()), |_, _, _, _| panic!("legacy MP3 must skip synthesis"));
+        assert_eq!(legacy.path.as_ref(), Some(&mp3_path), "a valid legacy file is still a cache hit");
+        // A cold WAV response is promoted and then preferred, without deleting the old cache.
+        let temp = dir.join("response.wav"); fs::write(&temp, &wav).unwrap();
+        let promoted = promote_to_persistent_cache(&dir, &req.text, &req, &temp, true, "Fish Audio fixture").unwrap();
+        assert_eq!(promoted, wav_path);
+        let hot = prepare_cached_tts_audio_in(&req, &dir).unwrap();
+        assert!(hot.is_wav);
+        assert_eq!(hot.path.as_ref(), Some(&wav_path));
+        assert!(mp3_path.exists());
+        for path in [mp3_path, wav_path, temp] { if path.exists() { fs::remove_file(path).unwrap(); } }
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
