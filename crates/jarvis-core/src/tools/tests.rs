@@ -21,6 +21,7 @@ pub(crate) fn registry() -> ToolRegistry {
 fn request(agent: Agent) -> AgentRequest {
     AgentRequest {
         agent,
+        export_to_desktop: false,
         task: "检查 Synthetic ABC\n第二行".into(),
         model: None,
         target: None,
@@ -683,4 +684,221 @@ async fn native_drain_truncation_timeout_cancel_and_descendant_reaping() {
     }
     #[cfg(not(windows))]
     let _ = pid;
+}
+
+#[test]
+fn desktop_export_l1_exact_bytes_collision_errors_and_duplicate_completion() {
+    let desktop = fixture_dir();
+    let mut gate = ActionGate {
+        desktop: Some(desktop.clone()),
+        ..Default::default()
+    };
+    let registry = registry();
+    let cfg = ExternalAgentsConfig::default();
+    let output = "# 离线早报\r\n\r\n- 原始行\n```rust\nlet x = 1;\n```\n";
+    for agent in Agent::ALL {
+        let mut req = request(agent);
+        req.export_to_desktop = true;
+        let id = gate.register(req, &cfg, &registry, 0).unwrap();
+        assert_eq!(gate.tasks()[0].approval, ApprovalLevel::L1);
+        assert!(gate.pending().unwrap().export_to_desktop);
+        assert!(gate.execution(&id).is_none());
+        assert_eq!(
+            gate.register(request(Agent::Orca), &cfg, &registry, 0),
+            Err("agent_approval_pending")
+        );
+        assert!(std::fs::read_dir(&desktop).unwrap().next().is_none() || agent != Agent::Codebuddy);
+        gate.resolve(&id, true, 1).unwrap();
+        let (invocation, _) = gate.execution(&id).unwrap();
+        assert!(
+            invocation
+                .args
+                .iter()
+                .any(|arg| arg.ends_with("由 GameMate 在审批通过后保存到系统桌面。"))
+        );
+        let result = || ExecutionResult {
+            state: TaskState::Succeeded,
+            output: output.as_bytes().to_vec(),
+        };
+        assert!(gate.finish(&id, result(), 2));
+        if agent == Agent::Orca {
+            assert!(gate.tasks()[0].output_path.is_none());
+            let callback = || AgentCallback {
+                task_id: id.clone(),
+                output: output.into(),
+                success: true,
+            };
+            assert!(gate.callback(callback(), 2).unwrap());
+            assert!(!gate.callback(callback(), 2).unwrap());
+        }
+        assert!(!gate.finish(&id, result(), 3));
+        let task = &gate.tasks()[0];
+        assert_eq!(task.state, TaskState::Succeeded);
+        let path = task.output_path.as_ref().unwrap();
+        assert_eq!(Path::new(path).parent(), Some(desktop.as_path()));
+        assert_eq!(std::fs::read(path).unwrap(), output.as_bytes());
+        assert!(
+            task.summary
+                .as_ref()
+                .unwrap()
+                .contains(Path::new(path).file_name().unwrap().to_str().unwrap())
+        );
+    }
+    assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 4);
+    assert_eq!(
+        std::fs::read(desktop.join("GameMate-整理-19700101-000000.md")).unwrap(),
+        output.as_bytes()
+    );
+    assert!(desktop.join("GameMate-整理-19700101-000000-4.md").exists());
+    assert_eq!(save_markdown(Some(&desktop), b" \r\n", 0), Err("输出为空"));
+    assert_eq!(
+        save_markdown(None, b"content", 0),
+        Err("系统桌面目录不可用")
+    );
+    let blocker = desktop.join("file-not-directory");
+    std::fs::write(&blocker, b"keep").unwrap();
+    assert_eq!(
+        save_markdown(Some(&blocker), b"content", 0),
+        Err("系统桌面目录不可用")
+    );
+    for slot in 5..=99 {
+        std::fs::write(
+            desktop.join(format!("GameMate-整理-19700101-000000-{slot}.md")),
+            b"keep",
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        save_markdown(Some(&desktop), b"new", 0),
+        Err("同一时间的文件名已用完")
+    );
+    std::fs::remove_dir_all(desktop).unwrap();
+}
+
+#[test]
+fn export_cancel_expire_empty_and_failed_callbacks_never_claim_saved() {
+    let desktop = fixture_dir();
+    let registry = registry();
+    let cfg = ExternalAgentsConfig::default();
+    for mode in ["cancel", "expire", "empty", "failed", "io"] {
+        let mut gate = ActionGate {
+            desktop: Some(desktop.join(if mode == "io" { "missing" } else { "" })),
+            ..Default::default()
+        };
+        let mut req = request(Agent::Orca);
+        req.export_to_desktop = true;
+        let id = gate.register(req, &cfg, &registry, 0).unwrap();
+        if mode == "cancel" {
+            gate.cancel(&id).unwrap();
+        } else if mode == "expire" {
+            gate.expire(120000);
+        } else {
+            gate.resolve(&id, true, 1).unwrap();
+            gate.execution(&id).unwrap();
+        }
+        let cb = || AgentCallback {
+            task_id: id.clone(),
+            output: if mode == "empty" { " " } else { "# 内容" }.into(),
+            success: mode != "failed",
+        };
+        let result = gate.callback(cb(), 2);
+        if matches!(mode, "cancel" | "expire") {
+            assert_eq!(result, Err("agent_task_inactive"));
+        } else {
+            assert_eq!(result, Ok(true));
+            assert_eq!(gate.tasks()[0].state, TaskState::Failed);
+            assert!(gate.tasks()[0].error.is_some());
+            assert_eq!(gate.callback(cb(), 3), Ok(false));
+        }
+        assert!(gate.tasks()[0].output_path.is_none());
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
+    }
+    std::fs::remove_dir_all(desktop).unwrap();
+}
+
+#[test]
+fn legacy_agent_json_defaults_and_desktop_intents() {
+    let req: AgentRequest = serde_json::from_str(r#"{"agent":"codex","task":"检查夹具"}"#).unwrap();
+    assert!(!req.export_to_desktop);
+    let mut gate = ActionGate::default();
+    gate.register(req, &ExternalAgentsConfig::default(), &registry(), 0)
+        .unwrap();
+    let mut json = serde_json::to_value(&gate.tasks()[0]).unwrap();
+    json.as_object_mut().unwrap().remove("export_to_desktop");
+    json.as_object_mut().unwrap().remove("output_path");
+    let old: AgentTask = serde_json::from_value(json).unwrap();
+    assert!(!old.export_to_desktop && old.output_path.is_none());
+    let pending: PendingToolApproval = serde_json::from_str(
+        r#"{"task_id":"old","agent":"orca","expires_at_ms":1,"task_preview":"old","target":null}"#,
+    )
+    .unwrap();
+    assert!(!pending.export_to_desktop);
+    for text in [
+        "写到桌面",
+        "写入桌面",
+        "保存到桌面",
+        "存到桌面",
+        "放到桌面",
+        "导出到桌面",
+        "桌面上",
+        "生成桌面文档",
+        "桌面文件",
+    ] {
+        assert!(desktop_intent(text));
+    }
+}
+
+#[test]
+fn deferred_export_releases_gate_and_never_announces_before_disk_commit() {
+    let desktop = fixture_dir();
+    let registry = registry();
+    let cfg = ExternalAgentsConfig::default();
+    let mut gate = ActionGate {
+        desktop: Some(desktop.clone()),
+        ..Default::default()
+    };
+    let mut req = request(Agent::Codex);
+    req.export_to_desktop = true;
+    let id = gate.register(req, &cfg, &registry, 0).unwrap();
+    gate.resolve(&id, true, 1).unwrap();
+    gate.execution(&id).unwrap();
+    let raw = "中\r\n".repeat(10000).into_bytes();
+    assert!(gate.finish_deferred(
+        &id,
+        ExecutionResult {
+            state: TaskState::Succeeded,
+            output: raw.clone()
+        },
+        2
+    ));
+    assert!(gate.take_announcement().is_none());
+    assert!(gate.tasks()[0].output_path.is_none());
+    let job = gate.take_export(&id, 2).unwrap();
+    assert!(gate.take_export(&id, 2).is_none());
+    assert!(!gate.finish_deferred(
+        &id,
+        ExecutionResult {
+            state: TaskState::Succeeded,
+            output: b"duplicate".to_vec()
+        },
+        3
+    ));
+    // Other tasks and main-dialogue gate operations remain available while the job is outside it.
+    let other = gate
+        .register(request(Agent::Codebuddy), &cfg, &registry, 4)
+        .unwrap();
+    assert!(gate.execution(&other).is_some());
+    let saved = job.save();
+    gate.finish_export(&id, saved);
+    gate.finish_export(&id, Err("duplicate"));
+    let task = gate.tasks().into_iter().find(|task| task.id == id).unwrap();
+    assert_eq!(task.state, TaskState::Succeeded);
+    let path = task.output_path.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bounded_utf8(&raw).as_bytes());
+    assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 1);
+    let (notice, notice_path) = gate.take_announcement_with_path().unwrap();
+    assert!(notice.contains(Path::new(&path).file_name().unwrap().to_str().unwrap()));
+    assert_eq!(notice_path.as_deref(), Some(path.as_str()));
+    assert!(gate.take_announcement().is_none());
+    std::fs::remove_dir_all(desktop).unwrap();
 }

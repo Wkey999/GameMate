@@ -339,7 +339,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   }
   const refreshApproval = () => {
     const pending = tasks.find((task) => task.state === 'pending_approval');
-    browserPreviewState.pending_tool_approval = pending ? { task_id: pending.id, agent: pending.agent, expires_at_ms: pending.deadline_ms, task_preview: pending.task_preview, target: pending.target } : null;
+    browserPreviewState.pending_tool_approval = pending ? { task_id: pending.id, agent: pending.agent, expires_at_ms: pending.deadline_ms, task_preview: pending.task_preview, target: pending.target, export_to_desktop: pending.export_to_desktop } : null;
   };
   refreshApproval();
   switch (cmd.cmd) {
@@ -349,11 +349,14 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'dispatch_external_agent': {
       if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';
       if (!cmd.payload.task.trim() || cmd.payload.task.trimStart().startsWith('-')) throw 'agent_invalid_task';
-      if (cmd.payload.agent === 'orca' && browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
+      const desktopExport = cmd.payload.export_to_desktop || /写到桌面|写入桌面|保存到桌面|存到桌面|放到桌面|导出到桌面|桌面上|生成桌面文档|桌面文件/.test(cmd.payload.task.replace(/\s/g, ''));
+      const needsApproval = desktopExport || cmd.payload.agent === 'orca';
+      if (needsApproval && browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
       const task: AgentTask = { id: `preview-agent-${now}-${tasks.length}`, agent: cmd.payload.agent,
         task_preview: cmd.payload.task.slice(0, 240), target: cmd.payload.agent === 'orca' ? cmd.payload.target ?? browserPreviewState.advanced_settings.external_agents.orca_default_target : null,
-        approval: cmd.payload.agent === 'orca' ? 'l1' : 'l0', state: cmd.payload.agent === 'orca' ? 'pending_approval' : 'running',
-        created_at_ms: now, deadline_ms: now + 120000, summary: null, error: null, announced: false };
+        export_to_desktop: desktopExport, output_path: null,
+        approval: needsApproval ? 'l1' : 'l0', state: needsApproval ? 'pending_approval' : 'running',
+        created_at_ms: now, deadline_ms: now + 120000, summary: '浏览器内存模拟，不会启动 Agent 或保存桌面文件。', error: null, announced: false };
       tasks.unshift(task); browserPreviewState.agent_tasks = tasks;
       refreshApproval();
       break;

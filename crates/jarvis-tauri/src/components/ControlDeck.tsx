@@ -651,8 +651,8 @@ export function ControlDeck({
         ) : null}
 
         {status.pending_tool_approval && (
-          <Banner status="warning" container="section" title="Orca 委派等待确认（120 秒内有效）"
-            description={`交给 ${status.pending_tool_approval.target ?? 'Orca 机器人'}：${status.pending_tool_approval.task_preview}。可以说「确认执行」或「取消」。`}
+          <Banner status="warning" container="section" title={status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Orca 委派等待确认（120 秒内有效）'}
+            description={`交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
             endContent={<HStack gap={2}>
               <Button label="确认执行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
               <Button label="取消" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: false } }).then(() => {})} />

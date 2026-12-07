@@ -83,6 +83,8 @@ pub struct AgentRequest {
     pub agent: Agent,
     pub task: String,
     #[serde(default)]
+    pub export_to_desktop: bool,
+    #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
@@ -113,6 +115,10 @@ impl TaskState {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentTask {
+    #[serde(default)]
+    pub export_to_desktop: bool,
+    #[serde(default)]
+    pub output_path: Option<String>,
     pub task_preview: String,
     pub target: Option<String>,
     pub id: String,
@@ -127,6 +133,8 @@ pub struct AgentTask {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingToolApproval {
+    #[serde(default)]
+    pub export_to_desktop: bool,
     pub task_preview: String,
     pub target: Option<String>,
     pub task_id: String,
@@ -342,16 +350,39 @@ struct Entry {
     cancelled: Arc<AtomicBool>,
     output: Vec<u8>,
     started: bool,
+    exporting: bool,
+}
+impl Entry {
+    fn live(&self) -> bool {
+        self.task.state.active()
+            || (self.task.export_to_desktop
+                && self.task.state == TaskState::Succeeded
+                && self.task.summary.is_none())
+    }
 }
 /// Callers hold one mutex across every decision. UI and voice use the same transition.
 #[derive(Default)]
 pub struct ActionGate {
     entries: Vec<Entry>,
+    #[cfg(test)]
+    pub(crate) desktop: Option<PathBuf>,
 }
 impl ActionGate {
     pub fn register(
         &mut self,
-        request: AgentRequest,
+        mut request: AgentRequest,
+        cfg: &ExternalAgentsConfig,
+        registry: &ToolRegistry,
+        now: u64,
+    ) -> Result<String, &'static str> {
+        request.export_to_desktop |= desktop_intent(&request.task);
+        let preview = request.task.chars().take(240).collect::<String>();
+        self.register_with_preview(request, &preview, cfg, registry, now)
+    }
+    pub(crate) fn register_with_preview(
+        &mut self,
+        mut request: AgentRequest,
+        preview: &str,
         cfg: &ExternalAgentsConfig,
         registry: &ToolRegistry,
         now: u64,
@@ -360,25 +391,30 @@ impl ActionGate {
         if !cfg.enabled {
             return Err("agents_disabled");
         }
-        if self
-            .entries
-            .iter()
-            .filter(|e| e.task.state.active())
-            .count()
-            >= 16
-        {
+        if self.entries.iter().filter(|e| e.live()).count() >= 16 {
             return Err("agent_queue_full");
         }
-        if request.agent == Agent::Orca && self.pending().is_some() {
+        let approval = if request.export_to_desktop {
+            ApprovalLevel::L1
+        } else {
+            request.agent.approval()
+        };
+        if approval == ApprovalLevel::L1 && self.pending().is_some() {
             return Err("agent_approval_pending");
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = format!("agent-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        validate_task(&request.task)?;
+        if request.export_to_desktop {
+            let instruction = "\n\n只输出 Markdown 正文，不调用文件工具，不自行保存文件；由 GameMate 在审批通过后保存到系统桌面。";
+            request.task.push_str(instruction);
+        }
         let invocation = registry.invocation(&request, cfg, &id)?;
-        let approval = request.agent.approval();
         self.entries.push(Entry {
             task: AgentTask {
-                task_preview: request.task.chars().take(240).collect(),
+                task_preview: preview.chars().take(240).collect(),
+                export_to_desktop: request.export_to_desktop,
+                output_path: None,
                 target: (request.agent == Agent::Orca).then(|| {
                     request
                         .target
@@ -403,10 +439,11 @@ impl ActionGate {
             cancelled: Arc::new(AtomicBool::new(false)),
             output: Vec::new(),
             started: false,
+            exporting: false,
         });
         // Bound history while retaining every live task.
         if self.entries.len() > 64 {
-            if let Some(i) = self.entries.iter().position(|e| !e.task.state.active()) {
+            if let Some(i) = self.entries.iter().position(|e| !e.live()) {
                 self.entries.remove(i);
             }
         }
@@ -417,6 +454,7 @@ impl ActionGate {
             .iter()
             .find(|e| e.task.state == TaskState::PendingApproval)
             .map(|e| PendingToolApproval {
+                export_to_desktop: e.task.export_to_desktop,
                 task_preview: e.task.task_preview.clone(),
                 target: e.task.target.clone(),
                 task_id: e.task.id.clone(),
@@ -497,11 +535,16 @@ impl ActionGate {
         Some((e.invocation.clone(), e.cancelled.clone()))
     }
     pub fn finish(&mut self, id: &str, result: ExecutionResult, now: u64) -> bool {
+        let changed = self.finish_deferred(id, result, now);
+        self.save_export_sync(id, now);
+        changed
+    }
+    pub(crate) fn finish_deferred(&mut self, id: &str, result: ExecutionResult, now: u64) -> bool {
         self.expire(now);
         let Some(e) = self
             .entries
             .iter_mut()
-            .find(|e| e.task.id == id && e.task.state == TaskState::Running)
+            .find(|e| e.task.id == id && e.task.state == TaskState::Running && e.started)
         else {
             return false;
         };
@@ -513,6 +556,16 @@ impl ActionGate {
         true
     }
     pub fn callback(&mut self, callback: AgentCallback, now: u64) -> Result<bool, &'static str> {
+        let id = callback.task_id.clone();
+        let changed = self.callback_deferred(callback, now)?;
+        self.save_export_sync(&id, now);
+        Ok(changed)
+    }
+    pub(crate) fn callback_deferred(
+        &mut self,
+        callback: AgentCallback,
+        now: u64,
+    ) -> Result<bool, &'static str> {
         self.expire(now);
         let e = self
             .entries
@@ -547,21 +600,195 @@ impl ActionGate {
         );
         Ok(true)
     }
-    pub fn take_announcement(&mut self) -> Option<String> {
+    // The successful event commits once under the gate; filesystem I/O runs after releasing it.
+    pub(crate) fn take_export(&mut self, id: &str, now: u64) -> Option<DesktopExport> {
+        let desktop = self.desktop_dir();
         let e = self.entries.iter_mut().find(|e| {
-            matches!(e.task.state, TaskState::Succeeded | TaskState::Failed) && !e.task.announced
+            e.task.id == id
+                && e.task.state == TaskState::Succeeded
+                && e.task.export_to_desktop
+                && e.task.summary.is_none()
+                && !e.exporting
+        })?;
+        e.exporting = true;
+        Some(DesktopExport {
+            desktop,
+            output: e.output.clone(),
+            now,
+        })
+    }
+    pub(crate) fn finish_export(&mut self, id: &str, saved: Result<PathBuf, &'static str>) {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.task.id == id && e.exporting && e.task.summary.is_none())
+        else {
+            return;
+        };
+        e.exporting = false;
+        match saved {
+            Ok(path) => {
+                e.task.summary = Some(format!(
+                    "已保存桌面文件 {}",
+                    path.file_name().unwrap().to_string_lossy()
+                ));
+                e.task.output_path = Some(path.to_string_lossy().into_owned());
+            }
+            Err(error) => {
+                e.task.state = TaskState::Failed;
+                e.task.error = Some(error.into());
+                e.task.summary = Some(format!("桌面 Markdown 保存失败：{error}。"));
+            }
+        }
+    }
+    fn save_export_sync(&mut self, id: &str, now: u64) {
+        if let Some(job) = self.take_export(id, now) {
+            self.finish_export(id, job.save());
+        }
+    }
+    fn desktop_dir(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        {
+            self.desktop.clone()
+        }
+        #[cfg(not(test))]
+        {
+            dirs::desktop_dir()
+        }
+    }
+    pub fn take_announcement(&mut self) -> Option<String> {
+        self.take_announcement_with_path().map(|(text, _)| text)
+    }
+    pub(crate) fn take_announcement_with_path(&mut self) -> Option<(String, Option<String>)> {
+        let e = self.entries.iter_mut().find(|e| {
+            matches!(e.task.state, TaskState::Succeeded | TaskState::Failed)
+                && !e.task.announced
+                && e.task.summary.is_some()
         })?;
         e.task.announced = true;
-        e.task.summary.clone()
+        Some((e.task.summary.clone()?, e.task.output_path.clone()))
+    }
+}
+pub(crate) struct DesktopExport {
+    desktop: Option<PathBuf>,
+    output: Vec<u8>,
+    now: u64,
+}
+impl DesktopExport {
+    pub(crate) fn save(self) -> Result<PathBuf, &'static str> {
+        save_markdown(self.desktop.as_deref(), &self.output, self.now)
     }
 }
 fn complete(e: &mut Entry, result: ExecutionResult) {
     e.task.state = result.state;
     e.output = bounded_utf8(&result.output).into_bytes();
-    e.task.summary = Some(summarize(&e.output, e.task.state));
+    e.task.summary = if e.task.state == TaskState::Succeeded && e.task.export_to_desktop {
+        None // No completion receipt until the filesystem operation has actually finished.
+    } else {
+        Some(summarize(&e.output, e.task.state))
+    };
     if e.task.state == TaskState::Failed {
         e.task.error = Some("agent_execution_failed".into());
     }
+}
+pub(crate) fn desktop_intent(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    [
+        "写到桌面",
+        "写入桌面",
+        "保存到桌面",
+        "存到桌面",
+        "放到桌面",
+        "导出到桌面",
+        "桌面上",
+        "生成桌面文档",
+        "桌面文件",
+    ]
+    .iter()
+    .any(|s| compact.contains(s))
+}
+pub(crate) fn truncate_utf8(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+fn save_markdown(desktop: Option<&Path>, output: &[u8], now: u64) -> Result<PathBuf, &'static str> {
+    use std::io::Write;
+    if String::from_utf8_lossy(output).trim().is_empty() {
+        return Err("输出为空");
+    }
+    let desktop = desktop.filter(|p| p.is_dir()).ok_or("系统桌面目录不可用")?;
+    // UTC calendar name, independent of locale and never supplied by an agent.
+    let seconds = now / 1000;
+    let mut days = seconds / 86400;
+    let mut year = 1970u64;
+    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    loop {
+        let length = if leap(year) { 366 } else { 365 };
+        if days < length {
+            break;
+        }
+        days -= length;
+        year += 1;
+    }
+    let months = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 0;
+    while days >= months[month] {
+        days -= months[month];
+        month += 1;
+    }
+    let stamp = format!(
+        "{year:04}{:02}{:02}-{:02}{:02}{:02}",
+        month + 1,
+        days + 1,
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    for slot in 1..=99 {
+        let suffix = if slot == 1 {
+            String::new()
+        } else {
+            format!("-{slot}")
+        };
+        let path = desktop.join(format!("GameMate-整理-{stamp}{suffix}.md"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if file
+                    .write_all(output)
+                    .and_then(|_| file.sync_all())
+                    .is_err()
+                {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err("文件写入失败");
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("无法创建桌面文件"),
+        }
+    }
+    Err("同一时间的文件名已用完")
 }
 pub fn bounded_utf8(bytes: &[u8]) -> String {
     let mut s = String::from_utf8_lossy(&bytes[..bytes.len().min(OUTPUT_LIMIT)]).into_owned();

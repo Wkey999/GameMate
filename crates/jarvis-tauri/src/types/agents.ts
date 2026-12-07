@@ -15,14 +15,15 @@ export const AGENT_NAMES: Record<Agent, string> = {
 export interface AgentDetection { agent: Agent; available: boolean }
 export type AgentTaskState = 'pending_approval' | 'running' | 'awaiting_callback' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
 export interface AgentTask {
+  export_to_desktop?: boolean; output_path?: string | null;
   task_preview: string; target: string | null;
   id: string; agent: Agent; approval: 'l0' | 'l1'; state: AgentTaskState;
   created_at_ms: number; deadline_ms: number; summary: string | null; error: string | null; announced: boolean;
 }
-export interface PendingToolApproval { task_id: string; agent: Agent; expires_at_ms: number; task_preview: string; target: string | null }
+export interface PendingToolApproval { export_to_desktop?: boolean; task_id: string; agent: Agent; expires_at_ms: number; task_preview: string; target: string | null }
 export type AgentCommand =
   | { cmd: 'detect_external_agents' }
-  | { cmd: 'dispatch_external_agent'; payload: { agent: Agent; task: string; model?: string; target?: string } }
+  | { cmd: 'dispatch_external_agent'; payload: { agent: Agent; task: string; export_to_desktop?: boolean; model?: string; target?: string } }
   | { cmd: 'resolve_tool_approval'; payload: { task_id: string; accept: boolean } }
   | { cmd: 'cancel_agent_task'; payload: { task_id: string } }
   | { cmd: 'list_agent_tasks' };

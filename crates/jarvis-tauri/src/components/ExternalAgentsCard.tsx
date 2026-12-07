@@ -32,7 +32,7 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
   };
   return <Card padding={3}><VStack gap={3}>
     <Heading level={4}>外部 Agent 联动</Heading>
-    <Text type="supporting" size="sm">点名让 Agent 查、搜或检查，交给后台后可继续对话。Orca 委派须先确认；战斗中完成的结果会等脱战再播报。</Text>
+    <Text type="supporting" size="sm">点名让 Agent 查、搜或检查，交给后台后可继续对话。Orca 委派和桌面导出须先确认；战斗中完成的结果会等脱战再播报。</Text>
     <Switch label="启用外部 Agent 联动" value={config.enabled} isDisabled={busy} onChange={(enabled) => void save({ enabled })} />
     <HStack gap={2} wrap="wrap" justify="between">
       <Text size="sm">本机工具检测</Text>
@@ -64,6 +64,7 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
         <VStack gap={0.5}>
           <Text size="sm">{AGENT_NAMES[item.agent]} · {AGENT_TASK_LABELS[item.state]}</Text>
           <Text size="sm" type="supporting" wordBreak="break-word">{item.task_preview}</Text>
+          {item.output_path && <Text size="sm" type="supporting" wordBreak="break-word">已保存：{item.output_path}</Text>}
           {item.summary && <Text size="sm" type="supporting" wordBreak="break-word">{item.summary}</Text>}
           {item.error && <Text size="sm" type="supporting">执行失败，可检查本机工具后重新提交。</Text>}
         </VStack>
