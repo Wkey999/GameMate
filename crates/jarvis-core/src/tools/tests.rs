@@ -100,6 +100,174 @@ fn preset_argv_is_closed_and_task_is_exactly_one_value() {
 }
 
 #[test]
+fn orca_fullwidth_parentheses_are_one_bot_value_and_model_rules_stay_strict() {
+    let registry = registry();
+    let cfg = ExternalAgentsConfig {
+        orca_default_target: "Gemini（主控）".into(),
+        ..Default::default()
+    };
+    cfg.validate().unwrap();
+    let mut req = request(Agent::Orca);
+    for target in [None, Some("Gemini（主控）".into())] {
+        req.target = target;
+        let invocation = registry.invocation(&req, &cfg, "id").unwrap();
+        assert_eq!(invocation.args.len(), 10);
+        assert_eq!(invocation.args[2..4], ["--to", "bot:Gemini（主控）"]);
+        assert_eq!(
+            invocation
+                .args
+                .iter()
+                .filter(|a| a.starts_with("bot:"))
+                .count(),
+            1
+        );
+    }
+    let long = "a".repeat(161);
+    let unicode_long = "中".repeat(54);
+    for bad in [
+        "",
+        "-Gemini（主控）",
+        "a\0b",
+        "Gemini(主控)",
+        "a b",
+        "bot:other",
+        "a;exit",
+        "a&b",
+        "a|b",
+        "a<b",
+        "a>b",
+        "a$b",
+        "a`b",
+        "a\"b",
+        "a'b",
+        "a\nb",
+        "a\\b",
+        "../x",
+        &long,
+        &unicode_long,
+    ] {
+        req.target = Some(bad.into());
+        assert_eq!(
+            registry.invocation(&req, &cfg, "id").unwrap_err(),
+            "agent_invalid_option",
+            "{bad:?}"
+        );
+        let bad_cfg = ExternalAgentsConfig {
+            orca_default_target: bad.into(),
+            ..cfg.clone()
+        };
+        assert_eq!(bad_cfg.validate(), Err("agent_invalid_option"), "{bad:?}");
+    }
+    req.target = None;
+    for bad in [
+        "hy4（flash）",
+        "hy4(flash)",
+        "--model",
+        "a b",
+        "a;exit",
+        "a\0b",
+        "",
+        &long,
+    ] {
+        let bad_cfg = ExternalAgentsConfig {
+            codebuddy_model: bad.into(),
+            ..cfg.clone()
+        };
+        assert_eq!(bad_cfg.validate(), Err("agent_invalid_option"));
+        req.model = Some(bad.into());
+        assert!(registry.invocation(&req, &cfg, "id").is_err());
+    }
+    req.model = None;
+    req.target = Some("Gemini（主控）".into());
+    for agent in [Agent::Codebuddy, Agent::Antigravity, Agent::Codex] {
+        req.agent = agent;
+        assert!(registry.invocation(&req, &cfg, "id").is_err());
+    }
+    assert!(
+        ExternalAgentsConfig {
+            orca_default_target: "a".repeat(160),
+            ..cfg
+        }
+        .validate()
+        .is_ok()
+    );
+}
+
+#[test]
+fn isolated_path_prefers_pwsh_then_powershell_and_requires_exe_host() {
+    let scripts = fixture_dir();
+    let preferred = fixture_dir();
+    // Even when powershell occurs earlier in PATH, pwsh must win globally.
+    std::fs::write(scripts.join("orca.ps1"), []).unwrap();
+    std::fs::write(scripts.join("powershell.exe"), []).unwrap();
+    std::fs::write(preferred.join("pwsh.exe"), []).unwrap();
+    let path = std::env::join_paths([&scripts, &preferred]).unwrap();
+    let cfg = ExternalAgentsConfig::default();
+    let req = request(Agent::Orca);
+    let both = ToolRegistry::from_path(&path);
+    let invocation = both.invocation(&req, &cfg, "id").unwrap();
+    assert_eq!(invocation.executable, preferred.join("pwsh.exe"));
+    assert_eq!(
+        &invocation.args[..5],
+        [
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            scripts.join("orca.ps1").to_str().unwrap(),
+            "--"
+        ]
+    );
+    let fallback = ToolRegistry::from_path(&std::env::join_paths([&scripts]).unwrap());
+    assert_eq!(
+        fallback.invocation(&req, &cfg, "id").unwrap().executable,
+        scripts.join("powershell.exe")
+    );
+    for registry in [&both, &fallback] {
+        assert!(
+            registry
+                .statuses()
+                .iter()
+                .find(|d| d.agent == Agent::Orca)
+                .unwrap()
+                .available
+        );
+    }
+    std::fs::remove_file(scripts.join("powershell.exe")).unwrap();
+    for name in ["pwsh.ps1", "powershell.ps1", "pwsh.cmd", "powershell.cmd"] {
+        std::fs::write(scripts.join(name), []).unwrap();
+    }
+    let missing = ToolRegistry::from_path(&std::env::join_paths([&scripts]).unwrap());
+    assert!(
+        !missing
+            .statuses()
+            .iter()
+            .find(|d| d.agent == Agent::Orca)
+            .unwrap()
+            .available
+    );
+    assert_eq!(
+        missing.invocation(&req, &cfg, "id").unwrap_err(),
+        "agent_pwsh_missing"
+    );
+    std::fs::write(scripts.join("orca.exe"), []).unwrap();
+    let native = ToolRegistry::from_path(&std::env::join_paths([&scripts]).unwrap());
+    assert!(
+        native
+            .statuses()
+            .iter()
+            .find(|d| d.agent == Agent::Orca)
+            .unwrap()
+            .available
+    );
+    assert_eq!(
+        native.invocation(&req, &cfg, "id").unwrap().executable,
+        scripts.join("orca.exe")
+    );
+    std::fs::remove_dir_all(scripts).unwrap();
+    std::fs::remove_dir_all(preferred).unwrap();
+}
+
+#[test]
 fn gate_l0_l1_cancel_expiry_and_callback_terminal_states() {
     let registry = registry();
     let cfg = ExternalAgentsConfig::default();
@@ -287,6 +455,91 @@ fn hex_args(args: &[String]) -> Vec<String> {
     args.iter()
         .map(|arg| arg.as_bytes().iter().map(|b| format!("{b:02x}")).collect())
         .collect()
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_51_only_path_preserves_script_argv_and_utf8_output() {
+    let host = ToolRegistry::detect()
+        .paths
+        .get("powershell")
+        .cloned()
+        .expect("Windows offline fixture requires powershell.exe");
+    let dir = fixture_dir().join("中文 空格");
+    std::fs::create_dir(&dir).unwrap();
+    let script = dir.join("orca.ps1");
+    // A 5.1 script containing non-ASCII literals needs a BOM; argv is Unicode regardless.
+    let body = r#"Write-Output '脚本中文输出'
+[Console]::WriteLine($PSVersionTable.PSVersion.ToString())
+[Console]::WriteLine([Console]::InputEncoding.CodePage)
+[Console]::WriteLine([Console]::OutputEncoding.CodePage)
+[Console]::WriteLine($OutputEncoding.CodePage)
+foreach ($value in $args) {
+    [Console]::WriteLine(([BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($value))).Replace('-', '').ToLowerInvariant())
+}
+"#;
+    let write_script = |body: &str| {
+        let mut bytes = b"\xef\xbb\xbf".to_vec();
+        bytes.extend_from_slice(body.as_bytes());
+        std::fs::write(&script, bytes).unwrap();
+    };
+    write_script(body);
+    // No global PATH mutation; this registry can see only the shim and Windows PS host.
+    let registry = ToolRegistry::from_path(
+        &std::env::join_paths([dir.as_path(), host.parent().unwrap()]).unwrap(),
+    );
+    assert!(!registry.paths.contains_key("pwsh"));
+    let mut req = request(Agent::Orca);
+    req.target = Some("Gemini（主控）".into());
+    req.task = "中文 空格 \"双引号\" '单引号'\n$env:X; $(exit 9) ` & | < > -- 路径\\尾部\\".into();
+    let invocation = registry
+        .invocation(&req, &ExternalAgentsConfig::default(), "fixture-id")
+        .unwrap();
+    assert_eq!(invocation.executable, host);
+    let expected = hex_args(&invocation.args[5..]);
+    let result = NativeExecutor
+        .execute(
+            invocation,
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(15),
+        )
+        .await;
+    let output = String::from_utf8(result.output).unwrap();
+    assert_eq!(result.state, TaskState::Succeeded, "{output}");
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines[0], "脚本中文输出");
+    assert!(lines[1].starts_with("5.1."), "{output}");
+    assert_eq!(&lines[2..5], ["65001", "65001", "65001"]);
+    assert_eq!(&lines[5..], expected);
+    // ASCII-only UTF-8 without BOM is also safe; boundary marker, quotes and metacharacters
+    // must reach the trusted ps1 as separate, exact values, without a native shim in between.
+    write_script(&body[body.find("foreach").unwrap()..]);
+    let bytes = std::fs::read(&script).unwrap();
+    std::fs::write(&script, &bytes[3..]).unwrap();
+    let values: Vec<String> = [
+        "--",
+        "中文",
+        "a b",
+        "\"a b\"",
+        "'a b'",
+        "a\n二",
+        "$env:X; $(exit 9) ` & | < >",
+        "路径\\尾部\\",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    let result = NativeExecutor
+        .execute(
+            script_invocation(&host, &script, values.clone()),
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(15),
+        )
+        .await;
+    let output = String::from_utf8(result.output).unwrap();
+    assert_eq!(result.state, TaskState::Succeeded, "{output}");
+    assert_eq!(output.lines().collect::<Vec<_>>(), hex_args(&values));
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[tokio::test]

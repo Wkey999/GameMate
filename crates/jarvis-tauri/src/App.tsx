@@ -47,8 +47,8 @@ const SUBTITLE_OPT_IN_KEY = 'gamemate_subtitle_opt_in';
 const CORE_ERROR_MESSAGES = new Map([
   ['agents_disabled', '外部 Agent 联动已关闭。'],
   ['agent_not_found', '未找到可用的本机 Agent 入口，请重新检测。'],
-  ['agent_pwsh_missing', '工具只有 PowerShell 入口，但未找到 pwsh。'],
-  ['agent_invalid_option', '模型和机器人名称只能包含文字、数字、点、横线或下划线。'],
+  ['agent_pwsh_missing', '工具只有 PowerShell 入口，但未找到 pwsh.exe 或 powershell.exe。'],
+  ['agent_invalid_option', '模型和机器人名称只能包含文字、数字、点、横线或下划线；机器人名称还支持中文全角括号。'],
   ['agent_invalid_task', '请输入有效任务，任务不能以前导横线开头。'],
   ['agent_queue_full', '后台任务已满，请等待或取消部分任务。'],
   ['agent_approval_pending', '已有 Orca 委派等待审批，请先处理。'],

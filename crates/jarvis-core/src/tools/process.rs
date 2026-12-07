@@ -44,6 +44,11 @@ fn drain(mut reader: impl Read, output: Arc<Mutex<Vec<u8>>>) {
 // No executable/task/model text is ever interpolated into PowerShell source.
 const SCRIPT_ADAPTER: &str = r#"
 if ($args.Count -lt 2 -or $args[0] -cne '--') { exit 64 }
+# Windows PowerShell 5.1 otherwise uses legacy console / native pipeline encodings.
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
 $entry = $args[1]
 $forward = @()
 if ($args.Count -gt 2) { $forward = @($args[2..($args.Count - 1)]) }
@@ -85,6 +90,8 @@ fn prepare_script(invocation: &mut Invocation) -> std::io::Result<Option<ScriptA
         .write(true)
         .create_new(true)
         .open(&adapter.0)?;
+    // 5.1 treats BOM-less files as ANSI. Keep the fixed adapter UTF-8 in both hosts.
+    file.write_all(b"\xef\xbb\xbf")?;
     file.write_all(SCRIPT_ADAPTER.as_bytes())?;
     let entry = std::mem::replace(
         &mut invocation.args[3],

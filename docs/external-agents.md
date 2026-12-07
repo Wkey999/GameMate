@@ -11,9 +11,13 @@
 - Codex：`exec --sandbox read-only -- <task>`。
 - Orca：`orchestration send --to bot:<target> --type handoff --subject "GameMate <task_id>" --body <task>`，默认目标 `龙娘的后端构建`。
 
-任务始终占一个 argv 值。拒绝空任务、NUL、超过 16KB 或前导横线的任务；模型、目标只能包含字母、数字、中文、点、横线、下划线，不接受 `bot:` 或附加参数。工具是用户信任的本机安装；只读由上述固定 CLI 模式约束。
+任务始终占一个 argv 值。拒绝空任务、NUL、超过 16KB 或前导横线的任务。模型保持原有字母、数字、点、横线、下划线校验；仅 Orca 机器人目标额外接受中文全角括号 `（` / `）`（U+FF08 / U+FF09），例如 `Gemini（主控）` 作为单个 `bot:Gemini（主控）` 参数传递。模型和目标均拒绝空串、超过 160 UTF-8 字节、前导横线、NUL、空格及半角 shell 特殊字符；目标不接受用户提供的 `bot:` 前缀或附加参数。工具是用户信任的本机安装；只读由上述固定 CLI 模式约束。
 
-PowerShell `-File` 会将 `--` 原样传给脚本。核心在临时目录生成内容固定的参数适配脚本，以 `pwsh -NoProfile -NonInteractive -File <adapter.ps1> -- <trusted-script> <args...>` 启动，只移除一个边界标记，再用数组 splatting 调用 PATH 脚本；任务与路径不插入脚本源码。Windows 子进程挂入 kill-on-close Job，挂入之前保持 suspended，并使用 `CREATE_NO_WINDOW`。
+可信 PATH 入口为 `.ps1` 时，优先选择 PATH 中的 `pwsh.exe`，仅在缺失时回退 PATH 中的 `powershell.exe`（Windows PowerShell 5.1）；二者都缺失则该脚本入口不可用，原生 `.exe` 不受影响。不接受以 `.ps1/.cmd/.bat` 冒充的 PowerShell 宿主。
+
+PowerShell `-File` 会将 `--` 原样传给脚本。核心在临时目录生成内容固定的 UTF-8 BOM 参数适配脚本，以 `<host.exe> -NoProfile -NonInteractive -File <adapter.ps1> -- <trusted-script> <args...>` 固定参数数组启动，只移除一个边界标记，再用数组 splatting 调用 PATH 脚本；任务与路径不插入脚本源码。适配器将控制台输入/输出及 `$OutputEncoding` 固定为无 BOM UTF-8，保持中文输出。Windows 子进程挂入 kill-on-close Job，挂入之前保持 suspended，并使用 `CREATE_NO_WINDOW`。
+
+Windows PowerShell 5.1 将无 BOM 的脚本按本机 ANSI 编码读取；可信入口脚本若含中文等非 ASCII 源码，应自身使用 UTF-8 BOM，核心不会改写已安装的脚本。ASCII 脚本无需 BOM，中文、空格、引号及元字符参数通过 Unicode argv 原样到达脚本。这个保证止于脚本入口；5.1 脚本内部再次调用原生 CLI 时仍有旧版引号转发规则，需要该 CLI 的 shim 自行兼容或使用 `pwsh.exe`。[脚本编码说明](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)、[原生参数规则](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing)。
 
 ## 审批与结果
 
@@ -38,4 +42,4 @@ POST /callback/agent-result
 
 ## 离线验证边界
 
-Rust 测试使用注入执行器、合成 CLI 子程序和临时脚本；daemon 测试调用内存路由及 duplex 流，不监听端口。浏览器预览的四项探测和任务均为模拟状态。以上不等于真实 CLI、实际麦克风/音频、游戏战斗、Token 部署或发布安装包验收。
+Rust 测试使用注入执行器、合成 CLI 子程序和临时脚本；隔离 PATH 覆盖两个 PowerShell 宿主同时存在、仅 Windows PowerShell 及都缺失，Windows 5.1 合成入口实测逐字参数转发与 UTF-8 输出。daemon 测试调用内存路由及 duplex 流，不监听端口。浏览器预览的四项探测和任务均为模拟状态。以上不等于真实 CLI、实际麦克风/音频、游戏战斗、Token 部署或发布安装包验收。

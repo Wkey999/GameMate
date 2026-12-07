@@ -73,7 +73,7 @@ impl Default for ExternalAgentsConfig {
 impl ExternalAgentsConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
         validate_atom(&self.codebuddy_model)?;
-        validate_atom(&self.orca_default_target)
+        validate_orca_target(&self.orca_default_target)
     }
 }
 
@@ -151,12 +151,18 @@ pub struct Invocation {
     pub args: Vec<String>,
 }
 fn validate_atom(value: &str) -> Result<(), &'static str> {
+    validate_option(value, "")
+}
+fn validate_orca_target(value: &str) -> Result<(), &'static str> {
+    validate_option(value, "（）")
+}
+fn validate_option(value: &str, extra: &str) -> Result<(), &'static str> {
     if value.is_empty()
         || value.len() > 160
         || value.starts_with('-')
         || !value
             .chars()
-            .all(|c| c.is_alphanumeric() || "._-".contains(c))
+            .all(|c| c.is_alphanumeric() || "._-".contains(c) || extra.contains(c))
     {
         return Err("agent_invalid_option");
     }
@@ -186,9 +192,9 @@ impl ToolRegistry {
     pub fn from_path(path: &std::ffi::OsStr) -> Self {
         let mut paths = HashMap::new();
         for dir in std::env::split_paths(path).filter(|p| p.is_absolute() && p.is_dir()) {
-            for name in ["codebuddy", "agy", "codex", "orca", "pwsh"] {
+            for name in ["codebuddy", "agy", "codex", "orca", "pwsh", "powershell"] {
                 for ext in ["exe", "ps1"] {
-                    if name == "pwsh" && ext != "exe" {
+                    if matches!(name, "pwsh" | "powershell") && ext != "exe" {
                         continue;
                     }
                     let candidate = dir.join(format!("{name}.{ext}"));
@@ -201,13 +207,18 @@ impl ToolRegistry {
         }
         Self { paths }
     }
+    fn script_host(&self) -> Option<&PathBuf> {
+        self.paths
+            .get("pwsh")
+            .or_else(|| self.paths.get("powershell"))
+    }
     pub fn statuses(&self) -> Vec<AgentDetection> {
         Agent::ALL
             .into_iter()
             .map(|agent| AgentDetection {
                 agent,
                 available: self.paths.get(agent.executable()).is_some_and(|p| {
-                    p.extension().is_some_and(|e| e == "exe") || self.paths.contains_key("pwsh")
+                    p.extension().is_some_and(|e| e == "exe") || self.script_host().is_some()
                 }),
             })
             .collect()
@@ -224,7 +235,11 @@ impl ToolRegistry {
             validate_atom(model)?;
         }
         if let Some(target) = &request.target {
-            validate_atom(target)?;
+            if request.agent == Agent::Orca {
+                validate_orca_target(target)?;
+            } else {
+                validate_atom(target)?;
+            }
         }
         let args: Vec<String> = match request.agent {
             Agent::Codebuddy => vec![
@@ -282,8 +297,8 @@ impl ToolRegistry {
             .get(request.agent.executable())
             .ok_or("agent_not_found")?;
         if path.extension().is_some_and(|e| e == "ps1") {
-            let pwsh = self.paths.get("pwsh").ok_or("agent_pwsh_missing")?;
-            Ok(script_invocation(pwsh, path, args))
+            let host = self.script_host().ok_or("agent_pwsh_missing")?;
+            Ok(script_invocation(host, path, args))
         } else {
             Ok(Invocation {
                 executable: path.clone(),
@@ -292,7 +307,7 @@ impl ToolRegistry {
         }
     }
 }
-fn script_invocation(pwsh: &Path, script: &Path, args: Vec<String>) -> Invocation {
+fn script_invocation(host: &Path, script: &Path, args: Vec<String>) -> Invocation {
     let mut forwarded = vec![
         "-NoProfile".into(),
         "-NonInteractive".into(),
@@ -302,7 +317,7 @@ fn script_invocation(pwsh: &Path, script: &Path, args: Vec<String>) -> Invocatio
     ];
     forwarded.extend(args);
     Invocation {
-        executable: pwsh.into(),
+        executable: host.into(),
         args: forwarded,
     }
 }

@@ -428,6 +428,34 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn configured_fullwidth_orca_target_preserves_l1_approval() {
+        let (rt, fake, _) = fixture().await;
+        let config = crate::tools::ExternalAgentsConfig {
+            orca_default_target: "Gemini（主控）".into(),
+            ..Default::default()
+        };
+        config.validate().unwrap();
+        rt.state.write().await.advanced_settings.external_agents = config;
+        assert!(rt.handle_agent_utterance("派 Orca 检查合成内容").await);
+        let pending = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending.target.as_deref(), Some("Gemini（主控）"));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            rt.agent_gate.lock().await.tasks()[0].state,
+            TaskState::PendingApproval
+        );
+        rt.resolve_tool_approval(&pending.task_id, true)
+            .await
+            .unwrap();
+        fake.release.add_permits(1);
+        settle(&rt, TaskState::AwaitingCallback).await;
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            rt.agent_gate.lock().await.tasks()[0].target.as_deref(),
+            Some("Gemini（主控）")
+        );
+    }
+    #[tokio::test]
     async fn qa_dispatch_is_async_and_l1_voice_and_ui_share_one_gate() {
         let (rt, fake, _) = fixture().await;
         rt.execute_qa_pipeline(

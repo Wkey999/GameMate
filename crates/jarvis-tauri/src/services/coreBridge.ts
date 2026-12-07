@@ -412,8 +412,8 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       break;
     case 'update_advanced_settings': {
       const agents = { ...DEFAULT_EXTERNAL_AGENTS, ...cmd.payload.settings.external_agents };
-      const atom = (value: string) => Boolean(value) && value.length <= 160 && !value.startsWith('-') && /^[\p{L}\p{N}._-]+$/u.test(value);
-      if (!atom(agents.codebuddy_model) || !atom(agents.orca_default_target)) throw 'agent_invalid_option';
+      const option = (value: string, allowed: RegExp) => Boolean(value) && new TextEncoder().encode(value).length <= 160 && !value.startsWith('-') && allowed.test(value);
+      if (!option(agents.codebuddy_model, /^[\p{L}\p{N}._-]+$/u) || !option(agents.orca_default_target, /^[\p{L}\p{N}._（）-]+$/u)) throw 'agent_invalid_option';
       if (!agents.enabled) {
         for (const task of tasks) if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state)) task.state = 'cancelled';
         refreshApproval();
