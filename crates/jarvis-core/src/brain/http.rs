@@ -3,6 +3,212 @@
 
 use serde_json::Value;
 
+/// Bounded candidates, committed only after a trustworthy protocol terminator and HTTP EOF.
+#[derive(Default)]
+pub(crate) struct FcAccumulator {
+    calls: std::collections::BTreeMap<u64, crate::tools::fc::ToolCall>,
+    bad: bool,
+    done: bool,
+    finished: bool,
+    pub(crate) present: bool,
+}
+impl FcAccumulator {
+    pub(crate) fn invalidate(&mut self) {
+        self.bad = true;
+    }
+    pub(crate) fn line(&mut self, line: &str) {
+        let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
+            return;
+        };
+        if data == "[DONE]" {
+            self.done = true;
+            return;
+        }
+        if self.done || data.len() > 128 * 1024 {
+            self.bad = true;
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            self.bad = true;
+            return;
+        };
+        let Some(choices) = v["choices"].as_array() else {
+            self.bad = true;
+            return;
+        };
+        // Empty choices is the optional final usage chunk.
+        for choice in choices {
+            if self.finished && choice["delta"].as_object().is_some_and(|d| !d.is_empty()) {
+                self.bad = true;
+            }
+            if choice.get("index").is_some_and(|i| i.as_u64().is_none()) {
+                self.bad = true;
+            }
+            if choice["index"].as_u64().unwrap_or(0) != 0 {
+                continue;
+            }
+            if choice
+                .get("finish_reason")
+                .is_some_and(|r| !r.is_null() && !r.is_string())
+            {
+                self.bad = true;
+            }
+            if let Some(reason) = choice["finish_reason"].as_str() {
+                self.finished = matches!(reason, "stop" | "tool_calls");
+                if !self.finished {
+                    self.bad = true;
+                }
+            }
+            if let Some(calls) = choice["delta"].get("tool_calls") {
+                self.present = true;
+                let Some(calls) = calls.as_array() else {
+                    self.bad = true;
+                    continue;
+                };
+                for call in calls {
+                    self.add(call, None);
+                }
+            }
+        }
+    }
+    fn add(&mut self, value: &Value, index: Option<u64>) {
+        let Some(index) = index.or_else(|| value["index"].as_u64()) else {
+            self.bad = true;
+            return;
+        };
+        if index >= 16 || value.get("type").is_some_and(|t| t != "function") {
+            self.bad = true;
+            return;
+        }
+        let call = self.calls.entry(index).or_default();
+        for (key, target) in [("id", &mut call.id), ("name", &mut call.name)] {
+            let v = if key == "name" {
+                value["function"].get(key)
+            } else {
+                value.get(key)
+            };
+            if let Some(v) = v {
+                let Some(s) = v.as_str() else {
+                    self.bad = true;
+                    continue;
+                };
+                if s.len() > 128 || (!target.is_empty() && target != s) {
+                    self.bad = true;
+                } else if target.is_empty() {
+                    target.push_str(s);
+                }
+            }
+        }
+        if let Some(v) = value["function"].get("arguments") {
+            if let Some(s) = v.as_str() {
+                if call.arguments.len().saturating_add(s.len()) > 8192 {
+                    self.bad = true;
+                } else {
+                    call.arguments.push_str(s);
+                }
+            } else {
+                self.bad = true;
+            }
+        }
+    }
+    pub(crate) fn complete(mut self, raw: &str) -> (Vec<crate::tools::fc::ToolCall>, bool) {
+        // A non-streaming gateway may ignore stream=true. Require a whole JSON response.
+        if let Ok(v) = serde_json::from_str::<Value>(raw) {
+            let choice = &v["choices"][0];
+            if let Some(calls) = choice["message"].get("tool_calls") {
+                self.present = true;
+                if let Some(calls) = calls.as_array() {
+                    for (i, call) in calls.iter().enumerate() {
+                        self.add(call, Some(i as u64));
+                    }
+                    self.done = true;
+                    self.finished = matches!(
+                        choice["finish_reason"].as_str(),
+                        Some("stop" | "tool_calls")
+                    );
+                } else {
+                    self.bad = true;
+                }
+            }
+        }
+        if self.bad || !self.done || !self.finished {
+            return (Vec::new(), self.present);
+        }
+        (
+            self.calls
+                .into_values()
+                .filter(|c| {
+                    !c.id.is_empty()
+                        && !c.name.is_empty()
+                        && serde_json::from_str::<Value>(&c.arguments).is_ok()
+                })
+                .collect(),
+            self.present,
+        )
+    }
+}
+
+fn tools_unsupported_cache()
+-> &'static std::sync::Mutex<std::collections::HashSet<(String, String)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+pub(crate) fn tools_unsupported(endpoint: &str, model: &str) -> bool {
+    tools_unsupported_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&(endpoint.into(), model.into()))
+}
+pub(crate) fn remember_tools_unsupported(endpoint: &str, model: &str) {
+    tools_unsupported_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert((endpoint.into(), model.into()));
+}
+pub(crate) fn tools_rejection(status: u16, raw: &str) -> bool {
+    if !matches!(status, 400 | 422) {
+        return false;
+    }
+    // Read only the structured error message/code; never log upstream text or credentials.
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    let message = v["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let param = v["error"]["param"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let code = v["error"]["code"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let tool_params = ["tools", "tool_choice", "function", "functions", "function_call"];
+    if !param.is_empty() && !tool_params.contains(&param.as_str()) { return false; }
+    let names_tool = tool_params
+        .iter()
+        .any(|s| message.contains(s) || param == *s);
+    names_tool
+        && ([
+            "not supported",
+            "unsupported",
+            "does not support",
+            "unknown parameter",
+            "unrecognized request argument",
+            "unrecognized parameter",
+        ]
+        .iter()
+        .any(|s| message.contains(s))
+            || code == "unsupported_parameter")
+        && !["invalid", "malformed", "schema", "required", "must be"]
+            .iter()
+            .any(|s| message.contains(s))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHttpUrl {
     pub is_https: bool,
@@ -271,15 +477,6 @@ pub fn winhttp_post_bytes_with_headers(
     winhttp_post_inner(url, bearer_token, content_type, extra_headers, body, on_chunk, false)
 }
 
-/// Bounded, non-streaming classifier transport. The async caller also bounds total wait.
-#[cfg(windows)]
-pub(crate) fn winhttp_post_classifier(url: &str, key: &str, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    winhttp_post_inner(url, key, "application/json", &[], body, |_| {}, true)
-}
-#[cfg(not(windows))]
-pub(crate) fn winhttp_post_classifier(_url: &str, _key: &str, _body: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    Err("WinHTTP unavailable".into())
-}
 #[cfg(windows)]
 fn winhttp_post_inner(
     url: &str, bearer_token: &str, content_type: &str, extra_headers: &[(&str, &str)], body: &[u8],
@@ -420,7 +617,7 @@ fn winhttp_post_inner(
                 break;
             }
             let slice = &chunk[..read as usize];
-            on_chunk(slice);
+            if (200..300).contains(&status_code) { on_chunk(slice); }
             full_body.extend_from_slice(slice);
         }
 

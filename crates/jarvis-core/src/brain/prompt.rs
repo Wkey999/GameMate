@@ -1298,3 +1298,8 @@ mod tests {
         assert!(prompt.contains("洛德符节"));
     }
 }
+/// Only describe functions actually exposed on this round; host gates retain execution authority.
+pub(crate) fn function_calling_hint(tools: &[crate::tools::fc::ToolSpec]) -> String {
+    if tools.is_empty() { return String::new(); }
+    format!("\n本轮可用函数：{}。仅在玩家明确要求执行时调用；闲聊、科普和能力疑问直接文字回复。函数由本机门禁处理，审批未通过或未收到真实回执时不得声称执行成功。不得用工具参数提交审批答复，每轮最多处理一项工具，不自动继续编排。", tools.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、"))
+}

@@ -1,0 +1,306 @@
+//! Host-owned tool metadata. Only the standard function projection crosses the model boundary.
+use super::{
+    Agent, AgentRequest, ApprovalLevel,
+    media::{MediaAction, MediaPlatform},
+};
+use crate::protocol::AdvancedSettings;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolSource {
+    Builtin,
+    Mcp { server_id: String },
+}
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+    pub source: ToolSource,
+    pub default_approval: ApprovalLevel,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+pub fn builtin_tool_specs(
+    settings: &AdvancedSettings,
+    has_substantive_last_reply: bool,
+) -> Vec<ToolSpec> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, description: &str, properties: Value, required: Value, approval| {
+        out.push(ToolSpec { name: name.into(), description: description.into(),
+            parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+            source: ToolSource::Builtin, default_approval: approval });
+    };
+    let query = json!({"type":"string","minLength":1,"maxLength":120});
+    if settings.media_control.enabled {
+        add(
+            "media_control",
+            "Control the current system media session on explicit request.",
+            json!({"action":{"type":"string","enum":["play","pause","next","previous","now_playing"]}}),
+            json!(["action"]),
+            ApprovalLevel::L0,
+        );
+        add(
+            "media_play",
+            "Search for a song in a player; game protection is checked locally.",
+            json!({"query":query,"platform":{"type":"string","enum":["auto","netease","qq_music","spotify"]}}),
+            json!(["query"]),
+            ApprovalLevel::L0,
+        );
+    }
+    if has_substantive_last_reply {
+        add(
+            "save_last_reply_to_desktop",
+            "Request approval to save the last substantive reply as desktop Markdown.",
+            json!({}),
+            json!([]),
+            ApprovalLevel::L1,
+        );
+    }
+    if settings.external_agents.enabled {
+        add(
+            "delegate_external_agent",
+            "Delegate an explicit task. Orca and desktop export always require local L1 approval.",
+            json!({"agent":{"type":"string","enum":["codebuddy","antigravity","codex","orca"]},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
+            json!(["agent", "task"]),
+            ApprovalLevel::L0,
+        );
+    }
+    if settings.media_control.enabled && settings.media_control.musicdl_bridge_enabled {
+        add(
+            "launch_musicdl_download",
+            "Request approval to open the user-provided musicdl terminal for a song query.",
+            json!({"query":query}),
+            json!(["query"]),
+            ApprovalLevel::L1,
+        );
+    }
+    out
+}
+pub fn to_openai_tools(specs: &[ToolSpec]) -> Vec<Value> {
+    specs.iter().map(|s| json!({"type":"function","function":{"name":s.name,"description":s.description,"parameters":s.parameters}})).collect()
+}
+
+#[derive(Debug)]
+pub(crate) enum BuiltinCall {
+    Control(MediaAction),
+    Play {
+        query: String,
+        platform: MediaPlatform,
+    },
+    SaveLast,
+    Delegate(AgentRequest),
+    Download(String),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlArgs {
+    action: Control,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Control {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    NowPlaying,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayArgs {
+    query: String,
+    #[serde(default)]
+    platform: MediaPlatform,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryArgs {
+    query: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DelegateArgs {
+    agent: Agent,
+    task: String,
+    #[serde(default)]
+    export_to_desktop: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyArgs {}
+
+fn safe_data(text: &str, limit: usize) -> bool {
+    if text.chars().count() > limit || text.chars().any(char::is_control) {
+        return false;
+    }
+    let text = text.trim();
+    !text.is_empty()
+        && text.chars().count() <= limit
+        && !text.starts_with('-')
+        && !text
+            .chars()
+            .any(|c| c.is_control() || "/\\:;|&<>`$".contains(c))
+        && ![
+            "powershell",
+            "cmd.exe",
+            "bash ",
+            "sh ",
+            "exec(",
+            "http",
+            "file:",
+            "..",
+            ".exe",
+            ".bat",
+            ".cmd",
+            ".ps1",
+            "remove-item",
+            "start-process",
+            "curl ",
+            "wget ",
+            "rm ",
+            "del ",
+            "shutdown",
+            "执行命令",
+            "运行命令",
+        ]
+        .iter()
+        .any(|cue| text.to_ascii_lowercase().contains(cue))
+}
+pub(crate) fn parse_call(call: &ToolCall) -> Option<BuiltinCall> {
+    if call.id.is_empty() || call.id.len() > 128 || call.arguments.len() > 8192 {
+        return None;
+    }
+    let raw = &call.arguments;
+    Some(match call.name.as_str() {
+        "media_control" => BuiltinCall::Control(
+            match serde_json::from_str::<ControlArgs>(raw).ok()?.action {
+                Control::Play => MediaAction::Play,
+                Control::Pause => MediaAction::Pause,
+                Control::Next => MediaAction::Next,
+                Control::Previous => MediaAction::Previous,
+                Control::NowPlaying => MediaAction::NowPlaying,
+            },
+        ),
+        "media_play" => {
+            let a: PlayArgs = serde_json::from_str(raw).ok()?;
+            if !safe_data(&a.query, 120) {
+                return None;
+            }
+            BuiltinCall::Play {
+                query: a.query.trim().into(),
+                platform: a.platform,
+            }
+        }
+        "save_last_reply_to_desktop" => {
+            let _: EmptyArgs = serde_json::from_str(raw).ok()?;
+            BuiltinCall::SaveLast
+        }
+        "delegate_external_agent" => {
+            let a: DelegateArgs = serde_json::from_str(raw).ok()?;
+            if !safe_data(&a.task, 1200) {
+                return None;
+            }
+            BuiltinCall::Delegate(AgentRequest {
+                agent: a.agent,
+                task: a.task.trim().into(),
+                export_to_desktop: a.export_to_desktop,
+                model: None,
+                target: None,
+            })
+        }
+        "launch_musicdl_download" => {
+            let a: QueryArgs = serde_json::from_str(raw).ok()?;
+            if !safe_data(&a.query, 120) {
+                return None;
+            }
+            BuiltinCall::Download(a.query.trim().into())
+        }
+        _ => return None,
+    })
+}
+pub(crate) fn first_legal_call(calls: &[ToolCall], exposed: &[ToolSpec]) -> Option<BuiltinCall> {
+    let mut ids = std::collections::HashSet::new();
+    calls.iter().filter(|c| ids.insert(&c.id)).find_map(|c| {
+        exposed
+            .iter()
+            .any(|s| s.name == c.name && s.source == ToolSource::Builtin)
+            .then(|| parse_call(c))
+            .flatten()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fc_dynamic_closed_schemas_and_projection() {
+        let mut s = AdvancedSettings::default();
+        assert_eq!(builtin_tool_specs(&s, false).len(), 3);
+        s.media_control.musicdl_bridge_enabled = true;
+        let specs = builtin_tool_specs(&s, true);
+        assert_eq!(specs.len(), 5);
+        for (spec, wire) in specs.iter().zip(to_openai_tools(&specs)) {
+            assert_eq!(spec.parameters["additionalProperties"], false);
+            assert!(spec.parameters["required"].is_array());
+            assert_eq!(wire.as_object().unwrap().len(), 2);
+            assert_eq!(wire["function"].as_object().unwrap().len(), 3);
+        }
+        assert_eq!(
+            specs
+                .iter()
+                .find(|s| s.name == "save_last_reply_to_desktop")
+                .unwrap()
+                .default_approval,
+            ApprovalLevel::L1
+        );
+        s.media_control.enabled = false;
+        s.external_agents.enabled = false;
+        assert!(builtin_tool_specs(&s, false).is_empty());
+    }
+    #[test]
+    fn fc_first_legal_closed_parameters() {
+        let specs = builtin_tool_specs(&AdvancedSettings::default(), true);
+        let c = |name: &str, args: &str| ToolCall {
+            id: name.into(),
+            name: name.into(),
+            arguments: args.into(),
+        };
+        let bad = [
+            c("resolve_tool_approval", r#"{"accept":true}"#),
+            c("media_control", r#"{"action":"pause","accept":true}"#),
+        ];
+        assert!(first_legal_call(&bad, &specs).is_none());
+        let mut calls = bad.to_vec();
+        calls.push(c("media_play", r#"{"query":"梨花香"}"#));
+        calls.push(c("save_last_reply_to_desktop", "{}"));
+        assert!(matches!(
+            first_legal_call(&calls, &specs),
+            Some(BuiltinCall::Play { .. })
+        ));
+        for query in ["", "C:\\tmp", "$(whoami)", "--help", "powershell", "../x"] {
+            assert!(parse_call(&c("media_play", &json!({"query":query}).to_string())).is_none());
+        }
+        assert!(
+            parse_call(&c(
+                "media_play",
+                &json!({"query":"歌".repeat(121)}).to_string()
+            ))
+            .is_none()
+        );
+        assert!(parse_call(&c("save_last_reply_to_desktop", r#"{"path":"x"}"#)).is_none());
+        assert!(
+            parse_call(&c(
+                "delegate_external_agent",
+                r#"{"agent":"codex","task":"查日报","model":"x"}"#
+            ))
+            .is_none()
+        );
+    }
+}

@@ -364,9 +364,13 @@ impl JarvisRuntime {
         self.run_media_proposal(request, question, self.speech_generation.load(Ordering::SeqCst)).await;
     }
     pub(super) async fn run_media_proposal(&self, request: MediaRequest, question: &str, generation: u64) {
+        self.run_media_proposal_fenced(request,question,generation,None).await;
+    }
+    pub(super) async fn run_media_proposal_fenced(&self, request: MediaRequest, question: &str, generation: u64, fence: Option<&fc::FcFence>) {
         let _serial = self.media_gate.lock().await;
+        if let Some(fence) = fence { if !self.fc_fence_valid(fence).await { return; } }
         if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
-        let result = self.execute_media_request(&request, generation).await;
+        let result = self.execute_media_request(&request, generation, fence).await;
         if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
         let answer = result.unwrap_or_else(|code| error_reply(code).to_string());
         self.push_qa_record(QaEvidenceRecord {
@@ -406,7 +410,7 @@ impl JarvisRuntime {
             }
         }
     }
-    async fn execute_media_request(&self, request: &MediaRequest, generation: u64) -> Result<String, &'static str> {
+    async fn execute_media_request(&self, request: &MediaRequest, generation: u64, fence: Option<&fc::FcFence>) -> Result<String, &'static str> {
         if !self
             .state
             .read()
@@ -424,6 +428,7 @@ impl JarvisRuntime {
                 let query = clean_query(query)?;
                 {
                     let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                     if !state.advanced_settings.media_control.allow_deeplink_in_game
                         && state.game_status != GameAttachStatus::NoGame
                     {
@@ -435,6 +440,7 @@ impl JarvisRuntime {
                     .await
                     .unwrap_or_default();
                 let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                 if self.speech_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
                 let config = &state.advanced_settings.media_control;
                 if !config.enabled {
@@ -473,6 +479,7 @@ impl JarvisRuntime {
                     .map(|id| format!("orpheus://song/{id}/?autoplay=1"))
                     .unwrap_or_else(|| fallback.clone());
                 let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                 self.check_media_jump(&state, false)?;
                 if self.speech_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
                 let backend = self.media_backend.clone();
@@ -508,6 +515,7 @@ impl JarvisRuntime {
                 let query = crate::tools::media::clean_download_query(query)?;
                 {
                     let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                     self.check_media_jump(&state, true)?;
                 }
                 let backend = self.media_backend.clone();
@@ -523,6 +531,7 @@ impl JarvisRuntime {
                 {
                     let mut gate = self.agent_gate.lock().await;
                     let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                     self.check_media_jump(&state, true)?;
                     gate.register_musicdl(query.clone(), now_epoch_ms())?;
                 }
@@ -538,6 +547,7 @@ impl JarvisRuntime {
                 let query = crate::tools::media::clean_download_query(query)?;
                 {
                     let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                     self.check_media_jump(&state, true)?;
                 }
                 let backend = self.media_backend.clone();
@@ -549,6 +559,7 @@ impl JarvisRuntime {
                 let songs = self.musicdl_song_dir()?;
                 let dir = crate::audio::songs::musicdl_download_dir_in(&songs);
                 let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                 self.check_media_jump(&state, true)?;
                 let backend = self.media_backend.clone();
                 let result = tokio::task::spawn_blocking(move || {
@@ -587,6 +598,7 @@ impl JarvisRuntime {
                 let url =
                     crate::tools::media::recommended_plugin_url(id).ok_or("plugin_unknown")?;
                 let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                 self.check_media_jump(&state, false)?;
                 let backend = self.media_backend.clone();
                 tokio::task::spawn_blocking(move || backend.open_uri(url))
@@ -598,6 +610,7 @@ impl JarvisRuntime {
             MediaRequest::Control(action) => {
                 if *action != MediaAction::NowPlaying {
                     let state = self.state.read().await;
+                if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                     if !state.advanced_settings.media_control.enabled {
                         return Err("media_disabled");
                     }

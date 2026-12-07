@@ -16,6 +16,8 @@ pub mod rag;
 pub mod search;
 pub mod web_lookup;
 pub mod tease;
+#[cfg(test)]
+mod fc_tests;
 
 use serde_json::json;
 use std::time::Instant;
@@ -30,6 +32,8 @@ use search::WebEvidenceSnippet;
 
 #[derive(Debug, Clone)]
 pub struct QaOutcome {
+    pub tool_calls: Vec<crate::tools::fc::ToolCall>,
+    pub tool_calls_present: bool,
     pub answer: String,
     pub first_token_ms: u32,
     pub refused: bool,
@@ -136,18 +140,22 @@ struct StreamSentenceEmitter {
     fast_first_sentence: bool,
 }
 
-fn consume_sse_lines(pending: &mut Vec<u8>, chunk: &[u8], mut on_line: impl FnMut(&str)) {
+fn consume_sse_lines(pending: &mut Vec<u8>, chunk: &[u8], mut on_line: impl FnMut(&str)) -> bool {
     pending.extend_from_slice(chunk);
     let mut start = 0;
+    let mut valid_utf8 = true;
     for (index, &byte) in pending.iter().enumerate() {
         if byte == b'\n' {
             if let Ok(line) = std::str::from_utf8(&pending[start..index]) {
                 on_line(line);
+            } else {
+                valid_utf8 = false;
             }
             start = index + 1;
         }
     }
     pending.drain(..start);
+    valid_utf8
 }
 
 impl StreamSentenceEmitter {
@@ -253,6 +261,13 @@ pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+struct FcContext<'a> {
+    tools: &'a [crate::tools::fc::ToolSpec],
+    calls: Vec<crate::tools::fc::ToolCall>,
+    present: bool,
+    cancelled: &'a dyn Fn() -> bool,
+}
+#[cfg(test)]
 fn send_chat_request(
     endpoint: &str,
     api_key: &str,
@@ -266,6 +281,37 @@ fn send_chat_request(
     reasoning_effort: Option<&str>,
     fast_first_sentence: bool,
     on_sentence: &mut dyn FnMut(String),
+) -> Result<(u16, String, u32), String> {
+    send_chat_request_fc(
+        endpoint,
+        api_key,
+        model,
+        system_prompt,
+        history,
+        question,
+        screenshot_png,
+        max_tokens,
+        disable_thinking,
+        reasoning_effort,
+        fast_first_sentence,
+        on_sentence,
+        None,
+    )
+}
+fn send_chat_request_fc(
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    history: &[ChatTurn],
+    question: &str,
+    screenshot_png: Option<&[u8]>,
+    max_tokens: u32,
+    disable_thinking: bool,
+    reasoning_effort: Option<&str>,
+    fast_first_sentence: bool,
+    on_sentence: &mut dyn FnMut(String),
+    mut fc: Option<&mut FcContext<'_>>,
 ) -> Result<(u16, String, u32), String> {
     let user_content = if let Some(image_bytes) = screenshot_png {
         let mime = image_mime(image_bytes).ok_or("unsupported image format")?;
@@ -299,69 +345,101 @@ fn send_chat_request(
         }
     }
 
-    let body_bytes = serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
-    let started = Instant::now();
-    crate::voice_timing::mark(crate::voice_timing::Stage::LlmRequest);
-    let mut first_token_ms: Option<u32> = None;
-    let mut sse_buf = Vec::new();
-    let mut assembled = String::new();
-    let mut emitter = StreamSentenceEmitter {
-        fast_first_sentence,
-        ..Default::default()
-    };
-    let mut emitted_any = false;
-
-    let (http_status, full_raw) = winhttp_post_bytes(
-        endpoint,
-        api_key,
-        "application/json",
-        &body_bytes,
-        |chunk| {
-            consume_sse_lines(&mut sse_buf, chunk, |line| {
-                if let Some(delta) = extract_sse_delta(line) {
-                    if first_token_ms.is_none() {
-                        first_token_ms = Some(started.elapsed().as_millis() as u32);
-                        crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstToken);
-                    }
-                    assembled.push_str(&delta);
-                    emitter.push_delta(&delta, &mut |sentence| {
-                        if !emitted_any {
-                            crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
-                        }
-                        emitted_any = true;
-                        on_sentence(sentence);
-                    });
-                }
-            });
-        },
-    )?;
-
-    let raw_str = String::from_utf8_lossy(&full_raw).to_string();
-    if !(200..300).contains(&http_status) {
-        return Ok((http_status, raw_str, started.elapsed().as_millis() as u32));
+    let sent_tools = fc.as_ref().is_some_and(|f| !f.tools.is_empty())
+        && !http::tools_unsupported(endpoint, model);
+    if sent_tools {
+        payload["tools"] = json!(crate::tools::fc::to_openai_tools(
+            fc.as_ref().unwrap().tools
+        ));
+        payload["tool_choice"] = json!("auto");
     }
-
-    if let Ok(tail) = std::str::from_utf8(&sse_buf) {
-        if let Some(delta) = extract_sse_delta(tail) {
-            if first_token_ms.is_none() {
-                first_token_ms = Some(started.elapsed().as_millis() as u32);
-                crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstToken);
-            }
-            assembled.push_str(&delta);
-            emitter.push_delta(&delta, &mut |sentence| {
-                if !emitted_any {
-                    crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
-                }
-                emitted_any = true;
-                on_sentence(sentence);
-            });
+    for attempt in 0..2 {
+        if fc.as_ref().is_some_and(|f| (f.cancelled)()) {
+            return Err("cancelled".into());
         }
-    }
+        let body_bytes =
+            serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
+        let started = Instant::now();
+        crate::voice_timing::mark(crate::voice_timing::Stage::LlmRequest);
+        let mut first_token_ms: Option<u32> = None;
+        let mut sse_buf = Vec::new();
+        let mut assembled = String::new();
+        let mut emitter = StreamSentenceEmitter {
+            fast_first_sentence,
+            ..Default::default()
+        };
+        let mut emitted_any = false;
+        let mut candidates = http::FcAccumulator::default();
 
-    if assembled.trim().is_empty() {
-        if let Some(msg) = extract_non_stream_message(&raw_str) {
-            if !emitted_any {
-                emitter.push_delta(&msg, &mut |sentence| {
+        let (http_status, full_raw) = winhttp_post_bytes(
+            endpoint,
+            api_key,
+            "application/json",
+            &body_bytes,
+            |chunk| {
+                if fc.as_ref().is_some_and(|f| (f.cancelled)()) {
+                    candidates.invalidate();
+                    return;
+                }
+                let valid_utf8 = consume_sse_lines(&mut sse_buf, chunk, |line| {
+                    candidates.line(line);
+                    if let Some(delta) = extract_sse_delta(line) {
+                        if first_token_ms.is_none() {
+                            first_token_ms = Some(started.elapsed().as_millis() as u32);
+                            crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstToken);
+                        }
+                        assembled.push_str(&delta);
+                        emitter.push_delta(&delta, &mut |sentence| {
+                            if !emitted_any {
+                                crate::voice_timing::mark(
+                                    crate::voice_timing::Stage::LlmFirstSegment,
+                                );
+                            }
+                            emitted_any = true;
+                            on_sentence(sentence);
+                        });
+                    }
+                });
+                if !valid_utf8 { candidates.invalidate(); }
+                if sse_buf.len() > 128 * 1024 {
+                    candidates.invalidate();
+                    sse_buf.clear();
+                }
+            },
+        )?;
+
+        let valid_utf8 = std::str::from_utf8(&full_raw).is_ok();
+        if !valid_utf8 { candidates.invalidate(); }
+        let raw_str = String::from_utf8_lossy(&full_raw).to_string();
+        if fc.as_ref().is_some_and(|f| (f.cancelled)()) {
+            return Err("cancelled".into());
+        }
+        if attempt == 0
+            && sent_tools
+            && !emitted_any
+            && valid_utf8
+            && http::tools_rejection(http_status, &raw_str)
+        {
+            http::remember_tools_unsupported(endpoint, model);
+            payload.as_object_mut().unwrap().remove("tools");
+            payload.as_object_mut().unwrap().remove("tool_choice");
+            continue;
+        }
+        if !(200..300).contains(&http_status) {
+            return Ok((http_status, raw_str, started.elapsed().as_millis() as u32));
+        }
+
+        if let Ok(tail) = std::str::from_utf8(&sse_buf) {
+            if !tail.trim().is_empty() {
+                candidates.line(tail);
+            }
+            if let Some(delta) = extract_sse_delta(tail) {
+                if first_token_ms.is_none() {
+                    first_token_ms = Some(started.elapsed().as_millis() as u32);
+                    crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstToken);
+                }
+                assembled.push_str(&delta);
+                emitter.push_delta(&delta, &mut |sentence| {
                     if !emitted_any {
                         crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
                     }
@@ -369,25 +447,49 @@ fn send_chat_request(
                     on_sentence(sentence);
                 });
             }
-            assembled = msg;
         }
+
+        if assembled.trim().is_empty() {
+            if let Some(msg) = extract_non_stream_message(&raw_str) {
+                if !emitted_any {
+                    emitter.push_delta(&msg, &mut |sentence| {
+                        if !emitted_any {
+                            crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
+                        }
+                        emitted_any = true;
+                        on_sentence(sentence);
+                    });
+                }
+                assembled = msg;
+            }
+        }
+
+        emitter.finish(&mut |tail| {
+            if !emitted_any {
+                crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
+            }
+            emitted_any = true;
+            on_sentence(tail);
+        });
+        if let Some(fc) = fc.as_mut() {
+            let (calls, present) = candidates.complete(&raw_str);
+            fc.calls = if sent_tools && attempt == 0 {
+                calls
+            } else {
+                Vec::new()
+            };
+            fc.present = present;
+        }
+        let _ = emitted_any;
+        crate::voice_timing::mark(crate::voice_timing::Stage::LlmFinished);
+
+        return Ok((
+            http_status,
+            assembled,
+            first_token_ms.unwrap_or(started.elapsed().as_millis() as u32),
+        ));
     }
-
-    emitter.finish(&mut |tail| {
-        if !emitted_any {
-            crate::voice_timing::mark(crate::voice_timing::Stage::LlmFirstSegment);
-        }
-        emitted_any = true;
-        on_sentence(tail);
-    });
-    let _ = emitted_any;
-    crate::voice_timing::mark(crate::voice_timing::Stage::LlmFinished);
-
-    Ok((
-        http_status,
-        assembled,
-        first_token_ms.unwrap_or(started.elapsed().as_millis() as u32),
-    ))
+    unreachable!("bounded tools retry")
 }
 
 fn is_image_payload_error(http_status: u16, raw_err: &str) -> bool {
@@ -432,12 +534,43 @@ fn send_chat_with_thinking_fallback(
     fast_first_sentence: bool,
     on_sentence: &mut dyn FnMut(String),
 ) -> Result<(u16, String, u32), String> {
+    send_chat_with_thinking_fallback_fc(
+        endpoint,
+        api_key,
+        model,
+        system_prompt,
+        history,
+        question,
+        screenshot_png,
+        max_tokens,
+        disable_thinking,
+        reasoning_effort,
+        fast_first_sentence,
+        on_sentence,
+        None,
+    )
+}
+fn send_chat_with_thinking_fallback_fc(
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    history: &[ChatTurn],
+    question: &str,
+    screenshot_png: Option<&[u8]>,
+    max_tokens: u32,
+    disable_thinking: bool,
+    reasoning_effort: Option<&str>,
+    fast_first_sentence: bool,
+    on_sentence: &mut dyn FnMut(String),
+    mut fc: Option<&mut FcContext<'_>>,
+) -> Result<(u16, String, u32), String> {
     let emitted_any = std::sync::atomic::AtomicBool::new(false);
     let mut track_emit = |sentence: String| {
         emitted_any.store(true, std::sync::atomic::Ordering::Relaxed);
         on_sentence(sentence);
     };
-    let mut res = send_chat_request(
+    let mut res = send_chat_request_fc(
         endpoint,
         api_key,
         model,
@@ -450,10 +583,14 @@ fn send_chat_with_thinking_fallback(
         reasoning_effort,
         fast_first_sentence,
         &mut track_emit,
+        fc.as_deref_mut(),
     )?;
+    if fc.as_ref().is_some_and(|f| !f.tools.is_empty()) {
+        return Ok(res);
+    }
     if !emitted_any.load(std::sync::atomic::Ordering::Relaxed) && matches!(res.0, 503 | 429) {
         std::thread::sleep(std::time::Duration::from_millis(800));
-        res = send_chat_request(
+        res = send_chat_request_fc(
             endpoint,
             api_key,
             model,
@@ -466,13 +603,14 @@ fn send_chat_with_thinking_fallback(
             reasoning_effort,
             fast_first_sentence,
             &mut track_emit,
+            fc.as_deref_mut(),
         )?;
     }
     if !emitted_any.load(std::sync::atomic::Ordering::Relaxed)
         && (disable_thinking || reasoning_effort.is_some())
         && is_thinking_param_unsupported_400(res.0, &res.1)
     {
-        return send_chat_request(
+        return send_chat_request_fc(
             endpoint,
             api_key,
             model,
@@ -485,6 +623,7 @@ fn send_chat_with_thinking_fallback(
             None,
             fast_first_sentence,
             &mut track_emit,
+            fc.as_deref_mut(),
         );
     }
     Ok(res)
@@ -656,23 +795,59 @@ pub fn run_multimodal_qa_streaming<F>(
     web_snippets: &[WebEvidenceSnippet],
     status: &SnapshotStatus,
     api_key: &str,
+    on_sentence: F,
+) -> Result<QaOutcome, QaRequestError>
+where
+    F: FnMut(String),
+{
+    run_multimodal_qa_streaming_with_tools(
+        question,
+        history,
+        screenshot_png,
+        in_boss_combat,
+        rag_hits,
+        web_snippets,
+        status,
+        api_key,
+        &[],
+        &|| false,
+        on_sentence,
+    )
+}
+pub fn run_multimodal_qa_streaming_with_tools<F>(
+    question: &str,
+    history: &[ChatTurn],
+    screenshot_png: Option<&[u8]>,
+    in_boss_combat: bool,
+    rag_hits: &[RagHit],
+    web_snippets: &[WebEvidenceSnippet],
+    status: &SnapshotStatus,
+    api_key: &str,
+    tools: &[crate::tools::fc::ToolSpec],
+    cancelled: &dyn Fn() -> bool,
     mut on_sentence: F,
 ) -> Result<QaOutcome, QaRequestError>
 where
     F: FnMut(String),
 {
+    let mut fc = FcContext {
+        tools,
+        calls: Vec::new(),
+        present: false,
+        cancelled,
+    };
     let endpoint = format!(
         "{}/chat/completions",
         status.advanced_settings.api.base_url.trim_end_matches('/')
     );
     let model = &status.advanced_settings.api.vision_model;
     let disable_thinking = should_disable_thinking(&status.advanced_settings.api.base_url, model);
-    let low_reasoning =
-        !disable_thinking && should_use_low_reasoning_effort(&status.advanced_settings.api.base_url, model);
+    let low_reasoning = !disable_thinking
+        && should_use_low_reasoning_effort(&status.advanced_settings.api.base_url, model);
     let reasoning_effort = if low_reasoning { Some("low") } else { None };
     let (effective_boss_combat, max_tokens) =
         resolve_combat_and_max_tokens(model, low_reasoning, in_boss_combat, question);
-    let system_prompt = build_system_prompt(
+    let mut system_prompt = build_system_prompt(
         status,
         rag_hits,
         web_snippets,
@@ -680,6 +855,7 @@ where
         question,
     );
 
+    system_prompt.push_str(&prompt::function_calling_hint(tools));
     let text_only = model_likely_text_only(&status.advanced_settings.api.base_url, model);
     let no_game = status.game_status == GameAttachStatus::NoGame;
     // Only Fish's first complete short sentence is expedited. Commas still
@@ -687,7 +863,7 @@ where
     let fast_first_sentence =
         fish_short_first_sentence(&status.advanced_settings.api, &status.persona_config);
     let (http_status, body, first_token_ms) = if screenshot_png.is_some() && !text_only {
-        let first_attempt = send_chat_with_thinking_fallback(
+        let first_attempt = send_chat_with_thinking_fallback_fc(
             &endpoint,
             api_key,
             model,
@@ -700,12 +876,13 @@ where
             reasoning_effort,
             fast_first_sentence,
             &mut on_sentence,
+            Some(&mut fc),
         );
         match first_attempt? {
             first if !is_image_payload_error(first.0, &first.1) => first,
             _ => {
                 let fallback_q = image_fallback_question(question, no_game);
-                send_chat_with_thinking_fallback(
+                send_chat_with_thinking_fallback_fc(
                     &endpoint,
                     api_key,
                     model,
@@ -718,12 +895,13 @@ where
                     reasoning_effort,
                     fast_first_sentence,
                     &mut on_sentence,
+                    Some(&mut fc),
                 )?
             }
         }
     } else if screenshot_png.is_some() && text_only {
         let text_q = image_fallback_question(question, no_game);
-        send_chat_with_thinking_fallback(
+        send_chat_with_thinking_fallback_fc(
             &endpoint,
             api_key,
             model,
@@ -736,9 +914,10 @@ where
             reasoning_effort,
             fast_first_sentence,
             &mut on_sentence,
+            Some(&mut fc),
         )?
     } else {
-        send_chat_with_thinking_fallback(
+        send_chat_with_thinking_fallback_fc(
             &endpoint,
             api_key,
             model,
@@ -751,6 +930,7 @@ where
             reasoning_effort,
             fast_first_sentence,
             &mut on_sentence,
+            Some(&mut fc),
         )?
     };
 
@@ -759,7 +939,7 @@ where
     }
 
     let trimmed = body.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() && !fc.present {
         return Err(QaRequestError::EmptyReply);
     }
 
@@ -770,6 +950,8 @@ where
     };
 
     Ok(QaOutcome {
+        tool_calls: fc.calls,
+        tool_calls_present: fc.present,
         answer: clean_answer,
         first_token_ms,
         refused,
@@ -1060,11 +1242,17 @@ mod tests {
                     Err(e) => panic!("loopback fixture accept failed: {e}"),
                 }
             };
-            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            socket.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+            let request_deadline = Instant::now() + Duration::from_secs(5);
             let mut request = Vec::new();
             let mut buffer = [0; 4096];
             loop {
-                let count = socket.read(&mut buffer).unwrap();
+                assert!(Instant::now() < request_deadline, "loopback request deadline exceeded");
+                let count = match socket.read(&mut buffer) {
+                    Ok(n) => n,
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                    Err(e) => panic!("loopback request read failed: {e}"),
+                };
                 assert!(count > 0);
                 request.extend_from_slice(&buffer[..count]);
                 if let Some(end) = request.windows(4).position(|b| b == b"\r\n\r\n") {

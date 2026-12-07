@@ -196,6 +196,9 @@ impl JarvisRuntime {
         self.dispatch_agent_proposal(request, preview, None).await
     }
     pub(super) async fn dispatch_agent_proposal(&self, request: AgentRequest, preview: &str, generation: Option<u64>) -> Result<String, &'static str> {
+        self.dispatch_agent_proposal_fenced(request,preview,generation,None).await
+    }
+    pub(super) async fn dispatch_agent_proposal_fenced(&self, request: AgentRequest, preview: &str, generation: Option<u64>, fence: Option<&fc::FcFence>) -> Result<String, &'static str> {
         // Detection is existence-only and never runs a CLI (including --version).
         if self
             .agent_registry
@@ -213,6 +216,7 @@ impl JarvisRuntime {
         let mut gate = self.agent_gate.lock().await;
         if generation.is_some_and(|g| self.speech_generation.load(Ordering::SeqCst) != g) { return Err("agent_cancelled"); }
         let state = self.state.read().await;
+        if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("agent_cancelled"); }
         let cfg = &state.advanced_settings.external_agents;
         let id = gate.register_with_preview(
             request.clone(),
@@ -227,7 +231,7 @@ impl JarvisRuntime {
         self.start_agent_ticks();
         let needs_approval = request.export_to_desktop || request.agent == Agent::Orca;
         if !needs_approval {
-            self.launch_agent(&id).await;
+            self.launch_agent_fenced(&id,fence.cloned()).await;
         }
         self.queue_agent_notice(
             if request.export_to_desktop {
@@ -311,12 +315,22 @@ impl JarvisRuntime {
         Ok(())
     }
     async fn launch_agent(&self, id: &str) {
+        self.launch_agent_fenced(id,None).await;
+    }
+    async fn launch_agent_fenced(&self, id: &str, fence: Option<fc::FcFence>) {
         let Some((invocation, cancelled)) = self.agent_gate.lock().await.execution(id) else {
             return;
         };
         let runtime = self.clone();
         let id = id.to_string();
         tokio::spawn(async move {
+            if fence.as_ref().is_some_and(|f| runtime.speech_generation.load(Ordering::SeqCst) != f.generation)
+                || match &fence { Some(f) => !runtime.fc_fence_valid(f).await, None => false }
+            {
+                let _ = runtime.agent_gate.lock().await.cancel(&id);
+                runtime.publish_agent_state().await;
+                return;
+            }
             if cancelled.load(Ordering::Acquire) {
                 return;
             }
@@ -794,20 +808,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_semantic_agent_mapping_uses_shared_l1_then_fake_executor_and_safe_export() {
-        let (mut rt, fake, _) = fixture().await;
+    async fn tools_fc_agent_mapping_uses_shared_l1_then_fake_executor_and_safe_export() {
+        let (rt, fake, _) = fixture().await;
         let desktop = crate::tools::tests::fixture_dir();
         rt.agent_gate.lock().await.desktop = Some(desktop.clone());
-        rt.state.write().await.advanced_settings.api.api_key_configured = true;
-        rt.intent_classifier = Some(Arc::new(|_| Box::pin(async { Ok(r#"{"kind":"agent_delegate","agent":"codebuddy","task":"整理今日科技日报","export_to_desktop":false}"#.into()) })));
+        let status=rt.state.read().await.clone();
+        let fence=fc::FcFence::new(&status,0);
+        let specs=crate::tools::fc::builtin_tool_specs(&status.advanced_settings,false);
+        let calls=vec![crate::tools::fc::ToolCall {id:"delegate1".into(),name:"delegate_external_agent".into(),arguments:r#"{"agent":"codebuddy","task":"整理今日科技日报","export_to_desktop":false}"#.into()}];
         let original = "work party，给桌面整点日报";
-        rt.execute_qa_pipeline(original.into(), false, None, None, Instant::now()).await;
+        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled);
         let p = rt.agent_gate.lock().await.pending().unwrap();
         assert!(p.export_to_desktop);
         rt.resolve_tool_approval(&p.task_id, false).await.unwrap();
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
         assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
-        rt.execute_qa_pipeline(original.into(), false, None, None, Instant::now()).await;
+        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled);
         let p = rt.agent_gate.lock().await.pending().unwrap();
         rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
         fake.release.add_permits(1);

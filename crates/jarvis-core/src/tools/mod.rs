@@ -1,5 +1,6 @@
 //! Closed, native tool vocabulary. External output is data, never another command.
 mod process;
+pub mod fc;
 pub(crate) mod intent;
 pub mod media;
 #[cfg(test)]

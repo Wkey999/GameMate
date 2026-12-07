@@ -1840,7 +1840,6 @@ impl JarvisRuntime {
                 if self.handle_agent_utterance(question).await { return; }
                 if self.handle_music_utterance(question).await { return; }
                 if self.handle_desktop_utterance(question).await { return; }
-                if self.handle_semantic_tool(question, initial_speech_gen).await { return; }
             }
         }
         self.ensure_memories().await;
@@ -3596,9 +3595,20 @@ impl JarvisRuntime {
             crate::memory_store::prompt_items(&snapshot_for_llm.memories, &cleaned_question)
                 .iter().map(|item| item.id.clone()).collect::<Vec<_>>()
         };
+        // General chat/tool QA only; image, game evidence and dedicated lookup paths retain their prompts.
+        snapshot_for_llm.conversation_revision = conversation_revision;
+        let fc_fence = fc::FcFence::new(&snapshot_for_llm,initial_speech_gen);
+        if !self.fc_fence_valid(&fc_fence).await { return; }
+        let fc_specs = if attached_image.is_none() && screenshot_bytes.is_none() && rag_clone.is_empty()
+            && web_clone.is_empty() && !game_context_requested && !wuthering_context
+            && !matches!(snapshot_for_llm.game_status,GameAttachStatus::PausedForPvp {..}) {
+            crate::tools::fc::builtin_tool_specs(&snapshot_for_llm.advanced_settings,self.latest_substantive().await.is_some())
+        } else { Vec::new() };
+        let llm_specs = fc_specs.clone();
+        let generation_for_llm = self.speech_generation.clone();
         let qa_res = tokio::task::spawn_blocking(move || {
             let _ = memory_store.mark_used(&memory_ids);
-            llm_trace.scope(|| run_multimodal_qa_streaming(
+            llm_trace.scope(|| run_multimodal_qa_streaming_with_tools(
                 &q_clone,
                 &history_clone,
                 attached_image.as_deref().or(screenshot_bytes.as_deref()),
@@ -3607,6 +3617,8 @@ impl JarvisRuntime {
                 &web_clone,
                 &snapshot_for_llm,
                 &api_key,
+                &llm_specs,
+                &|| generation_for_llm.load(Ordering::SeqCst) != initial_speech_gen,
                 |sentence| {
                     if streaming_tx.send(sentence).is_ok() {
                         sent_counter.fetch_add(1, Ordering::SeqCst);
@@ -3619,7 +3631,15 @@ impl JarvisRuntime {
         .and_then(|r| r);
 
         match qa_res {
-            Ok(outcome) => {
+            Ok(mut outcome) => {
+                match self.resolve_fc_outcome(&mut outcome,&fc_specs,&cleaned_question,&fc_fence).await {
+                    fc::FcReply::Cancelled => return,
+                    fc::FcReply::NativeReceipt => {
+                        self.reset_to_listening().await;
+                        return;
+                    }
+                    fc::FcReply::Text => {}
+                }
                 sources.push(snapshot_before.advanced_settings.api.vision_model.clone());
                 if outcome.refused {
                     sources.push("模型未作答".to_string());
@@ -3657,6 +3677,7 @@ impl JarvisRuntime {
                 }
             }
             Err(err) => {
+                if !self.fc_fence_valid(&fc_fence).await { return; }
                 let (failure, message) = model_request_failure(err);
                 self.push_qa_record(QaEvidenceRecord {
                     id: format!("qa-{}", now_epoch_ms()),

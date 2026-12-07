@@ -1,4 +1,4 @@
-//! Shared conservative boundaries for local tools and the semantic fallback.
+//! Shared conservative boundaries for local tools and function-call proposals.
 pub(crate) fn discussion(text: &str) -> bool {
     ["请问", "你会", "你能", "你可以", "你支持"]
         .iter()

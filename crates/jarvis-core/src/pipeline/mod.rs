@@ -44,7 +44,7 @@ use crate::brain::web_lookup::{
 use crate::brain::wuthering::{self, Review};
 use crate::brain::{
     QaRequestError, image_mime, model_likely_text_only, read_image_search_subject,
-    run_multimodal_qa_streaming,
+    run_multimodal_qa_streaming_with_tools,
 };
 use crate::conversation::{ConversationMemory, ConversationScope};
 use crate::memory_suggestion;
@@ -137,7 +137,6 @@ pub struct JarvisRuntime {
     agent_speech: Option<Arc<dyn Fn(String) + Send + Sync>>,
     agent_notices: Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<(String, crate::tools::TaskState)>)>>>,
     synthetic: bool,
-    intent_classifier: Option<intent_router::Classifier>,
     desktop_notices: Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<String>)>>>,
 }
 
@@ -280,7 +279,7 @@ mod speech;
 mod tools;
 mod media;
 mod desktop;
-mod intent_router;
+mod fc;
 
 use qa::*;
 use speech::*;
@@ -436,7 +435,6 @@ impl JarvisRuntime {
             agent_speech: None,
             agent_notices: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             synthetic,
-            intent_classifier: None,
             desktop_notices: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         }
     }

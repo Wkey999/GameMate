@@ -44,6 +44,9 @@ impl JarvisRuntime {
     }
 
     pub(super) async fn save_last_answer(&self, original: &str, generation: u64) -> bool {
+        self.save_last_answer_fenced(original,generation,None).await
+    }
+    pub(super) async fn save_last_answer_fenced(&self, original: &str, generation: u64, fence: Option<&fc::FcFence>) -> bool {
         let mut owner = None;
         let reply = if let Some(record) = self.latest_substantive().await {
             let scope = self.desktop_scope().await;
@@ -51,7 +54,11 @@ impl JarvisRuntime {
             if self.speech_generation.load(Ordering::SeqCst) != generation {
                 return false;
             }
-            match gate.register_desktop(&record.answer, scope, now_epoch_ms()) {
+            let state = self.state.read().await;
+            if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return false; }
+            let result = gate.register_desktop(&record.answer, scope, now_epoch_ms());
+            drop(state);
+            match result {
                 Ok(id) => {
                     owner = Some(id);
                     "将保存已预览的上一轮回答为桌面 Markdown，不生成新内容。120 秒内说确认执行或取消。"
