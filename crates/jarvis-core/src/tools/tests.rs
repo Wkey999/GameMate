@@ -833,6 +833,7 @@ fn legacy_agent_json_defaults_and_desktop_intents() {
     )
     .unwrap();
     assert!(!pending.export_to_desktop);
+    assert!(pending.kind.is_none() && pending.markdown_preview.is_none());
     for text in [
         "写到桌面",
         "写入桌面",
@@ -840,11 +841,12 @@ fn legacy_agent_json_defaults_and_desktop_intents() {
         "存到桌面",
         "放到桌面",
         "导出到桌面",
-        "桌面上",
         "生成桌面文档",
-        "桌面文件",
     ] {
         assert!(desktop_intent(text));
+    }
+    for text in ["桌面上", "桌面文件", "他说保存到桌面", "能不能写到桌面", "桌面上有东西"] {
+        assert!(!desktop_intent(text), "{text}");
     }
 }
 

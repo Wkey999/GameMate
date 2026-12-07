@@ -252,7 +252,13 @@ pub fn build_system_prompt(
         persona_block_owned.as_str()
     };
 
-    let persona_block = format!("{persona_block}\n记忆写入和撤销由本机系统执行，你无法确认操作结果，不要声称已记住、已保存或已删除。");
+    let media_capability = if status.advanced_settings.media_control.enabled {
+        "音乐播控已开启：可说‘你去QQ音乐给我放首梨花香’或‘下一首、暂停音乐’，本地歌单优先，外部播放器可用性与游戏保护由本机检查。"
+    } else { "音乐播控已关闭，需先在设置启用后才能播放或切歌。" };
+    let agent_capability = if status.advanced_settings.external_agents.enabled {
+        "外部 Agent 委派已开启：可说‘让 CodeBuddy 整理早报’或点名 Codex、反重力、Orca；只有本机检测可用才能执行，Orca 与桌面导出须先审批。"
+    } else { "外部 Agent 委派已关闭，不能声称已派发任务。" };
+    let persona_block = format!("{persona_block}\n{media_capability}\n{agent_capability}\n桌面保存：可说‘把刚才回答保存到桌面’，本机会预览原 Markdown，120 秒内确认或取消；新写文档可委派可用首选 Agent 并审批。只有收到实际成功文件路径才说已保存，不得声称尚未执行的播控、委派或写盘已完成。\n记忆写入和撤销由本机系统执行，你无法确认操作结果，不要声称已记住、已保存或已删除。");
     let legacy_items;
     let memory_items = if status.memories_migrated || !status.memories.is_empty() {
         &status.memories
@@ -726,6 +732,17 @@ pub fn build_system_prompt(
 mod tests {
     use super::*;
     use crate::protocol::{AdvancedSettings, AudioConfig, PersonaConfig, VoicePhase};
+    #[test]
+    fn prompt_tool_capabilities_follow_settings_and_require_actual_success() {
+        let mut status = status_with_stale_region_save();
+        let prompt = build_system_prompt(&status, &[], &[], false, "怎么用音乐和桌面保存");
+        for text in ["音乐播控已开启", "外部 Agent 委派已开启", "120 秒内确认或取消", "实际成功文件路径", "尚未执行"] { assert!(prompt.contains(text), "{text}"); }
+        status.advanced_settings.media_control.enabled = false;
+        status.advanced_settings.external_agents.enabled = false;
+        let prompt = build_system_prompt(&status, &[], &[], false, "怎么用音乐和桌面保存");
+        assert!(prompt.contains("音乐播控已关闭") && prompt.contains("外部 Agent 委派已关闭"));
+        assert!(!prompt.contains("音乐播控已开启") && !prompt.contains("外部 Agent 委派已开启"));
+    }
 
     #[test]
     fn voice_followup_rules_are_voice_only_and_yield_to_boss_emergencies() {

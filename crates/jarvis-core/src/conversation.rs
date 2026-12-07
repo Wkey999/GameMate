@@ -121,6 +121,7 @@ impl ConversationMemory {
     pub(crate) fn casual_history(&self, scope: &ConversationScope) -> Vec<ChatTurn> {
         self.casual_history_at(scope, epoch_ms())
     }
+    pub(crate) fn active_topic_id(&self) -> u64 { self.active_topic }
 
     fn casual_history_at(&self, scope: &ConversationScope, now_ms: u64) -> Vec<ChatTurn> {
         let mut context: Vec<_> = self.casual_turns(scope, now_ms)

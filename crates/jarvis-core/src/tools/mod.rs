@@ -1,5 +1,6 @@
 //! Closed, native tool vocabulary. External output is data, never another command.
 mod process;
+pub(crate) mod intent;
 pub mod media;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -136,6 +137,8 @@ pub struct AgentTask {
 pub struct PendingToolApproval {
     #[serde(default)]
     pub kind: Option<String>,
+    #[serde(default)]
+    pub markdown_preview: Option<String>,
     #[serde(default)]
     pub export_to_desktop: bool,
     pub task_preview: String,
@@ -368,17 +371,44 @@ impl Entry {
 pub struct ActionGate {
     entries: Vec<Entry>,
     musicdl_pending: Option<PendingToolApproval>,
+    desktop_pending: Option<DesktopPending>,
     #[cfg(test)]
     pub(crate) desktop: Option<PathBuf>,
 }
+struct DesktopPending {
+    approval: PendingToolApproval,
+    scope: String,
+    output: Vec<u8>,
+}
 impl ActionGate {
+    pub(crate) fn register_desktop(&mut self, markdown: &str, scope: String, now: u64) -> Result<String, &'static str> {
+        self.expire(now);
+        if self.pending().is_some() { return Err("agent_approval_pending"); }
+        if markdown.trim().is_empty() || markdown.len() > OUTPUT_LIMIT { return Err("desktop_invalid_content"); }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = format!("desktop-save-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        self.desktop_pending = Some(DesktopPending {
+            approval: PendingToolApproval { kind: Some("desktop_save".into()), markdown_preview: Some(markdown.into()),
+                export_to_desktop: true, task_preview: "保存已预览的上一轮回答，不生成新内容".into(), target: None,
+                task_id: id.clone(), agent: Agent::Codebuddy, expires_at_ms: now.saturating_add(120_000) },
+            scope, output: markdown.as_bytes().to_vec(),
+        });
+        Ok(id)
+    }
+    pub(crate) fn resolve_desktop(&mut self, id: &str, accept: bool, scope: &str, now: u64) -> Result<Option<DesktopExport>, &'static str> {
+        if !self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) { return Ok(None); }
+        let pending = self.desktop_pending.take().unwrap();
+        if now >= pending.approval.expires_at_ms || pending.scope != scope { return Err("desktop_approval_expired"); }
+        Ok(accept.then(|| DesktopExport { desktop: self.desktop_dir(), output: pending.output, now }))
+    }
+    pub(crate) fn invalidate_desktop(&mut self) { self.desktop_pending = None; }
     pub(crate) fn register_musicdl(&mut self, query: String, now: u64) -> Result<String, &'static str> {
         self.expire(now);
         if self.pending().is_some() { return Err("agent_approval_pending"); }
         static NEXT_MUSICDL: AtomicU64 = AtomicU64::new(1);
         let id = format!("musicdl-{now}-{}", NEXT_MUSICDL.fetch_add(1, Ordering::Relaxed));
         self.musicdl_pending = Some(PendingToolApproval {
-            kind: Some("musicdl".into()), export_to_desktop: false, task_preview: query,
+            kind: Some("musicdl".into()), markdown_preview: None, export_to_desktop: false, task_preview: query,
             target: None, task_id: id.clone(), agent: Agent::Orca,
             expires_at_ms: now.saturating_add(TIMEOUT.as_millis() as u64),
         });
@@ -472,12 +502,14 @@ impl ActionGate {
         Ok(id)
     }
     pub fn pending(&self) -> Option<PendingToolApproval> {
+        if let Some(pending) = &self.desktop_pending { return Some(pending.approval.clone()); }
         if let Some(pending) = &self.musicdl_pending { return Some(pending.clone()); }
         self.entries
             .iter()
             .find(|e| e.task.state == TaskState::PendingApproval)
             .map(|e| PendingToolApproval {
                 kind: None,
+                markdown_preview: None,
                 export_to_desktop: e.task.export_to_desktop,
                 task_preview: e.task.task_preview.clone(),
                 target: e.task.target.clone(),
@@ -490,6 +522,9 @@ impl ActionGate {
         self.entries.iter().rev().map(|e| e.task.clone()).collect()
     }
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {
+        if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
+            return Some(TaskState::PendingApproval);
+        }
         self.entries
             .iter()
             .find(|e| e.task.id == id)
@@ -497,6 +532,10 @@ impl ActionGate {
     }
     pub fn expire(&mut self, now: u64) -> bool {
         let mut changed = false;
+        if self.desktop_pending.as_ref().is_some_and(|p| now >= p.approval.expires_at_ms) {
+            self.desktop_pending = None;
+            changed = true;
+        }
         if self.musicdl_pending.as_ref().is_some_and(|p| now >= p.expires_at_ms) {
             self.musicdl_pending = None;
             changed = true;
@@ -532,6 +571,10 @@ impl ActionGate {
         Ok(accept)
     }
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
+        if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
+            self.desktop_pending = None;
+            return Ok(());
+        }
         if self.musicdl_pending.as_ref().is_some_and(|p| p.task_id == id) {
             self.musicdl_pending = None;
             return Ok(());
@@ -724,6 +767,7 @@ fn complete(e: &mut Entry, result: ExecutionResult) {
     }
 }
 pub(crate) fn desktop_intent(text: &str) -> bool {
+    if intent::discussion(text) { return false; }
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     [
         "写到桌面",
@@ -733,11 +777,17 @@ pub(crate) fn desktop_intent(text: &str) -> bool {
         "放到桌面",
         "导出到桌面",
         "桌面上",
+        "在桌面给我写",
+        "在桌面写",
+        "桌面给我写",
+        "桌面写一份",
+        "存桌面",
         "生成桌面文档",
         "桌面文件",
     ]
     .iter()
     .any(|s| compact.contains(s))
+        && ["写", "存", "放到", "导出", "生成", "整理"].iter().any(|s| compact.contains(s))
 }
 pub(crate) fn truncate_utf8(text: &str, limit: usize) -> &str {
     let mut end = text.len().min(limit);

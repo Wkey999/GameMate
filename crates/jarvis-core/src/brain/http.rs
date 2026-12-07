@@ -266,7 +266,24 @@ pub fn winhttp_post_bytes_with_headers(
     content_type: &str,
     extra_headers: &[(&str, &str)],
     body: &[u8],
-    mut on_chunk: impl FnMut(&[u8]),
+    on_chunk: impl FnMut(&[u8]),
+) -> Result<(u16, Vec<u8>), String> {
+    winhttp_post_inner(url, bearer_token, content_type, extra_headers, body, on_chunk, false)
+}
+
+/// Bounded, non-streaming classifier transport. The async caller also bounds total wait.
+#[cfg(windows)]
+pub(crate) fn winhttp_post_classifier(url: &str, key: &str, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    winhttp_post_inner(url, key, "application/json", &[], body, |_| {}, true)
+}
+#[cfg(not(windows))]
+pub(crate) fn winhttp_post_classifier(_url: &str, _key: &str, _body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    Err("WinHTTP unavailable".into())
+}
+#[cfg(windows)]
+fn winhttp_post_inner(
+    url: &str, bearer_token: &str, content_type: &str, extra_headers: &[(&str, &str)], body: &[u8],
+    mut on_chunk: impl FnMut(&[u8]), capped: bool,
 ) -> Result<(u16, Vec<u8>), String> {
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::{
@@ -328,7 +345,12 @@ pub fn winhttp_post_bytes_with_headers(
             return Err("WinHttpOpenRequest failed".to_string());
         }
 
-        let _ = WinHttpSetTimeouts(request.0, 15_000, 15_000, 30_000, 45_000);
+        if capped {
+            WinHttpSetTimeouts(request.0, 2_500, 2_500, 2_500, 2_500)
+                .map_err(|e| format!("Classifier timeout setup failed: {e}"))?;
+        } else {
+            let _ = WinHttpSetTimeouts(request.0, 15_000, 15_000, 30_000, 45_000);
+        }
 
         WinHttpAddRequestHeaders(
             request.0,
@@ -381,6 +403,9 @@ pub fn winhttp_post_bytes_with_headers(
                 .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
             if avail == 0 {
                 break;
+            }
+            if capped && full_body.len().saturating_add(avail as usize) > 8192 {
+                return Err("Classifier response too large".into());
             }
             let mut chunk = vec![0u8; avail as usize];
             let mut read: u32 = 0;

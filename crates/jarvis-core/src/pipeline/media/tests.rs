@@ -1,4 +1,17 @@
 use super::*;
+#[test]
+fn media_spoken_slots_preserve_title_and_platform() {
+    assert_eq!(media_intent("放一首首尔"), Some(MediaRequest::Search { query: "首尔".into(), platform: None }));
+    for text in ["你去QQ音乐给我放首梨花香。", "嗯，那个，帮我在QQ音乐再听一首梨花香。", "哎，算了，去QQ音乐搜梨花香。", "给我放一首梨花香到QQ音乐。", "在QQ音乐给我放帮我一首梨花香。"] {
+        assert_eq!(media_intent(text), Some(MediaRequest::Search { query: "梨花香".into(), platform: Some(MediaPlatform::QqMusic) }), "{text}");
+    }
+    for verb in ["放", "播", "播放", "点", "来", "听"] {
+        assert_eq!(media_intent(&format!("呃，给我{verb}首梨花香。")), Some(MediaRequest::Search { query: "梨花香".into(), platform: None }));
+    }
+    for text in ["你去QQ音乐给我放首梨花香吗", "梨花香是谁唱的", "QQ音乐梨花香哪年发的", "他说你去QQ音乐给我放首梨花香", "你去QQ音乐给我放首魔法攻击", "QQ音乐什么意思", "我今天听QQ音乐", "听首梨花香怎么操作", "你去QQ音乐给我放首梨花香呢"] {
+        assert!(media_intent(text).is_none(), "{text}");
+    }
+}
 use crate::tools::media::MediaPlayerDetection;
 use std::sync::Mutex as SyncMutex;
 

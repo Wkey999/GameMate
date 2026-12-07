@@ -662,11 +662,14 @@ export function ControlDeck({
 
         {status.pending_tool_approval && (
           <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认（120 秒内有效）' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Orca 委派等待确认（120 秒内有效）'}
-            description={status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
+            description={status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
+            collapsible={false}
             endContent={<HStack gap={2}>
               <Button label="确认执行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
               <Button label="取消" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: false } }).then(() => {})} />
-            </HStack>} />
+            </HStack>}>
+            {status.pending_tool_approval.kind === 'desktop_save' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflowY: 'auto' }}>{status.pending_tool_approval.markdown_preview ?? status.pending_tool_approval.task_preview}</pre>}
+          </Banner>
         )}
         {setupNeedsAttention && !setupBannerDismissed && (
           <Banner

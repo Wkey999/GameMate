@@ -19,7 +19,7 @@ pub(super) enum MediaRequest {
 }
 
 fn music_discussion(text: &str) -> bool {
-    text.chars().any(|c| {
+    crate::tools::intent::discussion(text) || text.chars().any(|c| {
         c.is_control()
             || matches!(
                 c,
@@ -88,12 +88,8 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
     {
         return None;
     }
-    // Only leading courtesy words are stripped; no substring extraction from conversation.
-    for prefix in ["麻烦你", "麻烦", "请你", "请", "帮我", "给我"] {
-        if let Some(rest) = text.strip_prefix(prefix) {
-            text = rest.trim();
-        }
-    }
+    let leading = [crate::tools::intent::COURTESY, &["去", "到", "在"]].concat();
+    text = crate::tools::intent::strip_leading(text, &leading);
     let action = match text {
         "下一首" | "切歌" | "换一首" | "换首歌" | "切下一首" | "跳过这首" => {
             Some(MediaAction::Next)
@@ -140,20 +136,17 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
             .map(MediaRequest::Download);
     }
     let mut platform = None;
-    for (prefix, selected) in [
-        ("用网易云音乐", MediaPlatform::Netease),
-        ("用网易云", MediaPlatform::Netease),
-        ("用QQ音乐", MediaPlatform::QqMusic),
-        ("用qq音乐", MediaPlatform::QqMusic),
-        ("用Spotify", MediaPlatform::Spotify),
-        ("用spotify", MediaPlatform::Spotify),
-    ] {
-        if let Some(rest) = text.strip_prefix(prefix) {
-            text = rest.trim();
+    let mut slotted = text.to_string();
+    for (name, selected) in [("网易云音乐", MediaPlatform::Netease), ("网易云", MediaPlatform::Netease),
+        ("qq音乐", MediaPlatform::QqMusic), ("spotify", MediaPlatform::Spotify)] {
+        if let Some(at) = slotted.to_ascii_lowercase().find(name) {
+            if platform.is_some() { return None; }
+            slotted.replace_range(at..at + name.len(), "");
             platform = Some(selected);
-            break;
         }
     }
+    let connectors = [crate::tools::intent::COURTESY, &["用", "去", "到", "在"]].concat();
+    text = crate::tools::intent::strip_leading(&slotted, &connectors);
     for verb in [
         "播放一首",
         "播放首",
@@ -163,14 +156,25 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
         "放首",
         "播首",
         "点首",
+        "来一首",
+        "来首",
+        "听一首",
+        "听首",
         "播放",
         "放",
         "播",
+        "搜",
+        "听",
     ] {
         if let Some(rest) = text.strip_prefix(verb) {
-            let query = rest.trim();
+            let query = crate::tools::intent::strip_leading(rest, &["给我", "帮我", "一下", "再", "去", "到", "在", "用"])
+                .trim().trim_end_matches(['。', '！', '!', '.', '，', ',']).trim();
+            let bare = matches!(verb, "放" | "播" | "播放" | "搜" | "听");
+            let counted = bare.then(|| query.strip_prefix("一首").or_else(|| query.strip_prefix('首'))).flatten();
+            let query = counted.unwrap_or(query).trim();
+            let query = ["一下", "用", "去", "到", "在"].iter().find_map(|suffix| query.strip_suffix(suffix)).unwrap_or(query).trim();
             // Short bare “放” forms need an explicit platform. Counted songs are unambiguous.
-            if matches!(verb, "放" | "播" | "播放") && platform.is_none() {
+            if bare && platform.is_none() && counted.is_none() {
                 return None;
             }
             if query.is_empty()
@@ -179,6 +183,7 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
                 ]
                 .iter()
                 .any(|s| query == *s)
+                || ["技能", "魔法", "攻击", "招式", "击败Boss", "游戏动作"].iter().any(|s| query.contains(s))
             {
                 return None;
             }
@@ -356,8 +361,13 @@ impl JarvisRuntime {
         status
     }
     pub(super) async fn run_media_request(&self, request: MediaRequest, question: &str) {
+        self.run_media_proposal(request, question, self.speech_generation.load(Ordering::SeqCst)).await;
+    }
+    pub(super) async fn run_media_proposal(&self, request: MediaRequest, question: &str, generation: u64) {
         let _serial = self.media_gate.lock().await;
-        let result = self.execute_media_request(&request).await;
+        if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
+        let result = self.execute_media_request(&request, generation).await;
+        if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
         let answer = result.unwrap_or_else(|code| error_reply(code).to_string());
         self.push_qa_record(QaEvidenceRecord {
             id: format!("media-receipt-{}", now_epoch_ms()),
@@ -396,7 +406,7 @@ impl JarvisRuntime {
             }
         }
     }
-    async fn execute_media_request(&self, request: &MediaRequest) -> Result<String, &'static str> {
+    async fn execute_media_request(&self, request: &MediaRequest, generation: u64) -> Result<String, &'static str> {
         if !self
             .state
             .read()
@@ -425,6 +435,7 @@ impl JarvisRuntime {
                     .await
                     .unwrap_or_default();
                 let state = self.state.read().await;
+                if self.speech_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
                 let config = &state.advanced_settings.media_control;
                 if !config.enabled {
                     return Err("media_disabled");
@@ -463,14 +474,18 @@ impl JarvisRuntime {
                     .unwrap_or_else(|| fallback.clone());
                 let state = self.state.read().await;
                 self.check_media_jump(&state, false)?;
+                if self.speech_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
                 let backend = self.media_backend.clone();
+                let current_generation = self.speech_generation.clone();
                 // Hold the state read guard through dispatch: attaching a game or disabling media
                 // cannot slip between the final check and the OS call.
                 let direct = id.is_some();
                 let result = tokio::task::spawn_blocking(move || {
+                    if current_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
                     if backend.open_uri(&uri).is_ok() {
                         Ok(direct)
                     } else if direct {
+                        if current_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
                         backend.open_uri(&fallback).map(|()| false)
                     } else {
                         Err("media_open_failed")
@@ -588,7 +603,11 @@ impl JarvisRuntime {
                     }
                     let backend = self.media_backend.clone();
                     let action = *action;
-                    let result = tokio::task::spawn_blocking(move || backend.control(action)).await;
+                    let current_generation = self.speech_generation.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        if current_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
+                        backend.control(action)
+                    }).await;
                     drop(state);
                     if let Err(code) = result.unwrap_or(Err("media_control_failed")) {
                         self.refresh_media().await;

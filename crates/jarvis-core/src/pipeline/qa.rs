@@ -1839,6 +1839,8 @@ impl JarvisRuntime {
             if let UtteranceDecision::Ask(question) = &decision {
                 if self.handle_agent_utterance(question).await { return; }
                 if self.handle_music_utterance(question).await { return; }
+                if self.handle_desktop_utterance(question).await { return; }
+                if self.handle_semantic_tool(question, initial_speech_gen).await { return; }
             }
         }
         self.ensure_memories().await;

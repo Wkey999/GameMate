@@ -4,77 +4,44 @@ use crate::tools::{Agent, AgentCallback, AgentRequest, TIMEOUT, TaskState};
 /// Require an imperative at the beginning, an explicit named agent and an action.
 /// Reported speech, quotes, capability questions and ordinary game questions stay in QA.
 pub(super) fn delegation(text: &str) -> Option<AgentRequest> {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let prefix = [
-        "我说你让",
-        "我说让",
-        "你帮我让",
-        "帮我让",
-        "帮我派",
-        "帮我叫",
-        "麻烦让",
-        "你让",
-        "请让",
-        "请派",
-        "请叫",
-        "请",
-        "让",
-        "派",
-        "叫",
-    ]
-    .into_iter()
-    .find(|prefix| compact.starts_with(prefix))?;
-    let rest = &compact[prefix.len()..];
+    if crate::tools::intent::discussion(text) { return None; }
+    let original = text;
+    let text = crate::tools::intent::strip_leading(text, crate::tools::intent::COURTESY);
+    let polite_command = original[..original.len() - text.len()].contains('请');
+    let mut positions = Vec::new();
+    let compact: String = text.char_indices().filter_map(|(i,c)| {
+        if c.is_whitespace() { None } else { positions.push(i); Some(c) }
+    }).collect();
+    let mut rest = compact.as_str();
+    let mut consumed = 0;
+    // An alias can occur after repeated spoken command connectors, never after arbitrary prose.
+    loop {
+        let next = crate::tools::intent::strip_leading(rest, &["让", "派", "叫", "用", "交给", "找", "先", "请", "去"]);
+        consumed += rest.chars().count() - next.chars().count();
+        if next == rest { break; }
+        rest = next;
+    }
+    if consumed == 0 && !polite_command { return None; }
     let (agent, alias_chars) = [
-        ("workbuddy", Agent::Codebuddy),
-        ("workbody", Agent::Codebuddy),
-        ("codebuddy", Agent::Codebuddy),
-        ("codebody", Agent::Codebuddy),
-        ("扣巴迪", Agent::Codebuddy),
-        ("库巴迪", Agent::Codebuddy),
-        ("沃克巴迪", Agent::Codebuddy),
-        ("antigravity", Agent::Antigravity),
-        ("反重力", Agent::Antigravity),
-        ("agy", Agent::Antigravity),
-        ("codex", Agent::Codex),
-        ("考克斯", Agent::Codex),
-        ("科德克斯", Agent::Codex),
-        ("orca", Agent::Orca),
-        ("奥卡", Agent::Orca),
-        ("欧卡", Agent::Orca),
-        ("龙娘", Agent::Orca),
-    ]
-    .into_iter()
-    .find_map(|(alias, agent)| {
-        rest.get(..alias.len())
-            .filter(|value| value.eq_ignore_ascii_case(alias))
+        ("workbuddy", Agent::Codebuddy), ("workbody", Agent::Codebuddy),
+        ("workparty", Agent::Codebuddy), ("wordbuddy", Agent::Codebuddy),
+        ("codeparty", Agent::Codebuddy), ("codebuddy", Agent::Codebuddy),
+        ("codebody", Agent::Codebuddy), ("扣巴迪", Agent::Codebuddy),
+        ("库巴迪", Agent::Codebuddy), ("沃克巴迪", Agent::Codebuddy),
+        ("沃克帕蒂", Agent::Codebuddy), ("antigravity", Agent::Antigravity),
+        ("反重力", Agent::Antigravity), ("agy", Agent::Antigravity),
+        ("codex", Agent::Codex), ("考克斯", Agent::Codex), ("科德克斯", Agent::Codex),
+        ("orca", Agent::Orca), ("奥卡", Agent::Orca), ("欧卡", Agent::Orca), ("龙娘", Agent::Orca),
+    ].into_iter().find_map(|(alias, agent)| {
+        rest.get(..alias.len()).filter(|value| value.eq_ignore_ascii_case(alias))
             .map(|_| (agent, alias.chars().count()))
     })?;
-    let start_chars = prefix.chars().count() + alias_chars;
-    let start = text
-        .char_indices()
-        .filter(|(_, c)| !c.is_whitespace())
-        .nth(start_chars)?
-        .0;
-    let task = text[start..].trim();
+    let start = *positions.get(consumed + alias_chars)?;
+    let task = crate::tools::intent::strip_leading(&text[start..],
+        &["或者什么东西", "或者什么", "什么东西", "那个", "就是", "先", "再", "给我", "帮我"]);
     let action: String = task.chars().filter(|c| !c.is_whitespace()).collect();
-    if ![
-        "查", "搜", "看", "检查", "分析", "处理", "帮我", "执行", "把", "去", "整理", "总结",
-        "汇总", "梳理", "写", "保存", "导出", "记", "生成", "翻译", "改写",
-    ]
-    .iter()
-    .any(|verb| action.starts_with(verb))
-        || action.chars().count() < 2
-    {
-        return None;
-    }
-    if action.ends_with(['?', '？'])
-        || ["能不能", "可不可以", "可以吗", "行不行", "会不会"]
-            .iter()
-            .any(|s| action.contains(s))
-    {
-        return None;
-    }
+    if !["查", "搜", "看", "检查", "分析", "处理", "执行", "把", "去", "整理", "总结", "汇总", "梳理", "写", "保存", "存", "导出", "记", "生成", "翻译", "改写", "在桌面", "桌面"]
+        .iter().any(|verb| action.starts_with(verb)) || action.chars().count() < 2 { return None; }
     Some(AgentRequest {
         agent,
         task: task.to_owned(),
@@ -93,7 +60,7 @@ fn approval_answer(text: &str) -> Option<bool> {
     }
 }
 
-fn task_with_context(task: &str, records: &[QaEvidenceRecord]) -> String {
+pub(super) fn task_with_context(task: &str, records: &[QaEvidenceRecord]) -> String {
     // Reserve space for all closing fences and the export instruction appended by the gate.
     let mut output = crate::tools::truncate_utf8(task, 6000).to_owned();
     if ![
@@ -221,18 +188,14 @@ impl JarvisRuntime {
         let preview = request.task.chars().take(240).collect::<String>();
         self.dispatch_agent_with_preview(request, &preview).await
     }
-    async fn dispatch_agent_with_preview(
+    pub(super) async fn dispatch_agent_with_preview(
         &self,
         request: AgentRequest,
         preview: &str,
     ) -> Result<String, &'static str> {
-        let cfg = self
-            .state
-            .read()
-            .await
-            .advanced_settings
-            .external_agents
-            .clone();
+        self.dispatch_agent_proposal(request, preview, None).await
+    }
+    pub(super) async fn dispatch_agent_proposal(&self, request: AgentRequest, preview: &str, generation: Option<u64>) -> Result<String, &'static str> {
         // Detection is existence-only and never runs a CLI (including --version).
         if self
             .agent_registry
@@ -247,13 +210,19 @@ impl JarvisRuntime {
                     .await
                     .map_err(|_| "agent_detection_failed")?;
         }
-        let id = self.agent_gate.lock().await.register_with_preview(
+        let mut gate = self.agent_gate.lock().await;
+        if generation.is_some_and(|g| self.speech_generation.load(Ordering::SeqCst) != g) { return Err("agent_cancelled"); }
+        let state = self.state.read().await;
+        let cfg = &state.advanced_settings.external_agents;
+        let id = gate.register_with_preview(
             request.clone(),
             preview,
-            &cfg,
+            cfg,
             &*self.agent_registry.read().await,
             now_epoch_ms(),
         )?;
+        drop(state);
+        drop(gate);
         self.publish_agent_state().await;
         self.start_agent_ticks();
         let needs_approval = request.export_to_desktop || request.agent == Agent::Orca;
@@ -286,6 +255,34 @@ impl JarvisRuntime {
         id: &str,
         accept: bool,
     ) -> Result<(), &'static str> {
+        if id.starts_with("desktop-save-") {
+            let was_pending = self.agent_gate.lock().await.pending().is_some_and(|p| p.task_id == id);
+            let scope = self.desktop_scope().await;
+            let job = self.agent_gate.lock().await.resolve_desktop(id, accept, &scope, now_epoch_ms());
+            self.publish_agent_state().await;
+            match job {
+                Ok(Some(job)) => {
+                    let saved = tokio::task::spawn_blocking(move || job.save()).await;
+                    let reply = match saved {
+                        Ok(Ok(path)) => format!("已保存桌面 Markdown：{}\n{}", path.file_name().unwrap().to_string_lossy(), path.display()),
+                        _ => "桌面 Markdown 保存失败，请检查桌面目录及写入权限。".into(),
+                    };
+                    self.record_agent_reply("保存已有回答结果", reply.clone()).await;
+                    self.queue_desktop_notice(reply, None);
+                }
+                Err(_) => {
+                    let reply = "这项审批已过期或话题已切换，请重新请求保存。";
+                    self.record_agent_reply("保存已有回答审批", reply.into()).await;
+                    self.queue_desktop_notice(reply.into(), None);
+                }
+                Ok(None) if was_pending => {
+                    self.record_agent_reply("保存已有回答审批", "已取消保存已有回答。".into()).await;
+                    self.queue_desktop_notice("已取消保存已有回答。".into(), None);
+                }
+                Ok(None) => {}
+            }
+            return Ok(());
+        }
         if id.starts_with("musicdl-") {
             let query = self.agent_gate.lock().await.resolve_musicdl(id, accept, now_epoch_ms());
             self.publish_agent_state().await;
@@ -365,6 +362,11 @@ impl JarvisRuntime {
     pub(super) async fn handle_agent_utterance(&self, text: &str) -> bool {
         let pending = self.agent_gate.lock().await.pending();
         let reply = if let (Some(pending), Some(accept)) = (pending, approval_answer(text)) {
+            if pending.kind.as_deref() == Some("desktop_save") {
+                let _ = self.resolve_tool_approval(&pending.task_id, accept).await;
+                self.reset_to_listening().await;
+                return true;
+            }
             let musicdl = pending.kind.as_deref() == Some("musicdl");
             let resolved = self.resolve_tool_approval(&pending.task_id, accept).await;
             let task_state = self.agent_gate.lock().await.state_of(&pending.task_id);
@@ -418,7 +420,7 @@ impl JarvisRuntime {
         self.queue_agent_notice(reply, None).await;
         true
     }
-    async fn record_agent_reply(&self, question: &str, answer: String) {
+    pub(super) async fn record_agent_reply(&self, question: &str, answer: String) {
         self.push_qa_record(QaEvidenceRecord {
             id: format!("agent-receipt-{}", now_epoch_ms()),
             timestamp_ms: now_epoch_ms(),
@@ -435,7 +437,7 @@ impl JarvisRuntime {
         })
         .await;
     }
-    async fn queue_agent_notice(&self, text: String, owner: Option<(String, TaskState)>) {
+    pub(super) async fn queue_agent_notice(&self, text: String, owner: Option<(String, TaskState)>) {
         // Acknowledgements also obey PvP/combat/audio ownership. Never take over current QA.
         let mut notices = self.agent_notices.lock().unwrap();
         notices.push_back((text, owner));
@@ -471,7 +473,17 @@ impl JarvisRuntime {
         ) {
             return;
         }
-        let notice = {
+        let desktop_notice = {
+            let mut notices = self.desktop_notices.lock().unwrap();
+            loop {
+                match notices.pop_front() {
+                    Some((text, owner)) if owner.as_ref().is_none_or(|id| gate.state_of(id) == Some(TaskState::PendingApproval)) => break Some(text),
+                    Some(_) => continue,
+                    None => break None,
+                }
+            }
+        };
+        let notice = desktop_notice.or_else(|| {
             let mut notices = self.agent_notices.lock().unwrap();
             loop {
                 match notices.pop_front() {
@@ -486,8 +498,8 @@ impl JarvisRuntime {
                     None => break None,
                 }
             }
-        };
-        let completion = if notice.is_none() {
+        });
+        let completion = if enabled && notice.is_none() {
             gate.take_announcement_with_path()
         } else {
             None
@@ -547,7 +559,6 @@ fn agent_voice_ready(state: &SnapshotStatus, busy: bool, recording: bool) -> boo
     state.running
         && !busy
         && !recording
-        && state.advanced_settings.external_agents.enabled
         && !(state.coop_voice_active && state.audio_config.auto_protect_coop_voice)
         && !matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
         && state
@@ -664,6 +675,147 @@ mod tests {
                 assert!(delegation(q).is_none(), "{q}");
             }
         }
+    }
+    #[test]
+    fn tools_spoken_fillers_aliases_and_desktop_slots() {
+        assert_eq!(delegation("嗯，请 work party 在桌面写一份日报").unwrap().agent, Agent::Codebuddy);
+        let original = "呃，算了，你用先用work party或者什么东西在桌面给我写一份今天的科技日报。";
+        let parsed = delegation(original).unwrap();
+        assert_eq!(parsed.agent, Agent::Codebuddy);
+        assert!(parsed.export_to_desktop);
+        assert_eq!(parsed.task, "在桌面给我写一份今天的科技日报。");
+        for alias in ["work party", "workparty", "word buddy", "wordbuddy", "code party", "codeparty", "沃克帕蒂", "沃克巴迪"] {
+            for verb in ["让", "派", "叫", "用", "交给", "找"] {
+                assert_eq!(delegation(&format!("嗯，哎，那个，我说，就是，先{verb}{alias}在桌面写一份日报")).unwrap().agent, Agent::Codebuddy);
+            }
+        }
+        for text in ["写到桌面", "写入桌面", "保存到桌面", "存到桌面", "放到桌面", "导出到桌面", "在桌面上写", "在桌面给我写", "在桌面写", "桌面给我写", "桌面写一份", "存桌面", "生成桌面文档", "生成桌面文件"] { assert!(crate::tools::desktop_intent(text), "{text}"); }
+        for text in ["他说保存到桌面", "桌面文件是什么", "桌面上有东西", "‘保存到桌面’", "能不能写到桌面", "怎么写入桌面", "算了", "让workparty聊聊天"] { assert!(delegation(text).is_none(), "{text}"); }
+    }
+
+    #[tokio::test]
+    async fn tools_desktop_last_answer_l1_real_write_concurrent_once_and_pinned_markdown() {
+        let (rt, fake, _) = fixture().await;
+        let desktop = crate::tools::tests::fixture_dir();
+        rt.agent_gate.lock().await.desktop = Some(desktop.clone());
+        let markdown = "# 今日科技日报\n\n- 本地合成新闻\n\n```rust\nfn main() {}\n```\n";
+        rt.state.write().await.recent_qa.push(record(1, "今日科技日报", markdown));
+        let original = "你帮我写到桌面了。";
+        rt.execute_qa_pipeline(original.into(), false, None, None, Instant::now()).await;
+        let pending = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending.kind.as_deref(), Some("desktop_save"));
+        assert_eq!(pending.markdown_preview.as_deref(), Some(markdown));
+        assert!(pending.expires_at_ms >= now_epoch_ms() + 119_000);
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
+        rt.state.write().await.recent_qa.insert(0, record(2, "后续问答", "不能替换原文"));
+        let (voice, ui) = tokio::join!(rt.handle_agent_utterance("确认执行"), rt.resolve_tool_approval(&pending.task_id, true));
+        assert!(voice); ui.unwrap();
+        rt.resolve_tool_approval(&pending.task_id, true).await.unwrap();
+        let files = std::fs::read_dir(&desktop).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path().extension().unwrap(), "md");
+        assert_eq!(std::fs::read_to_string(files[0].path()).unwrap(), markdown);
+        let state = rt.state.read().await;
+        let receipts = state.recent_qa.iter().filter(|r| r.question == "保存已有回答结果").collect::<Vec<_>>();
+        assert_eq!(receipts.len(), 1);
+        assert!(receipts[0].answer.contains(&files[0].path().display().to_string()));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        drop(state);
+        std::fs::remove_dir_all(desktop).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tools_desktop_reject_expire_scope_failure_and_preferred_agent() {
+        let (rt, fake, _) = fixture().await;
+        let desktop = crate::tools::tests::fixture_dir();
+        rt.agent_gate.lock().await.desktop = Some(desktop.clone());
+        rt.state.write().await.recent_qa.push(record(1, "今日科技日报", "# 夹具\n\n原文\n"));
+        rt.handle_desktop_utterance("保存到桌面").await;
+        assert!(rt.handle_agent_utterance("取消").await);
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        rt.handle_desktop_utterance("存桌面").await;
+        let p = rt.agent_gate.lock().await.pending().unwrap();
+        let scope = rt.desktop_scope().await;
+        assert!(rt.agent_gate.lock().await.resolve_desktop(&p.task_id, true, &scope, p.expires_at_ms).is_err());
+        rt.handle_desktop_utterance("存桌面").await;
+        let p = rt.agent_gate.lock().await.pending().unwrap();
+        rt.state.write().await.persona_config.tone = PersonaTone::PureTool;
+        rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
+        rt.agent_gate.lock().await.desktop = None;
+        rt.handle_desktop_utterance("存桌面").await;
+        let p = rt.agent_gate.lock().await.pending().unwrap();
+        rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
+        rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
+        assert_eq!(rt.state.read().await.recent_qa.iter().filter(|r| r.answer.contains("桌面 Markdown 保存失败")).count(), 1);
+        rt.handle_desktop_utterance("在桌面给我写一份今天的科技日报").await;
+        let pending = rt.agent_gate.lock().await.pending().unwrap();
+        assert!(pending.export_to_desktop && pending.kind.is_none());
+        assert_eq!(pending.agent, Agent::Codebuddy);
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        rt.resolve_tool_approval(&pending.task_id, false).await.unwrap();
+        rt.state.write().await.advanced_settings.external_agents.enabled = false;
+        rt.handle_desktop_utterance("在桌面写一份日报").await;
+        assert_eq!(rt.agent_gate.lock().await.pending().unwrap().kind.as_deref(), Some("desktop_save"));
+        std::fs::remove_dir_all(desktop).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tools_desktop_filters_receipts_empty_failures_topic_switch_and_agent_disabled_voice() {
+        let (rt, fake, spoken) = fixture().await;
+        let desktop = crate::tools::tests::fixture_dir();
+        rt.agent_gate.lock().await.desktop = Some(desktop.clone());
+        rt.state.write().await.advanced_settings.external_agents.enabled = false;
+        rt.handle_desktop_utterance("在桌面写一份日报").await;
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        assert!(rt.state.read().await.recent_qa[0].answer.contains("没有可用的首选 Agent"));
+        let mut error = record(3, "失败", "系统错误");
+        error.failure = Some(crate::protocol::QaFailure::Connection);
+        let mut receipt = record(4, "回执", "已收到委派");
+        receipt.id = "agent-receipt-4".into();
+        rt.state.write().await.recent_qa = vec![receipt, error, record(2, "空", "  "), record(1, "今日科技日报", "# 原回答\n\n正文\n")];
+        rt.handle_desktop_utterance("保存到桌面").await;
+        assert_eq!(rt.agent_gate.lock().await.pending().unwrap().markdown_preview.as_deref(), Some("# 原回答\n\n正文\n"));
+        rt.desktop_notices.lock().unwrap().pop_front(); // discard earlier no-content response
+        rt.tick_agents().await;
+        assert!(spoken.lock().unwrap()[0].contains("不生成新内容"));
+        rt.handle_command(CoreCommand::ClearConversation).await.unwrap();
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
+        rt.state.write().await.recent_qa.push(record(5, "日报", "# 新话题\n"));
+        rt.handle_desktop_utterance("存桌面").await;
+        let p = rt.agent_gate.lock().await.pending().unwrap();
+        rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
+        rt.tick_agents().await;
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 1);
+        assert!(spoken.lock().unwrap().iter().any(|s| s.contains("已保存桌面 Markdown")));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        std::fs::remove_dir_all(desktop).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tools_semantic_agent_mapping_uses_shared_l1_then_fake_executor_and_safe_export() {
+        let (mut rt, fake, _) = fixture().await;
+        let desktop = crate::tools::tests::fixture_dir();
+        rt.agent_gate.lock().await.desktop = Some(desktop.clone());
+        rt.state.write().await.advanced_settings.api.api_key_configured = true;
+        rt.intent_classifier = Some(Arc::new(|_| Box::pin(async { Ok(r#"{"kind":"agent_delegate","agent":"codebuddy","task":"整理今日科技日报","export_to_desktop":false}"#.into()) })));
+        let original = "work party，给桌面整点日报";
+        rt.execute_qa_pipeline(original.into(), false, None, None, Instant::now()).await;
+        let p = rt.agent_gate.lock().await.pending().unwrap();
+        assert!(p.export_to_desktop);
+        rt.resolve_tool_approval(&p.task_id, false).await.unwrap();
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
+        rt.execute_qa_pipeline(original.into(), false, None, None, Instant::now()).await;
+        let p = rt.agent_gate.lock().await.pending().unwrap();
+        rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
+        fake.release.add_permits(1);
+        settle(&rt, TaskState::Succeeded).await;
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 1);
+        assert!(rt.agent_gate.lock().await.tasks()[0].output_path.is_some());
+        std::fs::remove_dir_all(desktop).unwrap();
     }
     #[test]
     fn natural_delegation_original_alias_boundaries_and_approval_vocabulary() {

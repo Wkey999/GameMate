@@ -337,10 +337,12 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   // Local browser fixture only. It never probes or launches installed tools.
   const tasks = browserPreviewState.agent_tasks ?? [];
   const now = Date.now();
+  if (browserPreviewState.pending_tool_approval && now >= browserPreviewState.pending_tool_approval.expires_at_ms) browserPreviewState.pending_tool_approval = null;
   for (const task of tasks) {
     if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state) && now >= task.deadline_ms) task.state = 'expired';
   }
   const refreshApproval = () => {
+    if (browserPreviewState.pending_tool_approval?.kind === 'desktop_save') return;
     const pending = tasks.find((task) => task.state === 'pending_approval');
     browserPreviewState.pending_tool_approval = pending ? { task_id: pending.id, agent: pending.agent, expires_at_ms: pending.deadline_ms, task_preview: pending.task_preview, target: pending.target, export_to_desktop: pending.export_to_desktop } : null;
   };
@@ -367,7 +369,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'dispatch_external_agent': {
       if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';
       if (!cmd.payload.task.trim() || cmd.payload.task.trimStart().startsWith('-')) throw 'agent_invalid_task';
-      const desktopExport = cmd.payload.export_to_desktop || /写到桌面|写入桌面|保存到桌面|存到桌面|放到桌面|导出到桌面|桌面上|生成桌面文档|桌面文件/.test(cmd.payload.task.replace(/\s/g, ''));
+      const desktopExport = cmd.payload.export_to_desktop || /写到桌面|写入桌面|保存到桌面|存到桌面|放到桌面|导出到桌面|桌面上|在桌面给我写|在桌面写|桌面给我写|桌面写一份|存桌面|生成桌面文档|桌面文件/.test(cmd.payload.task.replace(/\s/g, ''));
       const needsApproval = desktopExport || cmd.payload.agent === 'orca';
       if (needsApproval && browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
       const task: AgentTask = { id: `preview-agent-${now}-${tasks.length}`, agent: cmd.payload.agent,
@@ -380,11 +382,20 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       break;
     }
     case 'resolve_tool_approval': {
+      const approval = browserPreviewState.pending_tool_approval;
+      if (approval?.kind === 'desktop_save' && approval.task_id === cmd.payload.task_id) {
+        browserPreviewState.pending_tool_approval = null;
+        browserPreviewState.recent_qa.unshift({ id: `agent-receipt-preview-${now}`, timestamp_ms: now, question: '保存已有回答审批',
+          answer: cmd.payload.accept ? '浏览器预览：已模拟确认保存；未写入任何桌面文件。' : '浏览器预览：已取消保存。',
+          screenshot_thumb_path: null, evidence_sources: ['浏览器本地预览'], first_token_ms: 0, refused: false });
+        refreshApproval(); break;
+      }
       const task = tasks.find((task) => task.id === cmd.payload.task_id);
       if (task?.state === 'pending_approval') task.state = cmd.payload.accept ? 'awaiting_callback' : 'cancelled';
       refreshApproval(); break;
     }
     case 'cancel_agent_task': {
+      if (browserPreviewState.pending_tool_approval?.task_id === cmd.payload.task_id && browserPreviewState.pending_tool_approval.kind === 'desktop_save') browserPreviewState.pending_tool_approval = null;
       const task = tasks.find((task) => task.id === cmd.payload.task_id);
       if (task && ['pending_approval', 'running', 'awaiting_callback'].includes(task.state)) task.state = 'cancelled';
       refreshApproval(); break;
@@ -503,6 +514,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         conversation_turns: Math.min(records.length, 4),
         conversation_archives: previewArchives.map(({ id, title, updated_at_ms }) => ({ id, title, updated_at_ms })),
         memory_suggestion: null,
+        pending_tool_approval: browserPreviewState.pending_tool_approval?.kind === 'desktop_save' ? null : browserPreviewState.pending_tool_approval,
         recent_qa: records,
       };
       break;
@@ -528,6 +540,14 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       };
       break;
     case 'ask_text_question':
+      if (/桌面/.test(cmd.payload.question) && /写|保存|存|导出/.test(cmd.payload.question) && !/[“”「」‘’"'?？]|怎么|为什么|能不能|他说|什么意思|吗|呢/.test(cmd.payload.question)) {
+        const previous = browserPreviewState.recent_qa.find((record) => record.answer.trim() && !record.refused && !record.failure && !/^(agent-|media-|system-)/.test(record.id));
+        if (previous && !browserPreviewState.pending_tool_approval) browserPreviewState.pending_tool_approval = {
+          kind: 'desktop_save', markdown_preview: previous.answer, export_to_desktop: true, task_id: `desktop-save-preview-${now}`, agent: 'codebuddy',
+          expires_at_ms: now + 120000, task_preview: '保存已预览的上一轮回答，不生成新内容（浏览器模拟）', target: null,
+        };
+        break;
+      }
       browserPreviewState = {
         ...browserPreviewState,
         conversation_turns: Math.min(browserPreviewState.conversation_turns + 1, 4),
