@@ -368,9 +368,11 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       if (browserPreviewState.pending_tool_approval?.kind === 'mcp_tool') browserPreviewState.pending_tool_approval = null;
       break;
     }
+    case 'refresh_media_status':
+      browserPreviewState.media_status = structuredClone(EMPTY_MEDIA_STATUS);
+      break;
     case 'media_control':
     case 'play_external_song':
-    case 'refresh_media_status':
     case 'launch_musicdl_download':
     case 'sync_downloaded_songs':
     case 'open_recommended_plugin_url':

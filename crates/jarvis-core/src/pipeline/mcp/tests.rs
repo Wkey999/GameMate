@@ -230,7 +230,7 @@ async fn mcp_fc_f9_topic_disabled_disconnect_removed_or_changed_trust_invalidate
     }
 }
 #[tokio::test]
-async fn mcp_fc_fence_queue_unexposed_old_connection_and_discussion_fail_closed() {
+async fn mcp_fc_fence_queue_unexposed_old_connection_and_quoted_report_fail_closed() {
     for change in ["f9", "topic", "disconnect"] {
         let (rt, backend, fence, specs, call) = fixture(true).await;
         let gate = rt.agent_gate.lock().await;
@@ -261,7 +261,7 @@ async fn mcp_fc_fence_queue_unexposed_old_connection_and_discussion_fail_closed(
         fc::FcDispatch::Invalid
     );
     assert_eq!(
-        rt.handle_fc_calls(&[call.clone()], &specs, "你能读取状态吗", &fence)
+        rt.handle_fc_calls(&[call.clone()], &specs, "他说“读取状态”", &fence)
             .await,
         fc::FcDispatch::Invalid
     );

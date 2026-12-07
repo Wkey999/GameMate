@@ -2,6 +2,28 @@
 use super::*;
 use crate::tools::fc::{BuiltinCall, ToolCall, ToolSpec, builtin_tool_specs, first_legal_call};
 
+/// The model already selected an action: courtesy questions are valid proposals.
+/// Only explicit vetoes and clearly quoted speech override that selection here.
+fn explicit_action_veto(text: &str) -> bool {
+    if [
+        "别播放", "不要播放", "不用播放", "别保存", "不要保存", "不用保存",
+        "别放", "不要放", "不用放", "别播", "不要播", "别切歌", "不要切歌", "取消",
+    ]
+    .iter()
+    .any(|veto| text.contains(veto))
+    {
+        return true;
+    }
+    let text = text.trim();
+    let reported = ["他说", "她说", "我说过"].iter().any(|s| text.contains(s));
+    [('“', '”'), ('‘', '’'), ('「', '」'), ('"', '"'), ('\'', '\'')]
+        .iter()
+        .any(|&(open, close)| {
+            let Some((_, rest)) = text.split_once(open) else { return false; };
+            rest.contains(close) && (reported || text.starts_with(open))
+        })
+}
+
 #[derive(Clone)]
 pub(super) struct FcFence {
     pub generation: u64,
@@ -86,6 +108,39 @@ mod tests {
             "media_play",
             r#"{"query":"梨花香","platform":"spotify"}"#,
         )
+    }
+    #[tokio::test]
+    async fn fc_polite_play_and_pause_questions_dispatch() {
+        for (original, proposal, expected) in [
+            (
+                "你能放一首晴天给我听听吗？",
+                call("play", "media_play", r#"{"query":"晴天","platform":"spotify"}"#),
+                "https://open.spotify.com/search/%E6%99%B4%E5%A4%A9",
+            ),
+            (
+                "可以暂停一下音乐吗？",
+                call("pause", "media_control", r#"{"action":"pause"}"#),
+                "Pause",
+            ),
+            (
+                "你能暂停音乐吗",
+                call("pause", "media_control", r#"{"action":"pause"}"#),
+                "Pause",
+            ),
+            (
+                "帮我播放《晴天》好吗？",
+                call("play", "media_play", r#"{"query":"晴天","platform":"spotify"}"#),
+                "https://open.spotify.com/search/%E6%99%B4%E5%A4%A9",
+            ),
+        ] {
+            let (rt, fake, fence, specs) = fixture().await;
+            assert_eq!(
+                rt.handle_fc_calls(&[proposal], &specs, original, &fence).await,
+                FcDispatch::Handled,
+                "{original}"
+            );
+            assert_eq!(*fake.calls.lock().unwrap(), [expected], "{original}");
+        }
     }
     #[tokio::test]
     async fn fc_cannot_downgrade_explicit_download_desktop_or_orca() {
@@ -174,13 +229,13 @@ mod tests {
             persona_tone: None,
             latency: None,
         });
-        rt.handle_fc_calls(
+        assert_eq!(rt.handle_fc_calls(
             &[call("save", "save_last_reply_to_desktop", "{}")],
             &specs,
-            "收一下刚才的回答",
+            "帮我把刚才的回答存到桌面好吗？",
             &fence,
         )
-        .await;
+        .await, FcDispatch::Handled);
         let pending = rt.agent_gate.lock().await.pending().unwrap();
         assert_eq!(pending.kind.as_deref(), Some("desktop_save"));
         assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
@@ -197,6 +252,38 @@ mod tests {
                 .unwrap()
                 .contains("上一轮真实回答")
         );
+        std::fs::remove_dir_all(desktop).unwrap();
+    }
+    #[tokio::test]
+    async fn fc_explicit_vetoes_and_quoted_reports_are_invalid() {
+        let (rt, fake, fence, specs) = fixture().await;
+        let desktop = crate::tools::tests::fixture_dir();
+        rt.agent_gate.lock().await.desktop = Some(desktop.clone());
+        // Keep saving available so Invalid proves the veto, rather than a missing answer.
+        rt.state.write().await.recent_qa.push(QaEvidenceRecord {
+            id: "qa-veto".into(), timestamp_ms: now_epoch_ms(),
+            question: "测试问题".into(), answer: "离线回答".into(),
+            screenshot_thumb_path: None, evidence_sources: vec![], first_token_ms: 0,
+            refused: false, failure: None, news_references: vec![], persona_tone: None, latency: None,
+        });
+        for original in [
+            "不要播放晴天", "别播放晴天", "别放晴天", "不用放晴天", "别切歌", "取消",
+            "别保存到桌面", "不要保存到桌面",
+            "他说“播放晴天”", "她说「暂停音乐」", "我说过\"保存到桌面\"",
+            "“播放晴天”", "'暂停音乐'",
+        ] {
+            for proposal in [play(), call("save", "save_last_reply_to_desktop", "{}")] {
+                assert_eq!(
+                    rt.handle_fc_calls(&[proposal], &specs, original, &fence).await,
+                    FcDispatch::Invalid,
+                    "{original}"
+                );
+            }
+        }
+        assert!(fake.calls.lock().unwrap().is_empty());
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
+        assert_eq!(rt.state.read().await.recent_qa.len(), 1);
         std::fs::remove_dir_all(desktop).unwrap();
     }
     #[tokio::test]
@@ -220,7 +307,7 @@ mod tests {
         assert!(!state.recent_qa[0].answer.contains("action"));
     }
     #[tokio::test]
-    async fn fc_unexposed_disabled_duplicate_and_discussion_are_not_actions() {
+    async fn fc_unexposed_disabled_and_duplicate_are_not_actions() {
         let (rt, fake, fence, mut specs) = fixture().await;
         specs.retain(|s| s.name != "media_play");
         assert_eq!(
@@ -237,16 +324,6 @@ mod tests {
         assert_eq!(
             rt.handle_fc_calls(&[bad, dup], &specs, "让音乐歇歇", &fence)
                 .await,
-            FcDispatch::Invalid
-        );
-        assert_eq!(
-            rt.handle_fc_calls(
-                &[call("x", "media_control", r#"{"action":"pause"}"#)],
-                &specs,
-                "你能暂停音乐吗",
-                &fence
-            )
-            .await,
             FcDispatch::Invalid
         );
         rt.state
@@ -508,7 +585,7 @@ impl JarvisRuntime {
         if !self.fc_fence_valid(fence).await {
             return FcDispatch::Cancelled;
         }
-        if crate::tools::intent::discussion(original) {
+        if explicit_action_veto(original) {
             return FcDispatch::Invalid;
         }
         let settings = self.state.read().await.advanced_settings.clone();

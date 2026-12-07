@@ -372,6 +372,8 @@ impl JarvisRuntime {
         if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
         let result = self.execute_media_request(&request, generation, fence).await;
         if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
+        // Passive refresh publishes status only, including unavailable/disabled states.
+        if matches!(request, MediaRequest::Refresh) { return; }
         let answer = result.unwrap_or_else(|code| error_reply(code).to_string());
         self.push_qa_record(QaEvidenceRecord {
             id: format!("media-receipt-{}", now_epoch_ms()),
@@ -388,26 +390,24 @@ impl JarvisRuntime {
             latency: None,
         })
         .await;
-        if !matches!(request, MediaRequest::Refresh) {
-            let owner = if matches!(request, MediaRequest::Download(_)) {
-                self.agent_gate
-                    .lock()
-                    .await
-                    .pending()
-                    .filter(|p| p.kind.as_deref() == Some("musicdl"))
-                    .map(|p| p.task_id)
-            } else {
-                None
-            };
-            let mut notices = self.media_notices.lock().unwrap();
-            notices.push_back((answer.chars().take(180).collect(), owner));
-            while notices.len() > 8 {
-                notices.pop_front();
-            }
-            drop(notices);
-            if !self.synthetic {
-                self.start_agent_ticks();
-            }
+        let owner = if matches!(request, MediaRequest::Download(_)) {
+            self.agent_gate
+                .lock()
+                .await
+                .pending()
+                .filter(|p| p.kind.as_deref() == Some("musicdl"))
+                .map(|p| p.task_id)
+        } else {
+            None
+        };
+        let mut notices = self.media_notices.lock().unwrap();
+        notices.push_back((answer.chars().take(180).collect(), owner));
+        while notices.len() > 8 {
+            notices.pop_front();
+        }
+        drop(notices);
+        if !self.synthetic {
+            self.start_agent_ticks();
         }
     }
     async fn execute_media_request(&self, request: &MediaRequest, generation: u64, fence: Option<&fc::FcFence>) -> Result<String, &'static str> {

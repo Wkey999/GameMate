@@ -73,6 +73,50 @@ fn attached() -> GameAttachStatus {
     }
 }
 
+#[tokio::test]
+async fn media_refresh_command_only_publishes_status_with_empty_or_existing_history() {
+    for with_history in [false, true] {
+        let (mut rt, fake) = fixture();
+        let spoken = Arc::new(SyncMutex::new(Vec::new()));
+        let capture = spoken.clone();
+        rt.agent_speech = Some(Arc::new(move |text| capture.lock().unwrap().push(text)));
+        {
+            let mut state = rt.state.write().await;
+            state.running = true;
+            state.voice_phase = VoicePhase::Listening;
+        }
+        if with_history {
+            rt.handle_command(CoreCommand::MediaControl { action: MediaAction::Pause })
+                .await.unwrap();
+            rt.tick_media_notices().await;
+            assert_eq!(spoken.lock().unwrap().as_slice(), ["已发送暂停。"]);
+            spoken.lock().unwrap().clear();
+        }
+        let history = serde_json::to_value(&rt.state.read().await.recent_qa).unwrap();
+        let mut events = rt.subscribe();
+        for mode in ["available", "unavailable", "disabled"] {
+            fake.fail.store(mode == "unavailable", Ordering::SeqCst);
+            rt.state.write().await.advanced_settings.media_control.enabled = mode != "disabled";
+            for _ in 0..3 {
+                fake.calls.lock().unwrap().clear();
+                let snapshot = rt.handle_command(CoreCommand::RefreshMediaStatus).await.unwrap();
+                assert_eq!(serde_json::to_value(&snapshot.recent_qa).unwrap(), history);
+                assert_eq!(snapshot.media_status.available, mode == "available");
+                assert_eq!(snapshot.media_status.title, if mode == "available" { "合成歌曲" } else { "" });
+                let CoreEvent::MediaStatusChanged(status) = events.try_recv().unwrap() else {
+                    panic!("refresh must publish a media status event only");
+                };
+                assert_eq!(status, snapshot.media_status);
+                assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+                assert_eq!(fake.calls.lock().unwrap().as_slice(), if mode == "disabled" { &[][..] } else { &["snapshot", "detect"][..] });
+                assert!(rt.media_notices.lock().unwrap().is_empty());
+                rt.tick_media_notices().await;
+                assert!(spoken.lock().unwrap().is_empty());
+            }
+        }
+    }
+}
+
 #[test]
 fn media_imperatives_and_explicit_queries_only() {
     for (phrases, action) in [
