@@ -8,10 +8,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.6.3**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.3/GameMate-Setup-1.6.3.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.3/SHA256SUMS.txt)
+- 当前版本为 **1.6.4**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.4/GameMate-Setup-1.6.4.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.4/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 1.6.4 更新
+
+- **音乐手双通道（v2.0-M2.5）。** 除了唤起已安装的音乐 App，还可以接一条可选的下载通道：自己放好 `musicdl.exe` 并在设置里打开开关，点歌时先下到本地歌单再播；没装或不打开就完全不影响原有播放。下载目录与是否可用都会在设置里显示。
+- **扩展与插件（作者推荐）。** 新增独立的插件页，列出作者常用的几个工具（musicdl、MusicSquare 及其演示），点开只跳转官方页面，程序本身不内置、不代装第三方组件。
 
 ## 1.6.3 更新
 
