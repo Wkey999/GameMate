@@ -195,7 +195,7 @@ impl JarvisRuntime {
             detections: state.agent_detections.clone(),
         });
     }
-    fn start_agent_ticks(&self) {
+    pub(super) fn start_agent_ticks(&self) {
         if self.agent_tick_started.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -209,6 +209,7 @@ impl JarvisRuntime {
                     break;
                 }
                 runtime.tick_agents().await;
+                runtime.tick_media_notices().await;
             }
         });
     }

@@ -101,6 +101,7 @@ const QA_FAILURE_LABELS: Record<QaFailure, string> = {
 
 interface ControlDeckProps {
   onAgentCommand: (cmd: import('../types/agents').AgentCommand) => Promise<boolean>;
+  onMediaCommand: (cmd: import('../types/media').MediaCommand) => Promise<boolean>;
   status: SnapshotStatus;
   trayNotice: string | null;
   commandError: string | null;
@@ -234,6 +235,7 @@ function summarizeGameStatus(gameStatus: GameAttachStatus): {
 
 export function ControlDeck({
   onAgentCommand,
+  onMediaCommand,
   status,
   trayNotice,
   commandError,
@@ -1341,6 +1343,7 @@ export function ControlDeck({
 
           {activeTab === 'models' && (
             <ModelsAndVoicePanel
+              onMediaCommand={onMediaCommand}
               onAgentCommand={onAgentCommand}
               status={status}
               bailianSetupPersona={bailianSetupPersona}

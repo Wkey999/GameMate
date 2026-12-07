@@ -133,7 +133,9 @@ fn evaluate(
         .strip_prefix(wake)
         .filter(|_| !wake.is_empty())
         .map(|rest| rest.trim_start_matches(is_wake_separator).trim());
-    let is_stop = if casual {
+    // These are addressed media commands; the stop substring must not swallow them.
+    let media_pause = matches!(normalize_for_match(addressed.unwrap_or(trimmed)).as_str(), "暂停一下音乐" | "停一下歌");
+    let is_stop = !media_pause && if casual {
         let command = normalize_for_match(addressed.unwrap_or(trimmed));
         CASUAL_STOP_WORDS.contains(&command.as_str())
     } else {

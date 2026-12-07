@@ -1838,6 +1838,7 @@ impl JarvisRuntime {
         if attached_image.is_none() {
             if let UtteranceDecision::Ask(question) = &decision {
                 if self.handle_agent_utterance(question).await { return; }
+                if self.handle_music_utterance(question).await { return; }
             }
         }
         self.ensure_memories().await;
@@ -2095,10 +2096,6 @@ impl JarvisRuntime {
 
         let tone_for_song = snapshot_before.persona_config.tone.clone();
         let q_for_song = cleaned_question.clone();
-        let game_for_song = match &snapshot_before.game_status {
-            GameAttachStatus::Attached { game_id, .. } => Some(game_id.clone()),
-            _ => None,
-        };
         let story_egg = if attached_image.is_some() {
             None
         } else {
@@ -2148,47 +2145,6 @@ impl JarvisRuntime {
                 .await;
             return;
         }
-        let matched_song = if attached_image.is_some() {
-            None
-        } else {
-            tokio::task::spawn_blocking(move || {
-                match_song_request_for_game(&q_for_song, &tone_for_song, game_for_song.as_deref())
-            })
-            .await
-            .ok()
-            .flatten()
-        };
-        if let Some(song) = matched_song {
-            let reply_text = if !song.intro_line.trim().is_empty() {
-                song.intro_line.clone()
-            } else {
-                format!(
-                    "这就给你放一首《{}》！（随时插话喊停或按 F9 打断）",
-                    song.title
-                )
-            };
-            self.push_qa_record(QaEvidenceRecord {
-                id: format!("song-{}", now_epoch_ms()),
-                timestamp_ms: now_epoch_ms(),
-                question: cleaned_question,
-                answer: reply_text,
-                screenshot_thumb_path: None,
-                evidence_sources: vec![
-                    "本地真唱曲库(0ms)".to_string(),
-                    format!("曲目:{}", song.title),
-                ],
-                first_token_ms: 0,
-                refused: false,
-                failure: None,
-                news_references: Vec::new(),
-                persona_tone: Some(snapshot_before.persona_config.tone.clone()),
-                latency: None,
-            })
-            .await;
-            self.play_local_song_with_ducking(song).await;
-            return;
-        }
-
         if voice_input.is_some() && snapshot_before.audio_config.earcon_enabled {
             tokio::task::spawn_blocking(play_earcon_async);
         }

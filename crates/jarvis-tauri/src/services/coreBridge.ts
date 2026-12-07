@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
 import { DEFAULT_EXTERNAL_AGENTS } from '../types/agents';
+import { DEFAULT_MEDIA_CONFIG, EMPTY_MEDIA_STATUS } from '../types/media';
 import type { Agent, AgentTask } from '../types/agents';
 import type {
   AppUpdateInfo,
@@ -17,6 +18,7 @@ import type {
 } from '../types/protocol';
 
 const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
+  media_status: structuredClone(EMPTY_MEDIA_STATUS),
   running: false,
   game_status: 'no_game',
   hdr_tonemap_active: false,
@@ -44,6 +46,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     death_tease_cooldown_secs: 300,
   },
   advanced_settings: {
+    media_control: { ...DEFAULT_MEDIA_CONFIG },
     external_agents: { ...DEFAULT_EXTERNAL_AGENTS },
     auto_memory_enabled: true,
     api: {
@@ -343,6 +346,18 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   };
   refreshApproval();
   switch (cmd.cmd) {
+    case 'media_control':
+    case 'play_external_song':
+    case 'refresh_media_status':
+      // Browser fixture is deliberately disconnected from native SMTC, registry and URI launch.
+      browserPreviewState.media_status = structuredClone(EMPTY_MEDIA_STATUS);
+      browserPreviewState.recent_qa.unshift({
+        id: `media-receipt-preview-${now}`, timestamp_ms: now, question: '媒体播控预览',
+        answer: '浏览器预览：未检测或控制真实播放器，也未打开搜索页。',
+        screenshot_thumb_path: null, evidence_sources: ['浏览器本地预览'], first_token_ms: 0, refused: false,
+      });
+      browserPreviewState.recent_qa = browserPreviewState.recent_qa.slice(0, 20);
+      break;
     case 'detect_external_agents':
       browserPreviewState.agent_detections = (['codebuddy', 'antigravity', 'codex', 'orca'] as Agent[]).map((agent) => ({ agent, available: true }));
       break;
@@ -435,6 +450,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         ...browserPreviewState,
         advanced_settings: {
           ...cmd.payload.settings,
+          media_control: { ...DEFAULT_MEDIA_CONFIG, ...cmd.payload.settings.media_control },
           external_agents: agents,
           player_preferences: browserPreviewState.advanced_settings.player_preferences,
           api: {

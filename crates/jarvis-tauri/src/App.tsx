@@ -94,6 +94,8 @@ function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): Sna
 
 function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
   switch (ev.event) {
+    case 'media_status_changed':
+      return { ...prev, media_status: ev.payload };
     case 'agent_tasks_changed':
       if (ev.payload.revision < (prev.agent_revision ?? 0)) return prev;
       return { ...prev, agent_revision: ev.payload.revision, agent_tasks: ev.payload.tasks, pending_tool_approval: ev.payload.pending, agent_detections: ev.payload.detections };
@@ -610,6 +612,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
 
   return (
     <ControlDeck
+      onMediaCommand={(cmd) => runCoreCommand(cmd, '音乐播控操作失败，请重试。')}
       onAgentCommand={(cmd) => runCoreCommand(cmd, '外部 Agent 操作失败，请重试。')}
       status={status}
       trayNotice={trayNotice}

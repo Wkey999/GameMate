@@ -792,6 +792,7 @@ mod tests {
     /// key_flags 里还带着会被误读成当前位置的地图编号。
     fn status_with_stale_region_save() -> SnapshotStatus {
         SnapshotStatus {
+            media_status: Default::default(),
             agent_revision: 0, agent_detections: Vec::new(), agent_tasks: Vec::new(), pending_tool_approval: None,
             running: false,
             game_status: GameAttachStatus::Attached {

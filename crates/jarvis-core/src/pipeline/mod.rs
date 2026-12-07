@@ -129,6 +129,10 @@ pub struct JarvisRuntime {
     agent_gate: Arc<Mutex<crate::tools::ActionGate>>,
     agent_registry: Arc<RwLock<crate::tools::ToolRegistry>>,
     agent_executor: Arc<dyn crate::tools::ToolExecutor>,
+    media_backend: Arc<dyn crate::tools::media::MediaBackend>,
+    media_gate: Arc<Mutex<()>>,
+    media_notices: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    synthetic_song_dirs: Vec<std::path::PathBuf>,
     agent_tick_started: Arc<AtomicBool>,
     agent_speech: Option<Arc<dyn Fn(String) + Send + Sync>>,
     agent_notices: Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<(String, crate::tools::TaskState)>)>>>,
@@ -272,6 +276,7 @@ mod memory;
 mod qa;
 mod speech;
 mod tools;
+mod media;
 
 use qa::*;
 use speech::*;
@@ -329,6 +334,7 @@ impl JarvisRuntime {
         let bailian_voice_personas = if synthetic { Vec::new() } else {
             crate::audio::bailian::ready_personas(&persisted.advanced_settings.api) };
         let mut initial = SnapshotStatus {
+            media_status: Default::default(),
             agent_revision: 0,
             agent_detections: Vec::new(),
             agent_tasks: Vec::new(),
@@ -417,6 +423,11 @@ impl JarvisRuntime {
             agent_gate: Arc::new(Mutex::new(crate::tools::ActionGate::default())),
             agent_registry: Arc::new(RwLock::new(crate::tools::ToolRegistry::default())),
             agent_executor: Arc::new(crate::tools::NativeExecutor),
+            media_backend: if synthetic { Arc::new(crate::tools::media::UnavailableMediaBackend) }
+                else { Arc::new(crate::tools::media::NativeMediaBackend) },
+            media_gate: Arc::new(Mutex::new(())),
+            media_notices: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            synthetic_song_dirs: Vec::new(),
             agent_tick_started: Arc::new(AtomicBool::new(false)),
             agent_speech: None,
             agent_notices: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
@@ -502,6 +513,18 @@ impl JarvisRuntime {
 
     pub async fn handle_command(&self, cmd: CoreCommand) -> Result<SnapshotStatus, &'static str> {
         let snapshot = match cmd {
+            CoreCommand::MediaControl { action } => {
+                self.run_media_request(media::MediaRequest::Control(action), "设置页播控").await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::PlayExternalSong { query, platform } => {
+                self.run_media_request(media::MediaRequest::Search { query: query.clone(), platform }, &query).await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::RefreshMediaStatus => {
+                self.run_media_request(media::MediaRequest::Refresh, "刷新媒体状态").await;
+                self.state.read().await.clone()
+            }
             CoreCommand::DetectExternalAgents => {
                 let registry = tokio::task::spawn_blocking(crate::tools::ToolRegistry::detect).await.map_err(|_| "agent_detection_failed")?;
                 *self.agent_registry.write().await = registry;
@@ -740,6 +763,11 @@ impl JarvisRuntime {
                     }
                 }
                 guard.advanced_settings = settings;
+                if !guard.advanced_settings.media_control.enabled {
+                    guard.media_status = Default::default();
+                    self.media_notices.lock().unwrap().clear();
+                    let _ = self.events_tx.send(CoreEvent::MediaStatusChanged(guard.media_status.clone()));
+                }
                 guard.mimo_master_personas = list_available_master_persona_ids();
                 guard.fish_voice_options = list_fish_voice_options_by_persona();
                 guard.bailian_voice_personas =

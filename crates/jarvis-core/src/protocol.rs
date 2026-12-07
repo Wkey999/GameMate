@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use crate::save::SaveProgressSummary;
 use crate::telemetry::LiveTelemetrySnapshot;
+pub use crate::tools::media::{MediaAction, MediaControlConfig, MediaPlatform, MediaPlayerDetection, MediaStatus};
 
 /// Audio trigger & isolation strategy.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -495,6 +496,8 @@ impl Default for SaveIntegrationConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdvancedSettings {
     #[serde(default)]
+    pub media_control: MediaControlConfig,
+    #[serde(default)]
     pub external_agents: crate::tools::ExternalAgentsConfig,
     pub api: ApiProviderConfig,
     pub save: SaveIntegrationConfig,
@@ -512,6 +515,7 @@ impl Default for AdvancedSettings {
     fn default() -> Self {
         Self {
             api: ApiProviderConfig::default(),
+            media_control: MediaControlConfig::default(),
             external_agents: crate::tools::ExternalAgentsConfig::default(),
             save: SaveIntegrationConfig::default(),
             player_preferences: String::new(),
@@ -645,6 +649,8 @@ pub struct MemorySuggestion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotStatus {
     #[serde(default)]
+    pub media_status: MediaStatus,
+    #[serde(default)]
     pub agent_revision: u64,
     #[serde(default)]
     pub agent_detections: Vec<crate::tools::AgentDetection>,
@@ -721,6 +727,9 @@ pub struct PersonaVoicePreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
 pub enum CoreCommand {
+    MediaControl { action: MediaAction },
+    PlayExternalSong { query: String, platform: Option<MediaPlatform> },
+    RefreshMediaStatus,
     DetectExternalAgents,
     DispatchExternalAgent(crate::tools::AgentRequest),
     ResolveToolApproval { task_id: String, accept: bool },
@@ -797,6 +806,7 @@ pub enum CoreCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
+    MediaStatusChanged(MediaStatus),
     AgentTasksChanged {
         revision: u64,
         tasks: Vec<crate::tools::AgentTask>,
