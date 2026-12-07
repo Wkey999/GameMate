@@ -406,9 +406,9 @@ impl McpBackend for OfficialMcpBackend {
             let service = match config.transport {
                 McpTransport::Stdio { command, args, env } => {
                     // No shell, PATHEXT or current-directory fallback. Only executable PATH entries.
-                    let executable = resolve_executable(&command)?;
-                    let mut cmd = tokio::process::Command::new(executable);
-                    cmd.args(args).env_clear();
+                    let invocation = resolve_stdio_invocation(&command, args, &std::env::var_os("PATH").unwrap_or_default())?;
+                    let mut cmd = tokio::process::Command::new(invocation.executable);
+                    cmd.args(invocation.args).env_clear();
                     // A small OS environment, never inherited provider keys or user tokens.
                     for key in ["SystemRoot", "WINDIR", "PATH", "TEMP", "TMP"] {
                         if let Some(v) = std::env::var_os(key) {
@@ -467,21 +467,20 @@ impl McpBackend for OfficialMcpBackend {
         }))
     }
 }
-fn resolve_executable(command: &str) -> Result<std::path::PathBuf, &'static str> {
+fn resolve_stdio_invocation(command: &str, args: Vec<String>, search: &std::ffi::OsStr) -> Result<super::Invocation, &'static str> {
     if !safe_command(command) {
         return Err("mcp_invalid_stdio");
     }
     let path = std::path::PathBuf::from(command);
     if path.is_absolute() {
-        return path
-            .is_file()
-            .then_some(path)
+        return trusted_file(&path)
+            .then_some(super::Invocation { executable: path, args })
             .ok_or("mcp_executable_missing");
     }
     if path.components().count() != 1 {
         return Err("mcp_invalid_stdio");
     }
-    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+    for dir in std::env::split_paths(search)
         .filter(|p| p.is_absolute())
     {
         let candidate = dir.join(if path.extension().is_none() {
@@ -489,11 +488,29 @@ fn resolve_executable(command: &str) -> Result<std::path::PathBuf, &'static str>
         } else {
             command.into()
         });
-        if candidate.is_file() {
-            return Ok(candidate);
+        if trusted_file(&candidate) {
+            return Ok(super::Invocation { executable: candidate, args });
+        }
+    }
+    // Standard Windows npm ships npx.cmd. Never run that shim or a shell: Node executes
+    // only the fixed npm CLI under its own installation directory, preserving argv.
+    if command.eq_ignore_ascii_case("npx") || command.eq_ignore_ascii_case("npx.exe") {
+        for dir in std::env::split_paths(search).filter(|p| p.is_absolute()) {
+            let node = dir.join("node.exe");
+            let cli = dir.join("node_modules/npm/bin/npx-cli.js");
+            if trusted_file(&node) && trusted_file(&cli) {
+                let mut forwarded = vec![cli.to_string_lossy().into_owned()];
+                forwarded.extend(args);
+                return Ok(super::Invocation { executable: node, args: forwarded });
+            }
         }
     }
     Err("mcp_executable_missing")
+}
+fn trusted_file(path: &std::path::Path) -> bool {
+    path.is_absolute() && !path.components().any(|c| c == std::path::Component::ParentDir)
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !super::media::is_reparse(&m))
+        && path.ancestors().skip(1).all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !super::media::is_reparse(&m)))
 }
 
 struct Entry {

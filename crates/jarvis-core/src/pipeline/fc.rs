@@ -190,8 +190,9 @@ mod tests {
             assert_eq!(outcome.answer, answer);
             assert_eq!(*fake.calls.lock().unwrap(), ["Pause"]);
             let state = rt.state.read().await;
-            assert_eq!(state.recent_qa.len(), 1);
-            assert!(!state.recent_qa[0].answer.is_empty());
+            assert!(state.recent_qa.is_empty());
+            assert_eq!(state.system_activities.len(), 1);
+            assert!(!state.system_activities[0].summary.is_empty());
         }
         let (rt, fake, fence, specs) = fixture().await;
         let mut outcome = crate::brain::QaOutcome {
@@ -302,9 +303,10 @@ mod tests {
         );
         assert_eq!(*fake.calls.lock().unwrap(), ["Pause"]);
         let state = rt.state.read().await;
-        assert_eq!(state.recent_qa.len(), 1);
-        assert_eq!(state.recent_qa[0].answer, "已发送暂停。");
-        assert!(!state.recent_qa[0].answer.contains("action"));
+        assert!(state.recent_qa.is_empty());
+            assert_eq!(state.system_activities.len(), 1);
+        assert_eq!(state.system_activities[0].summary, "已发送暂停。");
+        assert!(!state.system_activities[0].summary.contains("action"));
     }
     #[tokio::test]
     async fn fc_unexposed_disabled_and_duplicate_are_not_actions() {
@@ -411,8 +413,8 @@ mod tests {
             .await;
         assert!(fake.calls.lock().unwrap().is_empty());
         assert!(
-            rt.state.read().await.recent_qa[0]
-                .answer
+            rt.state.read().await.system_activities[0]
+                .summary
                 .contains("游戏内暂不打开")
         );
         rt.handle_fc_calls(
@@ -684,11 +686,6 @@ impl JarvisRuntime {
                         if !self.fc_fence_valid(fence).await {
                             return FcDispatch::Cancelled;
                         }
-                        self.record_agent_reply(
-                            original,
-                            "已收到委派，任务状态请见外部 Agent；需要审批时请先确认。".into(),
-                        )
-                        .await;
                     }
                     Err("agent_cancelled") => return FcDispatch::Cancelled,
                     Err(_) => {

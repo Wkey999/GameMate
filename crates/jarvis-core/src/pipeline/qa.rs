@@ -3796,8 +3796,40 @@ impl JarvisRuntime {
     }
 
     pub(super) fn insert_qa_record(&self, snapshot: &mut SnapshotStatus, record: QaEvidenceRecord) {
+        // Legacy receipt producers also pass here; never let operational data reach chat.
+        if let Some(kind) = Self::receipt_kind(&record.id) {
+            self.insert_system_activity(snapshot, SystemActivityItem {
+                id: record.id, timestamp_ms: record.timestamp_ms, kind,
+                summary: record.answer.lines().next().unwrap_or_default().chars().take(180).collect(),
+                detail: Some(record.answer), action_hint: None,
+            });
+            return;
+        }
         snapshot.recent_qa.insert(0, record.clone());
         snapshot.recent_qa.truncate(20);
         let _ = self.events_tx.send(CoreEvent::QaCompleted(record));
+    }
+
+    pub(super) fn receipt_kind(id: &str) -> Option<SystemActivityKind> {
+        if id.starts_with("media-receipt-") { Some(SystemActivityKind::Media) }
+        else if id.starts_with("agent-receipt-") || id.starts_with("agent-result-") { Some(SystemActivityKind::Agent) }
+        else if id.starts_with("mcp-receipt-") { Some(SystemActivityKind::Mcp) }
+        else if id.starts_with("desktop-receipt-") { Some(SystemActivityKind::Desktop) }
+        else { None }
+    }
+
+    pub(super) async fn push_system_activity(&self, kind: SystemActivityKind, summary: String, detail: Option<String>, action_hint: Option<String>) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let now = now_epoch_ms();
+        let item = SystemActivityItem { id: format!("activity-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed)), timestamp_ms: now, kind, summary, detail, action_hint };
+        self.insert_system_activity(&mut *self.state.write().await, item);
+    }
+
+    pub(super) fn insert_system_activity(&self, snapshot: &mut SnapshotStatus, item: SystemActivityItem) {
+        if snapshot.system_activities.iter().any(|old| old.id == item.id) { return; }
+        snapshot.system_activities.insert(0, item.clone());
+        snapshot.system_activities.sort_by_key(|item| std::cmp::Reverse(item.timestamp_ms));
+        snapshot.system_activities.truncate(40);
+        let _ = self.events_tx.send(CoreEvent::SystemActivityAdded(item));
     }
 }

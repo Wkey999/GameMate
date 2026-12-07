@@ -65,6 +65,7 @@ pub enum ApprovalLevel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalAgentsConfig {
+    pub permission_mode: AgentPermissionMode,
     pub enabled: bool,
     pub preferred_agent: Agent,
     pub codebuddy_model: String,
@@ -73,6 +74,7 @@ pub struct ExternalAgentsConfig {
 impl Default for ExternalAgentsConfig {
     fn default() -> Self {
         Self {
+            permission_mode: AgentPermissionMode::ReadOnly,
             enabled: true,
             preferred_agent: Agent::Codebuddy,
             codebuddy_model: "hy4flash-free".into(),
@@ -80,6 +82,9 @@ impl Default for ExternalAgentsConfig {
         }
     }
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPermissionMode { #[default] ReadOnly, GuidedWrite }
 impl ExternalAgentsConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
         validate_atom(&self.codebuddy_model)?;
@@ -274,7 +279,7 @@ impl ToolRegistry {
                 "--output-format".into(),
                 "text".into(),
                 "--permission-mode".into(),
-                "plan".into(),
+                if cfg.permission_mode == AgentPermissionMode::GuidedWrite { "acceptEdits" } else { "plan" }.into(),
                 "--model".into(),
                 request
                     .model
@@ -287,7 +292,7 @@ impl ToolRegistry {
                 "--output-format".into(),
                 "text".into(),
                 "--mode".into(),
-                "plan".into(),
+                if cfg.permission_mode == AgentPermissionMode::GuidedWrite { "accept-edits" } else { "plan" }.into(),
                 "--sandbox".into(),
                 "--print-timeout".into(),
                 "120s".into(),
@@ -295,7 +300,7 @@ impl ToolRegistry {
             Agent::Codex => vec![
                 "exec".into(),
                 "--sandbox".into(),
-                "read-only".into(),
+                if cfg.permission_mode == AgentPermissionMode::GuidedWrite { "workspace-write" } else { "read-only" }.into(),
                 "--".into(),
                 request.task.clone(),
             ],
@@ -363,6 +368,8 @@ pub trait ToolExecutor: Send + Sync {
     ) -> ExecutionFuture;
 }
 struct Entry {
+    published_activity: Option<TaskState>,
+    permission_mode: AgentPermissionMode,
     task: AgentTask,
     invocation: Invocation,
     cancelled: Arc<AtomicBool>,
@@ -438,6 +445,14 @@ impl ActionGate {
         });
         Ok(id)
     }
+    pub(crate) fn register_musicdl_install(&mut self, python: &Path, now: u64) -> Result<String, &'static str> {
+        let invocation = media::musicdl_install_invocation(python)?;
+        let id = self.register_musicdl("安装 musicdl · 将打开可见窗口运行 python -m pip install musicdl；窗口启动不代表安装成功。".into(), now)?;
+        let pending = self.musicdl_pending.as_mut().unwrap();
+        pending.kind = Some("musicdl_install".into());
+        pending.target = Some(invocation.executable.to_string_lossy().into_owned());
+        Ok(id)
+    }
     pub(crate) fn resolve_musicdl(&mut self, id: &str, accept: bool, now: u64) -> Result<Option<String>, &'static str> {
         if !self.musicdl_pending.as_ref().is_some_and(|p| p.task_id == id) { return Err("musicdl_approval_expired"); }
         let pending = self.musicdl_pending.take().unwrap();
@@ -470,7 +485,7 @@ impl ActionGate {
         if self.entries.iter().filter(|e| e.live()).count() >= 16 {
             return Err("agent_queue_full");
         }
-        let approval = if request.export_to_desktop {
+        let approval = if request.export_to_desktop || cfg.permission_mode == AgentPermissionMode::GuidedWrite {
             ApprovalLevel::L1
         } else {
             request.agent.approval()
@@ -482,11 +497,13 @@ impl ActionGate {
         let id = format!("agent-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         validate_task(&request.task)?;
         if request.export_to_desktop {
-            let instruction = "\n\n只输出 Markdown 正文，不调用文件工具，不自行保存文件；由 GameMate 在审批通过后保存到系统桌面。";
+            let instruction = "\n\n直接输出完整 Markdown 正文。禁止写文件、Shell、ExitPlanMode，不要输出计划或计划说明，不调用文件工具，不自行保存文件；由 GameMate 保存到系统桌面。";
             request.task.push_str(instruction);
         }
         let invocation = registry.invocation(&request, cfg, &id)?;
         self.entries.push(Entry {
+            published_activity: None,
+            permission_mode: cfg.permission_mode,
             task: AgentTask {
                 task_preview: preview.chars().take(240).collect(),
                 export_to_desktop: request.export_to_desktop,
@@ -536,7 +553,7 @@ impl ActionGate {
                 kind: None,
                 markdown_preview: None,
                 export_to_desktop: e.task.export_to_desktop,
-                task_preview: e.task.task_preview.clone(),
+                task_preview: if e.permission_mode == AgentPermissionMode::GuidedWrite { format!("允许动手（本次固定）· {}", e.task.task_preview) } else { e.task.task_preview.clone() },
                 target: e.task.target.clone(),
                 task_id: e.task.id.clone(),
                 agent: e.task.agent,
@@ -545,6 +562,14 @@ impl ActionGate {
     }
     pub fn tasks(&self) -> Vec<AgentTask> {
         self.entries.iter().rev().map(|e| e.task.clone()).collect()
+    }
+    pub(crate) fn take_activity_tasks(&mut self) -> Vec<(AgentTask, String)> {
+        self.entries.iter_mut().filter_map(|e| {
+            if e.published_activity == Some(e.task.state)
+                || (e.task.state == TaskState::Succeeded && e.task.export_to_desktop && e.task.summary.is_none()) { return None; }
+            e.published_activity = Some(e.task.state);
+            Some((e.task.clone(), format!("{}\n{}\n{}", e.task.task_preview, bounded_utf8(&e.output), e.task.output_path.as_deref().unwrap_or_default())))
+        }).collect()
     }
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
@@ -785,6 +810,12 @@ impl DesktopExport {
 fn complete(e: &mut Entry, result: ExecutionResult) {
     e.task.state = result.state;
     e.output = bounded_utf8(&result.output).into_bytes();
+    if e.permission_mode == AgentPermissionMode::ReadOnly && read_only_refusal(&e.output) {
+        e.task.state = TaskState::Failed;
+        e.task.error = Some("agent_read_only_permission".into());
+        e.task.summary = Some(READ_ONLY_GUIDANCE.into());
+        return;
+    }
     e.task.summary = if e.task.state == TaskState::Succeeded && e.task.export_to_desktop {
         None // No completion receipt until the filesystem operation has actually finished.
     } else {
@@ -793,6 +824,12 @@ fn complete(e: &mut Entry, result: ExecutionResult) {
     if e.task.state == TaskState::Failed {
         e.task.error = Some("agent_execution_failed".into());
     }
+}
+pub const READ_ONLY_GUIDANCE: &str = "现在是只读模式，帮手写不了文件。想放行就去「扩展与插件」把权限切到『允许动手』。";
+fn read_only_refusal(output: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(output).to_lowercase();
+    ["plan mode", "plan-mode", "plan_mode", "计划模式", "只读模式", "read-only", "read only"].iter().any(|s| text.contains(s))
+        && ["permission", "denied", "not allowed", "cannot write", "can't write", "禁止", "权限", "不能写", "无法写", "拒绝"].iter().any(|s| text.contains(s))
 }
 pub(crate) fn desktop_intent(text: &str) -> bool {
     if intent::discussion(text) { return false; }

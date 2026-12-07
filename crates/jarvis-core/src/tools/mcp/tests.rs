@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn mcp_npm_shim_uses_fixed_node_cli_argv_and_never_shell() {
+    let dir = crate::tools::tests::fixture_dir();
+    std::fs::create_dir_all(dir.join("node_modules/npm/bin")).unwrap();
+    std::fs::write(dir.join("node.exe"), []).unwrap();
+    std::fs::write(dir.join("npx.cmd"), "must never run").unwrap();
+    std::fs::write(dir.join("node_modules/npm/bin/npx-cli.js"), "fixture only").unwrap();
+    let search = std::env::join_paths([&dir]).unwrap();
+    let args = vec!["-y".into(), "@playwright/mcp@latest".into(), "x & echo bad".into()];
+    let invocation = resolve_stdio_invocation("npx", args.clone(), &search).unwrap();
+    assert_eq!(invocation.executable, dir.join("node.exe"));
+    assert_eq!(invocation.args[0], dir.join("node_modules/npm/bin/npx-cli.js").to_string_lossy());
+    assert_eq!(invocation.args[1..], args);
+    for command in ["cmd", "powershell", "sh", "bash", "mshta", "wscript", "npx.cmd", "bad.ps1"] { assert!(resolve_stdio_invocation(command, vec![], &search).is_err()); }
+    std::fs::remove_file(dir.join("node_modules/npm/bin/npx-cli.js")).unwrap();
+    assert!(resolve_stdio_invocation("npx", vec![], &search).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
 use serde_json::json;
 use std::{
     io::{BufRead, Write},

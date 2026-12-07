@@ -1,4 +1,47 @@
 use super::*;
+
+struct InstallFixture { python: SyncMutex<Option<std::path::PathBuf>>, launches: std::sync::atomic::AtomicUsize }
+impl crate::tools::media::MediaBackend for InstallFixture {
+    fn snapshot(&self) -> Result<MediaStatus, &'static str> { Ok(MediaStatus::default()) }
+    fn control(&self, _: MediaAction) -> Result<(), &'static str> { Ok(()) }
+    fn detect_players(&self) -> Vec<crate::tools::media::MediaPlayerDetection> { vec![] }
+    fn open_uri(&self, _: &str) -> Result<(), &'static str> { panic!("no native URI") }
+    fn detect_python(&self) -> Option<std::path::PathBuf> { self.python.lock().unwrap().clone() }
+    fn install_musicdl(&self, python: &std::path::Path) -> Result<(), &'static str> {
+        assert_eq!(crate::tools::media::musicdl_install_invocation(python).unwrap().args, ["-m", "pip", "install", "musicdl"]);
+        self.launches.fetch_add(1, Ordering::SeqCst); Ok(())
+    }
+}
+#[tokio::test]
+async fn media_install_mock_missing_python_reject_expire_path_game_recheck_and_visible_launch_only() {
+    let dir = crate::tools::tests::fixture_dir(); let python = dir.join("python.exe"); std::fs::write(&python, []).unwrap();
+    for scenario in ["missing", "reject", "expired", "path_changed", "game", "disabled", "accept"] {
+        let backend = Arc::new(InstallFixture { python: SyncMutex::new((scenario != "missing").then_some(python.clone())), launches: std::sync::atomic::AtomicUsize::new(0) });
+        let rt = JarvisRuntime::with_synthetic_media(backend.clone());
+        rt.handle_command(CoreCommand::InstallMusicdl).await.unwrap();
+        assert_eq!(backend.launches.load(Ordering::SeqCst), 0);
+        if scenario == "missing" {
+            assert!(rt.agent_gate.lock().await.pending().is_none());
+            assert!(rt.state.read().await.system_activities[0].summary.contains("Python 3"));
+        } else {
+            let pending = rt.agent_gate.lock().await.pending().unwrap();
+            assert_eq!(pending.kind.as_deref(), Some("musicdl_install"));
+            if scenario == "path_changed" { *backend.python.lock().unwrap() = Some(dir.join("other/python.exe")); }
+            if scenario == "game" { rt.state.write().await.game_status = attached(); }
+            if scenario == "disabled" { rt.state.write().await.advanced_settings.media_control.enabled = false; }
+            if scenario == "expired" { rt.agent_gate.lock().await.expire(pending.expires_at_ms); }
+            assert!(!rt.launch_musicdl_install(Some(python.to_string_lossy().as_ref()), now_epoch_ms().saturating_sub(1), 0).await.starts_with("已打开"));
+            assert!(!rt.launch_musicdl_install(Some(python.to_string_lossy().as_ref()), now_epoch_ms() + 120_000, u64::MAX).await.starts_with("已打开"));
+            assert_eq!(backend.launches.load(Ordering::SeqCst), 0);
+            let _ = rt.resolve_tool_approval(&pending.task_id, scenario != "reject").await;
+            assert_eq!(backend.launches.load(Ordering::SeqCst), usize::from(scenario == "accept"), "{scenario}");
+            let _ = rt.resolve_tool_approval(&pending.task_id, true).await;
+            assert_eq!(backend.launches.load(Ordering::SeqCst), usize::from(scenario == "accept"));
+        }
+        assert!(rt.state.read().await.recent_qa.is_empty());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
 #[test]
 fn media_spoken_slots_preserve_title_and_platform() {
     assert_eq!(media_intent("放一首首尔"), Some(MediaRequest::Search { query: "首尔".into(), platform: None }));
@@ -93,6 +136,7 @@ async fn media_refresh_command_only_publishes_status_with_empty_or_existing_hist
             spoken.lock().unwrap().clear();
         }
         let history = serde_json::to_value(&rt.state.read().await.recent_qa).unwrap();
+        let activities = serde_json::to_value(&rt.state.read().await.system_activities).unwrap();
         let mut events = rt.subscribe();
         for mode in ["available", "unavailable", "disabled"] {
             fake.fail.store(mode == "unavailable", Ordering::SeqCst);
@@ -101,6 +145,7 @@ async fn media_refresh_command_only_publishes_status_with_empty_or_existing_hist
                 fake.calls.lock().unwrap().clear();
                 let snapshot = rt.handle_command(CoreCommand::RefreshMediaStatus).await.unwrap();
                 assert_eq!(serde_json::to_value(&snapshot.recent_qa).unwrap(), history);
+                assert_eq!(serde_json::to_value(&snapshot.system_activities).unwrap(), activities);
                 assert_eq!(snapshot.media_status.available, mode == "available");
                 assert_eq!(snapshot.media_status.title, if mode == "available" { "合成歌曲" } else { "" });
                 let CoreEvent::MediaStatusChanged(status) = events.try_recv().unwrap() else {
@@ -224,8 +269,8 @@ async fn media_ui_and_voice_share_enable_and_game_protection() {
         assert!(rt.handle_media_utterance("用网易云放晴天").await);
         assert!(fake.calls.lock().unwrap().is_empty());
         assert!(
-            rt.state.read().await.recent_qa[0]
-                .answer
+            rt.state.read().await.system_activities[0]
+                .summary
                 .contains("游戏内暂不")
         );
         rt.handle_command(CoreCommand::MediaControl {
@@ -275,8 +320,8 @@ async fn media_search_receipt_is_honest_and_preference_can_be_overridden() {
     );
     let state = rt.state.read().await;
     assert!(
-        state.recent_qa[0].answer.contains("已打开")
-            && !state.recent_qa[0].answer.contains("正在播放")
+        state.system_activities[0].summary.contains("已打开")
+            && !state.system_activities[0].summary.contains("正在播放")
     );
     assert_eq!(state.media_status.title, "合成歌曲");
     drop(state);
@@ -343,18 +388,18 @@ async fn media_device_failure_and_empty_input_degrade_without_panics() {
     })
     .await
     .unwrap();
-    assert!(rt.state.read().await.recent_qa[0].answer.contains("不支持"));
+    assert!(rt.state.read().await.system_activities[0].summary.contains("不支持"));
     rt.handle_media_utterance("这首歌叫什么").await;
     assert!(!rt.state.read().await.media_status.available);
     assert!(
-        rt.state.read().await.recent_qa[0]
-            .answer
+        rt.state.read().await.system_activities[0]
+            .summary
             .contains("暂无可用")
     );
     rt.handle_media_utterance("点一首稻香").await;
     assert!(
-        rt.state.read().await.recent_qa[0]
-            .answer
+        rt.state.read().await.system_activities[0]
+            .summary
             .contains("没有打开")
     );
 }
@@ -420,7 +465,7 @@ async fn media_full_qa_route_controls_work_before_memory_or_model_and_preserve_w
             Instant::now(),
         )
         .await;
-        assert_eq!(rt.state.read().await.recent_qa.len(), i + 1, "{text}");
+        assert_eq!(rt.state.read().await.system_activities.len(), i + 1, "{text}");
     }
     assert!(!rt.memory_loaded.load(Ordering::SeqCst));
     assert!(fake.calls.lock().unwrap().iter().any(|c| c == "Pause"));
@@ -585,7 +630,7 @@ async fn media_search_rechecks_game_and_enable_after_slow_detection() {
             .unwrap()
             .unwrap();
         assert!(!backend.opened.load(Ordering::SeqCst));
-        assert!(result.recent_qa[0].answer.contains(if disable {
+        assert!(result.system_activities[0].summary.contains(if disable {
             "已关闭"
         } else {
             "游戏内暂不"
@@ -693,7 +738,7 @@ async fn media_netease_direct_invalid_id_failure_timeout_and_search_fallback() {
         }
         let calls = backend.calls.lock().unwrap();
         assert_eq!(calls.iter().any(|s| s == "resolve"), resolved);
-        assert_eq!(status.recent_qa[0].answer.contains("并请求播放"), direct);
+        assert_eq!(status.system_activities[0].summary.contains("并请求播放"), direct);
         if !direct {
             assert!(calls.last().unwrap().contains("search"));
         }
@@ -729,7 +774,7 @@ async fn media_netease_rechecks_game_and_config_after_resolving() {
         }
         let status = pending.await.unwrap();
         assert!(backend.calls.lock().unwrap().iter().all(|s| s == "resolve"));
-        assert!(status.recent_qa[0].answer.contains(if disable {
+        assert!(status.system_activities[0].summary.contains(if disable {
             "已关闭"
         } else {
             "游戏内暂不"
@@ -772,7 +817,7 @@ async fn media_musicdl_l1_gates_cancel_expiry_and_setting_changes() {
     };
     let status = rt.handle_command(request()).await.unwrap();
     assert!(status.pending_tool_approval.is_none());
-    assert!(status.recent_qa[0].answer.contains("默认关闭"));
+    assert!(status.system_activities[0].summary.contains("默认关闭"));
     rt.state
         .write()
         .await
@@ -898,7 +943,7 @@ async fn media_musicdl_missing_invalid_query_shared_approval_and_closed_links() 
         })
         .await
         .unwrap();
-    assert!(status.recent_qa[0].answer.contains("musicdl_not_installed"));
+    assert!(status.system_activities[0].summary.contains("musicdl_not_installed"));
     assert!(status.pending_tool_approval.is_none());
     for query in ["--help".into(), "晴".repeat(121)] {
         assert!(
@@ -1068,14 +1113,14 @@ async fn media_musicdl_sync_receipt_and_cancelled_prompt_are_visible_without_rea
         .handle_command(CoreCommand::SyncDownloadedSongs)
         .await
         .unwrap();
-    assert!(result.recent_qa[0].answer.contains("没有新歌"));
+    assert!(result.system_activities[0].summary.contains("没有新歌"));
     std::fs::create_dir_all(dir.join("musicdl_downloads")).unwrap();
     std::fs::write(dir.join("musicdl_downloads/晴天.mp3"), [1; 512]).unwrap();
     let result = rt
         .handle_command(CoreCommand::SyncDownloadedSongs)
         .await
         .unwrap();
-    assert!(result.recent_qa[0].answer.contains("新增 1 首"));
+    assert!(result.system_activities[0].summary.contains("新增 1 首"));
     rt.state
         .write()
         .await

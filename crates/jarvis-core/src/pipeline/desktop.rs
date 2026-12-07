@@ -70,7 +70,7 @@ impl JarvisRuntime {
             "当前话题没有可保存的实质回答，请先让我回答或指定一个可用的外部 Agent 生成内容。"
         };
         self.publish_agent_state().await;
-        self.record_agent_reply(original, reply.into()).await;
+        self.record_desktop_reply(original, reply.into()).await;
         self.queue_desktop_notice(reply.into(), owner);
         self.reset_to_listening().await;
         true
@@ -172,12 +172,12 @@ impl JarvisRuntime {
                 Err("agent_cancelled") => return false,
                 Err(code) => format!("暂未创建文档：{code}。"),
             };
-            self.record_agent_reply(text, reply).await;
+            self.record_desktop_reply(text, reply).await;
             return true;
         }
         if self.latest_substantive().await.is_none() {
             let reply = "没有可用的首选 Agent，也没有当前话题中可保存的回答。请先启用可用 Agent 或让我回答。";
-            self.record_agent_reply(text, reply.into()).await;
+            self.record_desktop_reply(text, reply.into()).await;
             self.queue_desktop_notice(reply.into(), None);
             return true;
         }

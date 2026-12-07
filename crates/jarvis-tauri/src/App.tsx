@@ -1,6 +1,7 @@
 import { Banner, Button, EmptyState, Spinner, VStack } from '@astryxdesign/core';
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { mergeSystemActivities } from './types/systemActivity';
 import { ControlDeck } from './components/ControlDeck';
 import { PreFlight } from './components/PreFlight';
 import {
@@ -77,6 +78,7 @@ const CORE_ERROR_MESSAGES = new Map([
 const CONVERSATION_WRITE_NOTICE = '暂时无法写入本地对话记录。后续回复时会自动重试。';
 
 function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): SnapshotStatus {
+  fresh = { ...fresh, system_activities: mergeSystemActivities(fresh.system_activities, prev?.system_activities) };
   if (prev && (fresh.mcp_revision ?? 0) < (prev.mcp_revision ?? 0)) fresh = { ...fresh, mcp_revision: prev.mcp_revision, mcp_statuses: prev.mcp_statuses };
   if (prev && (fresh.agent_revision ?? 0) < (prev.agent_revision ?? 0)) {
     fresh = { ...fresh, agent_revision: prev.agent_revision, agent_tasks: prev.agent_tasks,
@@ -95,6 +97,8 @@ function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): Sna
 
 function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
   switch (ev.event) {
+    case 'system_activity_added':
+      return { ...prev, system_activities: mergeSystemActivities([ev.payload], prev.system_activities) };
     case 'mcp_status_changed':
       return ev.payload.revision < (prev.mcp_revision ?? 0) ? prev : { ...prev, mcp_revision: ev.payload.revision, mcp_statuses: ev.payload.statuses };
     case 'media_status_changed':

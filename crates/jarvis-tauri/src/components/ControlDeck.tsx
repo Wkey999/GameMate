@@ -20,6 +20,9 @@ import type {
   SnapshotStatus,
   VoicePhase,
 } from '../types/protocol';
+import { isSystemReceipt, activityUnread } from '../types/systemActivity';
+import { SystemActivities } from './SystemActivities';
+import { TabList, Tab } from '@astryxdesign/core';
 import { PartnerHall } from './PartnerHall';
 import { ExtensionsPanel } from './ExtensionsPanel';
 import { GameLauncherDialog } from './GameLauncherDialog';
@@ -388,7 +391,15 @@ export function ControlDeck({
     status.game_status !== null &&
     'attached' in status.game_status &&
     status.game_status.attached.game_id === 'elden_ring';
-  const evidenceFeed = status.recent_qa;
+  const evidenceFeed = status.recent_qa.filter(item => !isSystemReceipt(item.id));
+  const [homeView, setHomeView] = useState('chat');
+  const [activityCount, setActivityCount] = useState(0);
+  const seenActivity = useRef(new Set((status.system_activities ?? []).map(item => item.id)));
+  useEffect(() => {
+    const added = activityUnread(seenActivity.current, status.system_activities ?? [], homeView === 'chat');
+    if (homeView === 'system') setActivityCount(0);
+    else if (added) setActivityCount(count => count + added);
+  }, [status.system_activities, homeView]);
   const memorySuggestion = status.memory_suggestion;
   const micPercent = Math.round(Math.min(100, Math.max(0, status.mic_level * 100)));
   const custom = status.persona_config.custom_companion;
@@ -663,14 +674,15 @@ export function ControlDeck({
         ) : null}
 
         {status.pending_tool_approval && (
-          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'mcp_tool' ? 'MCP 工具等待确认（120 秒内有效）' : status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认（120 秒内有效）' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Agent 委派等待确认（120 秒内有效）'}
-            description={status.pending_tool_approval.kind === 'mcp_tool' ? `${status.pending_tool_approval.task_preview}。确认后调用一次；可以说「确认执行」或「取消」。` : status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
+          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'mcp_tool' ? 'MCP 工具等待确认（120 秒内有效）' : status.pending_tool_approval.kind === 'musicdl_install' ? `安装 musicdl：将打开可见窗口运行 python -m pip install musicdl；窗口启动不代表安装完成。120 秒内选择允许这次或这次不行。` : status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认（120 秒内有效）' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Agent 委派等待确认（120 秒内有效）'}
+            description={status.pending_tool_approval.kind === 'mcp_tool' ? `${status.pending_tool_approval.task_preview}。确认后调用一次；可以说「确认执行」或「取消」。` : status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl_install' ? `安装 musicdl：将打开可见窗口运行 python -m pip install musicdl；窗口启动不代表安装完成。120 秒内选择允许这次或这次不行。` : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
             collapsible={false}
             endContent={<HStack gap={2}>
-              <Button label="确认执行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
-              <Button label="取消" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: false } }).then(() => {})} />
+              <Button label="允许这次" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
+              <Button label="这次不行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: false } }).then(() => {})} />
             </HStack>}>
             {status.pending_tool_approval.kind === 'desktop_save' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflowY: 'auto' }}>{status.pending_tool_approval.markdown_preview ?? status.pending_tool_approval.task_preview}</pre>}
+            {status.pending_tool_approval.kind === 'musicdl_install' && <Text size="sm" wordBreak="break-word">{status.pending_tool_approval.target ? `程序：${status.pending_tool_approval.target}；参数：-m pip install musicdl` : '浏览器模拟，不启动真实程序。'}</Text>}
           </Banner>
         )}
         {setupNeedsAttention && !setupBannerDismissed && (
@@ -1114,8 +1126,11 @@ export function ControlDeck({
                   >
                     <HStack justify="between" align="center" wrap="wrap" gap={2}>
                       <HStack gap={2} align="center">
-                        <Heading level={4}>实时对话</Heading>
-                        <Badge variant="neutral" label={`${evidenceFeed.length}`} />
+                        <TabList value={homeView} onChange={value => { setHomeView(value); if (value === 'system') setActivityCount(0); }}>
+                          <Tab value="chat" label="聊天" />
+                          <Tab value="system" label="系统动态" endContent={activityCount > 0 ? <Badge label={`${activityCount}`} /> : undefined} />
+                        </TabList>
+                        {homeView === 'chat' && <Badge variant="neutral" label={`${evidenceFeed.length}`} />}
                         {status.conversation_turns > 0 && (
                           <Badge variant="info" label={`连续记忆 ${status.conversation_turns} 轮`} />
                         )}
@@ -1138,7 +1153,7 @@ export function ControlDeck({
                       </HStack>
                     </HStack>
 
-                    {memorySuggestion && (
+                    {homeView === 'chat' && memorySuggestion && (
                       <Card padding={2} variant="muted">
                         <VStack gap={1}>
                           <Text weight="semibold">要记住这条偏好吗？</Text>
@@ -1161,7 +1176,7 @@ export function ControlDeck({
                       </Card>
                     )}
 
-                    <div
+                    {homeView === 'system' ? <SystemActivities items={status.system_activities ?? []} onPermissions={() => setActiveTab('extensions')} /> : <div
                       style={{
                         flex: 1,
                         minHeight: 0,
@@ -1265,9 +1280,9 @@ export function ControlDeck({
                           })}
                         </VStack>
                       )}
-                    </div>
+                    </div>}
 
-                    <section onPaste={(event) => {
+                    {homeView === 'chat' && <section onPaste={(event) => {
                       const file = Array.from(event.clipboardData.files).find((item) => item.type.startsWith('image/'));
                       if (file) {
                         event.preventDefault();
@@ -1329,7 +1344,7 @@ export function ControlDeck({
                           />
                         </HStack>
                       </VStack>
-                    </section>
+                    </section>}
                   </div>
                 </Card>
                 </div>

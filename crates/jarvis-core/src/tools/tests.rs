@@ -1,4 +1,81 @@
 use super::*;
+
+#[test]
+fn tools_permission_defaults_six_argv_modes_and_all_guided_dispatches_are_l1() {
+    let mut config: ExternalAgentsConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(config.permission_mode, AgentPermissionMode::ReadOnly);
+    let registry = registry();
+    let task = "检查夹具； $(not-a-command) \"literal\"";
+    for mode in [AgentPermissionMode::ReadOnly, AgentPermissionMode::GuidedWrite] {
+        config.permission_mode = mode;
+        for agent in Agent::ALL {
+            let req = AgentRequest { agent, task: task.into(), export_to_desktop: false, model: None, target: None };
+            let invocation = registry.invocation(&req, &config, "fixture").unwrap();
+            let mut expected = registry.invocation(&req, &ExternalAgentsConfig::default(), "fixture").unwrap().args;
+            if mode == AgentPermissionMode::GuidedWrite {
+                if agent == Agent::Codebuddy { expected[5] = "acceptEdits".into(); }
+                if agent == Agent::Antigravity { expected[5] = "accept-edits".into(); }
+                if agent == Agent::Codex { expected[2] = "workspace-write".into(); }
+            }
+            assert_eq!(invocation.args, expected, "only the permission value may change in preset argv");
+            let arg = if agent == Agent::Codebuddy { if mode == AgentPermissionMode::ReadOnly { "plan" } else { "acceptEdits" } }
+                else if agent == Agent::Antigravity { if mode == AgentPermissionMode::ReadOnly { "plan" } else { "accept-edits" } }
+                else if agent == Agent::Codex { if mode == AgentPermissionMode::ReadOnly { "read-only" } else { "workspace-write" } } else { "" };
+            if !arg.is_empty() { assert!(invocation.args.iter().any(|a| a == arg)); }
+            assert_eq!(invocation.args.iter().filter(|a| a.as_str() == task).count(), 1);
+            let mut gate = ActionGate::default();
+            let id = gate.register(req, &config, &registry, 10).unwrap();
+            if mode == AgentPermissionMode::GuidedWrite || agent.approval() == ApprovalLevel::L1 {
+                assert_eq!(gate.tasks()[0].approval, ApprovalLevel::L1);
+                assert!(gate.execution(&id).is_none());
+                gate.resolve(&id, false, 11).unwrap();
+                assert!(gate.execution(&id).is_none());
+            }
+        }
+    }
+    config.permission_mode = AgentPermissionMode::ReadOnly;
+    let mut gate = ActionGate::default();
+    let id = gate.register(request(Agent::Codex), &config, &registry, 0).unwrap();
+    config.permission_mode = AgentPermissionMode::GuidedWrite;
+    let (invocation, _) = gate.execution(&id).unwrap();
+    assert_eq!(invocation.args[2], "read-only", "registered argv cannot gain write access after settings change");
+    assert_eq!(gate.tasks()[0].approval, ApprovalLevel::L0);
+}
+
+#[test]
+fn tools_read_only_plan_permission_refusal_cannot_export_or_claim_success() {
+    let mut gate = ActionGate::default();
+    let mut req = request(Agent::Codebuddy); req.export_to_desktop = true;
+    let id = gate.register(req, &ExternalAgentsConfig::default(), &registry(), 0).unwrap();
+    gate.resolve(&id, true, 1).unwrap(); gate.execution(&id).unwrap();
+    gate.finish_deferred(&id, ExecutionResult { state: TaskState::Succeeded, output: b"Plan mode: permission denied, cannot write files".to_vec() }, 2);
+    assert_eq!(gate.tasks()[0].state, TaskState::Failed);
+    assert_eq!(gate.tasks()[0].summary.as_deref(), Some(READ_ONLY_GUIDANCE));
+    assert!(gate.take_export(&id, 3).is_none());
+    assert!(gate.tasks()[0].output_path.is_none());
+    assert!(!read_only_refusal(b"Plan mode: here is a complete report"));
+    assert!(!read_only_refusal(b"permission denied by a remote website"));
+}
+
+#[test]
+fn tools_musicdl_install_is_fixed_argv_shared_l1_and_reject_expire_cancel_never_execute() {
+    let dir = fixture_dir(); let python = dir.join("python.exe"); std::fs::write(&python, []).unwrap();
+    let invocation = media::musicdl_install_invocation(&python).unwrap();
+    assert_eq!(invocation.executable, python);
+    assert_eq!(invocation.args, ["-m", "pip", "install", "musicdl"]);
+    for bad in ["python.exe", "C:/not-python.cmd", "C:/python.exe & echo bad"] { assert!(media::musicdl_install_invocation(Path::new(bad)).is_err()); }
+    let mut gate = ActionGate::default();
+    let id = gate.register_musicdl_install(&python, 0).unwrap();
+    assert_eq!(gate.pending().unwrap().kind.as_deref(), Some("musicdl_install"));
+    assert_eq!(gate.pending().unwrap().expires_at_ms, 120_000);
+    assert!(gate.register_musicdl("other".into(), 1).is_err());
+    assert!(gate.resolve_musicdl(&id, false, 1).unwrap().is_none());
+    let id = gate.register_musicdl_install(&python, 0).unwrap();
+    assert!(gate.resolve_musicdl(&id, true, 120_000).is_err());
+    let id = gate.register_musicdl_install(&python, 0).unwrap(); gate.cancel(&id).unwrap();
+    assert!(gate.resolve_musicdl(&id, true, 1).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
 use std::sync::{Mutex, OnceLock};
 
 pub(crate) fn fixture_dir() -> PathBuf {
@@ -738,7 +815,7 @@ fn desktop_export_l1_exact_bytes_collision_errors_and_duplicate_completion() {
             invocation
                 .args
                 .iter()
-                .any(|arg| arg.ends_with("由 GameMate 在审批通过后保存到系统桌面。"))
+                .any(|arg| arg.ends_with("由 GameMate 保存到系统桌面。"))
         );
         let result = || ExecutionResult {
             state: TaskState::Succeeded,

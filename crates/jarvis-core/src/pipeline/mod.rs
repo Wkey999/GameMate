@@ -52,6 +52,7 @@ use crate::protocol::{
     AdvancedSettings, ApiProviderConfig, AsrRuntimeMode, AudioConfig, CoreCommand, CoreEvent,
     EnvironmentHealthReport, GameAttachStatus, ListeningMode, LocalAsrState, LocalAsrStatus, NewsReference,
     PersonaConfig, PersonaTone, QaEvidenceRecord, QaFailure, QaLatency, SnapshotStatus, VoicePhase,
+    SystemActivityItem, SystemActivityKind,
 };
 use crate::save::{active_save_mtime, sync_game_save};
 use crate::secrets::{
@@ -381,7 +382,8 @@ impl JarvisRuntime {
             prewarm_total_count,
             env_health: EnvironmentHealthReport::default(),
             local_asr,
-            recent_qa: conversation.restored_records(),
+            recent_qa: conversation.restored_records().into_iter().filter(|r| Self::receipt_kind(&r.id).is_none()).collect(),
+            system_activities: Vec::new(),
         };
         if !synthetic { initial.env_health = compute_environment_health(&initial); }
 
@@ -527,6 +529,10 @@ impl JarvisRuntime {
 
     pub async fn handle_command(&self, cmd: CoreCommand) -> Result<SnapshotStatus, &'static str> {
         let snapshot = match cmd {
+            CoreCommand::InstallMusicdl => {
+                self.request_musicdl_install().await;
+                self.state.read().await.clone()
+            }
             CoreCommand::RefreshMcpServers => {
                 self.start_mcp_refresh(self.mcp.config().servers.into_iter().filter(|s| s.enabled).map(|s| s.id).collect()).await?;
                 self.state.read().await.clone()

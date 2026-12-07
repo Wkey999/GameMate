@@ -62,6 +62,8 @@ pub struct MediaStatus {
 }
 
 pub trait MediaBackend: Send + Sync {
+    fn detect_python(&self) -> Option<PathBuf> { None }
+    fn install_musicdl(&self, _python: &Path) -> Result<(), &'static str> { Err("musicdl_python_missing") }
     // Host calls these only on a blocking worker. Windows objects never cross that worker.
     fn snapshot(&self) -> Result<MediaStatus, &'static str>;
     fn control(&self, action: MediaAction) -> Result<(), &'static str>;
@@ -141,13 +143,23 @@ pub fn valid_media_uri(uri: &str) -> bool {
 
 /// Existence-only PATH lookup; never searches cwd, relative paths, scripts or PATHEXT.
 pub fn musicdl_from_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    executable_from_path(path, "musicdl.exe")
+}
+pub fn python_from_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    executable_from_path(path, "python.exe")
+}
+fn executable_from_path(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| {
             local_absolute_dir(dir)
-                && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !is_reparse(&m))
+                && dir.ancestors().all(|parent| std::fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir() && !is_reparse(&m)))
         })
-        .map(|dir| dir.join("musicdl.exe"))
+        .map(|dir| dir.join(name))
         .find(|file| std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && !is_reparse(&m)))
+}
+pub fn musicdl_install_invocation(python: &Path) -> Result<super::Invocation, &'static str> {
+    if !python.is_absolute() || python.file_name().is_none_or(|n| n != "python.exe") { return Err("musicdl_python_missing"); }
+    Ok(super::Invocation { executable: python.into(), args: ["-m", "pip", "install", "musicdl"].into_iter().map(String::from).collect() })
 }
 fn local_absolute_dir(path: &Path) -> bool {
     if !path.is_absolute()
@@ -450,6 +462,16 @@ mod native {
         false
     }
     impl MediaBackend for NativeMediaBackend {
+        fn detect_python(&self) -> Option<PathBuf> {
+            python_from_path(&std::env::var_os("PATH").unwrap_or_default())
+        }
+        fn install_musicdl(&self, python: &Path) -> Result<(), &'static str> {
+            use std::os::windows::process::CommandExt;
+            let invocation = musicdl_install_invocation(python)?;
+            std::process::Command::new(invocation.executable).args(invocation.args)
+                .creation_flags(0x00000010).spawn().map_err(|_| "musicdl_install_failed")?;
+            Ok(())
+        }
         fn snapshot(&self) -> Result<MediaStatus, &'static str> {
             let _apartment = Apartment::new()?;
             let session = select_session().map_err(|_| "media_unavailable")?;

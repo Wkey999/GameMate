@@ -96,6 +96,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     model_path: null,
   },
   recent_qa: [],
+  system_activities: [],
   agent_detections: [],
   agent_tasks: [],
   pending_tool_approval: null,
@@ -337,6 +338,7 @@ export async function subscribeModelDownload(
   };
 }
 
+const browserPreviewActivitySeen = new Set<string>();
 function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   // Local browser fixture only. It never probes or launches installed tools.
   const tasks = browserPreviewState.agent_tasks ?? [];
@@ -346,7 +348,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state) && now >= task.deadline_ms) task.state = 'expired';
   }
   const refreshApproval = () => {
-    if (['desktop_save', 'mcp_tool'].includes(browserPreviewState.pending_tool_approval?.kind ?? '')) return;
+    if (['desktop_save', 'mcp_tool', 'musicdl_install'].includes(browserPreviewState.pending_tool_approval?.kind ?? '')) return;
     const pending = tasks.find((task) => task.state === 'pending_approval');
     browserPreviewState.pending_tool_approval = pending ? { task_id: pending.id, agent: pending.agent, expires_at_ms: pending.deadline_ms, task_preview: pending.task_preview, target: pending.target, export_to_desktop: pending.export_to_desktop } : null;
   };
@@ -371,6 +373,12 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'refresh_media_status':
       browserPreviewState.media_status = structuredClone(EMPTY_MEDIA_STATUS);
       break;
+    case 'install_musicdl':
+      if (browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
+      browserPreviewState.pending_tool_approval = { kind: 'musicdl_install', task_id: `musicdl-preview-${now}`, agent: 'orca', expires_at_ms: now + 120000,
+        task_preview: '安装 musicdl · 将打开可见窗口运行 python -m pip install musicdl；窗口启动不代表安装成功。', target: null };
+      browserPreviewState.system_activities.unshift({ id: `install-preview-${now}`, timestamp_ms: now, kind: 'extension', summary: '浏览器预览：安装请求等待审批，未启动进程。' });
+      break;
     case 'media_control':
     case 'play_external_song':
     case 'launch_musicdl_download':
@@ -392,7 +400,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';
       if (!cmd.payload.task.trim() || cmd.payload.task.trimStart().startsWith('-')) throw 'agent_invalid_task';
       const desktopExport = cmd.payload.export_to_desktop || /写到桌面|写入桌面|保存到桌面|存到桌面|放到桌面|导出到桌面|桌面上|在桌面给我写|在桌面写|桌面给我写|桌面写一份|存桌面|生成桌面文档|桌面文件/.test(cmd.payload.task.replace(/\s/g, ''));
-      const needsApproval = desktopExport || ['orca', 'goose', 'opencode', 'openclaw'].includes(cmd.payload.agent);
+      const needsApproval = browserPreviewState.advanced_settings.external_agents.permission_mode === 'guided_write' || desktopExport || ['orca', 'goose', 'opencode', 'openclaw'].includes(cmd.payload.agent);
       if (needsApproval && browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
       const task: AgentTask = { id: `preview-agent-${now}-${tasks.length}`, agent: cmd.payload.agent,
         task_preview: cmd.payload.task.slice(0, 240), target: cmd.payload.agent === 'orca' ? cmd.payload.target ?? browserPreviewState.advanced_settings.external_agents.orca_default_target : null,
@@ -405,6 +413,11 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     }
     case 'resolve_tool_approval': {
       const approval = browserPreviewState.pending_tool_approval;
+      if (approval?.kind === 'musicdl_install' && approval.task_id === cmd.payload.task_id) {
+        browserPreviewState.pending_tool_approval = null;
+        browserPreviewState.system_activities.unshift({ id: `install-resolved-preview-${now}`, timestamp_ms: now, kind: 'extension', summary: cmd.payload.accept ? '浏览器预览：已模拟打开安装窗口，不代表安装完成；未执行真实进程或安装。' : '浏览器预览：已取消安装。' });
+        break;
+      }
       if (approval?.kind === 'mcp_tool' && approval.task_id === cmd.payload.task_id) {
         browserPreviewState.pending_tool_approval = null;
         browserPreviewState.recent_qa.unshift({ id: `mcp-receipt-preview-${now}`, timestamp_ms: now, question: 'MCP 工具审批',
@@ -657,6 +670,15 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'get_snapshot_status':
       break;
   }
+  const receipts = browserPreviewState.recent_qa.filter(r => /^(media-receipt-|agent-receipt-|agent-result-|mcp-receipt-|desktop-receipt-)/.test(r.id));
+  for (const record of receipts) browserPreviewState.system_activities.unshift({ id: record.id, timestamp_ms: record.timestamp_ms,
+    kind: record.id.startsWith('mcp-') ? 'mcp' : record.id.startsWith('media-') ? 'media' : 'desktop', summary: record.answer, detail: record.question });
+  browserPreviewState.recent_qa = browserPreviewState.recent_qa.filter(r => !receipts.includes(r));
+  for (const task of tasks) {
+    const id = `${task.id}-${task.state}`;
+    if (!browserPreviewActivitySeen.has(id)) { browserPreviewActivitySeen.add(id); browserPreviewState.system_activities.unshift({ id, timestamp_ms: now, kind: 'agent', summary: `浏览器模拟帮手：${task.state}`, detail: task.task_preview }); }
+  }
+  browserPreviewState.system_activities = browserPreviewState.system_activities.sort((a,b) => b.timestamp_ms - a.timestamp_ms).slice(0, 40);
   browserPreviewState.agent_revision = (browserPreviewState.agent_revision ?? 0) + 1;
   return structuredClone(browserPreviewState);
 }

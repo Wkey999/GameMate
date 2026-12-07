@@ -235,6 +235,45 @@ fn error_reply(code: &str) -> &'static str {
 }
 
 impl JarvisRuntime {
+    pub(super) async fn request_musicdl_install(&self) {
+        let backend = self.media_backend.clone();
+        let python = tokio::task::spawn_blocking(move || backend.detect_python()).await.ok().flatten();
+        let reply = if let Some(python) = python {
+            let mut gate = self.agent_gate.lock().await;
+            let state = self.state.read().await;
+            if self.check_media_jump(&state, false).is_err() {
+                "当前游戏保护或音乐设置不允许打开安装窗口。".into()
+            } else {
+                match gate.register_musicdl_install(&python, now_epoch_ms()) {
+                    Ok(_) => "安装 musicdl 需要确认；允许后只打开可见安装窗口，安装结果请查看窗口。".into(),
+                    Err(_) => "还有一项操作等待确认，或 Python 入口不可用。".into(),
+                }
+            }
+        } else { "未在可信本地 PATH 找到 python.exe，请先安装 Python 3 并加入 PATH，再重试。".into() };
+        self.publish_agent_state().await;
+        self.start_agent_ticks();
+        self.push_system_activity(SystemActivityKind::Extension, reply, None, None).await;
+    }
+    pub(super) async fn launch_musicdl_install(&self, expected: Option<&str>, deadline: u64, generation: u64) -> String {
+        let _serial = self.media_gate.lock().await;
+        let backend = self.media_backend.clone();
+        let python = tokio::task::spawn_blocking(move || backend.detect_python()).await.ok().flatten();
+        let Some(python) = python.filter(|p| Some(p.to_string_lossy().as_ref()) == expected) else {
+            return "Python 路径已变化或不可用，请重新请求安装。".into();
+        };
+        let state = self.state.read().await;
+        if self.check_media_jump(&state, false).is_err() { return "游戏保护或设置已变化，未启动安装。".into(); }
+        if now_epoch_ms() >= deadline || self.speech_generation.load(Ordering::SeqCst) != generation { return "审批已过期或操作已取消，未启动安装。".into(); }
+        let backend = self.media_backend.clone();
+        let current_generation = self.speech_generation.clone();
+        match tokio::task::spawn_blocking(move || {
+            if now_epoch_ms() >= deadline || current_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
+            backend.install_musicdl(&python)
+        }).await {
+            Ok(Ok(())) => "已打开 musicdl 安装窗口；这不代表安装完成，请查看窗口结果后刷新检测。".into(),
+            _ => "安装窗口未能启动，请检查 Python 3。".into(),
+        }
+    }
     /// Route after Agent approval/delegation and before any QA, capture, memory or cloud work.
     pub(super) async fn handle_music_utterance(&self, text: &str) -> bool {
         let request = media_intent(text);
@@ -375,21 +414,8 @@ impl JarvisRuntime {
         // Passive refresh publishes status only, including unavailable/disabled states.
         if matches!(request, MediaRequest::Refresh) { return; }
         let answer = result.unwrap_or_else(|code| error_reply(code).to_string());
-        self.push_qa_record(QaEvidenceRecord {
-            id: format!("media-receipt-{}", now_epoch_ms()),
-            timestamp_ms: now_epoch_ms(),
-            question: question.into(),
-            answer: answer.clone(),
-            screenshot_thumb_path: None,
-            evidence_sources: vec!["系统媒体 · 本地回执".into()],
-            first_token_ms: 0,
-            refused: false,
-            failure: None,
-            news_references: Vec::new(),
-            persona_tone: None,
-            latency: None,
-        })
-        .await;
+        let kind = if matches!(request, MediaRequest::Download(_) | MediaRequest::ApprovedDownload(_) | MediaRequest::CancelledDownload | MediaRequest::Sync | MediaRequest::Plugin(_)) { SystemActivityKind::Extension } else { SystemActivityKind::Media };
+        self.push_system_activity(kind, answer.lines().next().unwrap_or_default().chars().take(180).collect(), Some(format!("{question}\n{answer}")), None).await;
         let owner = if matches!(request, MediaRequest::Download(_)) {
             self.agent_gate
                 .lock()

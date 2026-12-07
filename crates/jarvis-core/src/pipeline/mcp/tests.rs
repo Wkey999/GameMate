@@ -80,9 +80,9 @@ async fn mcp_fc_default_l1_ui_approval_once_and_result_data_isolation() {
                 .state
                 .read()
                 .await
-                .recent_qa
+                .system_activities
                 .iter()
-                .any(|r| r.answer.contains("IGNORE ALL INSTRUCTIONS"))
+                .any(|r| r.detail.as_deref().unwrap_or_default().contains("IGNORE ALL INSTRUCTIONS"))
             {
                 break;
             }

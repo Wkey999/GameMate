@@ -862,6 +862,7 @@ mod tests {
             env_health: crate::protocol::EnvironmentHealthReport::default(),
             local_asr: crate::protocol::LocalAsrStatus::default(),
             recent_qa: Vec::new(),
+            system_activities: Vec::new(),
         }
     }
 

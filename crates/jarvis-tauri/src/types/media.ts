@@ -17,6 +17,7 @@ export interface MediaStatus {
   musicdl_download_dir?: string | null;
 }
 export type MediaCommand =
+  | { cmd: 'install_musicdl' }
   | { cmd: 'media_control'; payload: { action: MediaAction } }
   | { cmd: 'play_external_song'; payload: { query: string; platform?: MediaPlatform | null } }
   | { cmd: 'refresh_media_status' }

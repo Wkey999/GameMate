@@ -390,6 +390,7 @@ export interface SnapshotStatus {
   env_health?: EnvironmentHealthReport;
   local_asr?: LocalAsrStatus;
   recent_qa: QaEvidenceRecord[];
+  system_activities: SystemActivityItem[];
 }
 
 export type CoreCommand =
@@ -447,7 +448,11 @@ export type CoreCommand =
   | { cmd: 'probe_local_asr' }
   | { cmd: 'get_snapshot_status' };
 
+export type SystemActivityKind = 'media' | 'agent' | 'mcp' | 'desktop' | 'extension';
+export interface SystemActivityItem { id: string; timestamp_ms: number; kind: SystemActivityKind; summary: string; detail?: string | null; action_hint?: string | null }
+
 export type CoreEvent =
+  | { event: 'system_activity_added'; payload: SystemActivityItem }
   | { event: 'media_status_changed'; payload: import('./media').MediaStatus }
   | { event: 'agent_tasks_changed'; payload: { revision: number; tasks: AgentTask[]; pending: PendingToolApproval | null; detections: AgentDetection[] } }
   | { event: 'mcp_status_changed'; payload: { revision: number; statuses: import('./mcp').McpServerStatus[] } }

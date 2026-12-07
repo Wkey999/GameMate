@@ -715,6 +715,24 @@ pub struct SnapshotStatus {
     #[serde(default)]
     pub local_asr: LocalAsrStatus,
     pub recent_qa: Vec<QaEvidenceRecord>,
+    #[serde(default)]
+    pub system_activities: Vec<SystemActivityItem>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemActivityKind { Media, Agent, Mcp, Desktop, Extension }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemActivityItem {
+    pub id: String,
+    pub timestamp_ms: u64,
+    pub kind: SystemActivityKind,
+    pub summary: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub action_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -734,6 +752,7 @@ pub struct PersonaVoicePreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
 pub enum CoreCommand {
+    InstallMusicdl,
     RefreshMcpServers,
     RefreshMcpServer { server_id: String },
     DisconnectMcpServer { server_id: String },
@@ -819,6 +838,7 @@ pub enum CoreCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
+    SystemActivityAdded(SystemActivityItem),
     McpStatusChanged { revision: u64, statuses: Vec<crate::tools::mcp::McpServerStatus> },
     MediaStatusChanged(MediaStatus),
     AgentTasksChanged {

@@ -1,12 +1,13 @@
 export type Agent = 'codebuddy' | 'antigravity' | 'codex' | 'orca' | 'goose' | 'opencode' | 'openclaw';
 export interface ExternalAgentsConfig {
+  permission_mode: 'read_only' | 'guided_write';
   enabled: boolean;
   preferred_agent: Agent;
   codebuddy_model: string;
   orca_default_target: string;
 }
 export const DEFAULT_EXTERNAL_AGENTS: ExternalAgentsConfig = {
-  enabled: true, preferred_agent: 'codebuddy', codebuddy_model: 'hy4flash-free',
+  enabled: true, permission_mode: 'read_only', preferred_agent: 'codebuddy', codebuddy_model: 'hy4flash-free',
   orca_default_target: '龙娘的后端构建',
 };
 export const AGENT_NAMES: Record<Agent, string> = {
@@ -21,7 +22,7 @@ export interface AgentTask {
   id: string; agent: Agent; approval: 'l0' | 'l1'; state: AgentTaskState;
   created_at_ms: number; deadline_ms: number; summary: string | null; error: string | null; announced: boolean;
 }
-export interface PendingToolApproval { kind?: 'musicdl' | 'desktop_save' | 'mcp_tool' | null; markdown_preview?: string | null; export_to_desktop?: boolean; task_id: string; agent: Agent; expires_at_ms: number; task_preview: string; target: string | null }
+export interface PendingToolApproval { kind?: 'musicdl_install' | 'musicdl' | 'desktop_save' | 'mcp_tool' | null; markdown_preview?: string | null; export_to_desktop?: boolean; task_id: string; agent: Agent; expires_at_ms: number; task_preview: string; target: string | null }
 export type AgentCommand =
   | { cmd: 'detect_external_agents' }
   | { cmd: 'dispatch_external_agent'; payload: { agent: Agent; task: string; export_to_desktop?: boolean; model?: string; target?: string } }

@@ -186,21 +186,7 @@ impl JarvisRuntime {
     }
     async fn record_mcp_receipt(&self, question: &str, answer: String) {
         // Deliberately bypass conversation memory/model history and automatic memory extraction.
-        self.push_qa_record(QaEvidenceRecord {
-            id: format!("mcp-receipt-{}", now_epoch_ms()),
-            timestamp_ms: now_epoch_ms(),
-            question: question.into(),
-            answer,
-            screenshot_thumb_path: None,
-            evidence_sources: vec!["MCP 不可信数据本地回执".into()],
-            first_token_ms: 0,
-            refused: false,
-            failure: None,
-            news_references: vec![],
-            persona_tone: None,
-            latency: None,
-        })
-        .await;
+        self.push_system_activity(SystemActivityKind::Mcp, answer.lines().next().unwrap_or_default().chars().take(180).collect(), Some(format!("{question}\n{answer}")), None).await;
     }
     pub(super) async fn expire_mcp_approval(&self) {
         let identity = self
