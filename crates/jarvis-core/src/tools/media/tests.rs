@@ -164,10 +164,19 @@ fn old_config_media_defaults_and_protocol_roundtrips() {
     );
     let partial: MediaControlConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
     assert!(!partial.enabled && !partial.allow_deeplink_in_game);
+    assert!(!partial.musicdl_bridge_enabled);
+    assert!(
+        !serde_json::from_str::<MediaStatus>("{}")
+            .unwrap()
+            .musicdl_installed
+    );
     for json in [
         r#"{"cmd":"media_control","payload":{"action":"next"}}"#,
         r#"{"cmd":"play_external_song","payload":{"query":"晴天"}}"#,
         r#"{"cmd":"refresh_media_status"}"#,
+        r#"{"cmd":"launch_musicdl_download","payload":{"query":"晴天"}}"#,
+        r#"{"cmd":"sync_downloaded_songs"}"#,
+        r#"{"cmd":"open_recommended_plugin_url","payload":{"plugin_id":"musicdl"}}"#,
     ] {
         let command: crate::protocol::CoreCommand = serde_json::from_str(json).unwrap();
         assert_eq!(
@@ -175,4 +184,99 @@ fn old_config_media_defaults_and_protocol_roundtrips() {
             serde_json::from_str::<serde_json::Value>(json).unwrap()["cmd"]
         );
     }
+}
+
+#[test]
+fn media_song_id_and_closed_link_validation() {
+    for id in ["1", "0001", "12345678901234567890"] {
+        assert!(valid_song_id(id));
+    }
+    for id in [
+        "",
+        "123456789012345678901",
+        "１２３",
+        "-1",
+        "1/",
+        "1?x",
+        "1\n",
+        "1.0",
+        "1e3",
+    ] {
+        assert!(!valid_song_id(id));
+    }
+    for raw in [
+        r#"{"result":{"songs":[{"id":123}]}}"#,
+        r#"{"result":{"songs":[{"id":"123"}]}}"#,
+    ] {
+        assert_eq!(parse_netease_song_id(raw).as_deref(), Some("123"));
+    }
+    for raw in [
+        "invalid",
+        "{}",
+        r#"{"result":{"songs":[]}}"#,
+        r#"{"result":{"songs":[{"id":-1}]}}"#,
+        r#"{"result":{"songs":[{"id":1.5}]}}"#,
+        r#"{"result":{"songs":[{"id":"x"},{"id":123}]}}"#,
+    ] {
+        assert!(parse_netease_song_id(raw).is_none());
+    }
+    for uri in ["orpheus://song/123/?autoplay=1", "spotify:track:Ab09"] {
+        assert!(valid_media_uri(uri));
+    }
+    for (_, uri) in RECOMMENDED_PLUGINS {
+        assert!(valid_media_uri(uri));
+        assert!(!valid_search_uri(uri));
+    }
+    for uri in [
+        "orpheus://song/1/?autoplay=0",
+        "orpheus://song/1/?autoplay=1&x=y",
+        "orpheus://song/１２/?autoplay=1",
+        "spotify:track:",
+        "spotify:track:a/b",
+        "spotify:track:a?x=y",
+        "https://github.com/CharlesPikachu/musicdl/",
+        "https://github.com/CharlesPikachu/musicdl?x=1",
+        "https://evil.com/",
+        "https://charlespikachu.github.io/musicsquare",
+    ] {
+        assert!(!valid_media_uri(uri), "{uri}");
+    }
+    assert!(!valid_media_uri(&format!(
+        "spotify:track:{}",
+        "a".repeat(41)
+    )));
+    assert!(recommended_plugin_url("https://github.com/CharlesPikachu/musicdl").is_none());
+    assert!(recommended_plugin_url("Musicdl").is_none());
+}
+
+#[test]
+fn media_musicdl_path_is_existence_only_and_argv_cannot_add_options() {
+    let dir = std::env::temp_dir().join(format!(
+        "gamemate-media-path-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    // These invalid binaries are never executed, including for version detection.
+    std::fs::write(dir.join("musicdl.cmd"), b"should never run").unwrap();
+    assert!(musicdl_from_path(&std::env::join_paths([&dir]).unwrap()).is_none());
+    std::fs::write(dir.join("musicdl.exe"), b"not an executable").unwrap();
+    assert_eq!(
+        musicdl_from_path(&std::env::join_paths([Path::new("."), &dir]).unwrap()),
+        Some(dir.join("musicdl.exe"))
+    );
+    assert!(musicdl_from_path(std::ffi::OsStr::new(".")).is_none());
+    let query = "晴天 & calc.exe; $(whoami) \" --help";
+    let invocation = musicdl_invocation(&dir.join("musicdl.exe"), query).unwrap();
+    assert_eq!(invocation.args, ["-k", query]);
+    for query in ["", "  --help", "-k x", "\n-\0x"] {
+        assert!(clean_download_query(query).is_err());
+    }
+    assert!(clean_download_query(&"晴".repeat(120)).is_ok());
+    assert!(clean_download_query(&"晴".repeat(121)).is_err());
+    assert!(musicdl_invocation(Path::new("musicdl.exe"), "晴天").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

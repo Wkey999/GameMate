@@ -131,7 +131,7 @@ pub struct JarvisRuntime {
     agent_executor: Arc<dyn crate::tools::ToolExecutor>,
     media_backend: Arc<dyn crate::tools::media::MediaBackend>,
     media_gate: Arc<Mutex<()>>,
-    media_notices: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    media_notices: Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<String>)>>>,
     synthetic_song_dirs: Vec<std::path::PathBuf>,
     agent_tick_started: Arc<AtomicBool>,
     agent_speech: Option<Arc<dyn Fn(String) + Send + Sync>>,
@@ -513,6 +513,18 @@ impl JarvisRuntime {
 
     pub async fn handle_command(&self, cmd: CoreCommand) -> Result<SnapshotStatus, &'static str> {
         let snapshot = match cmd {
+            CoreCommand::LaunchMusicdlDownload { query } => {
+                self.run_media_request(media::MediaRequest::Download(query), "扩展下载请求").await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::SyncDownloadedSongs => {
+                self.run_media_request(media::MediaRequest::Sync, "扫描导入扩展下载").await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::OpenRecommendedPluginUrl { plugin_id } => {
+                self.run_media_request(media::MediaRequest::Plugin(plugin_id), "查看推荐扩展").await;
+                self.state.read().await.clone()
+            }
             CoreCommand::MediaControl { action } => {
                 self.run_media_request(media::MediaRequest::Control(action), "设置页播控").await;
                 self.state.read().await.clone()

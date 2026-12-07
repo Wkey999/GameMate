@@ -18,6 +18,8 @@ use std::time::Instant;
 
 use crate::audio::masters::persona_to_master_key;
 use crate::protocol::{LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, PersonaTone};
+mod musicdl;
+pub use musicdl::{musicdl_download_dir_in, sync_downloaded_songs_in};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SongCatalog {
@@ -126,6 +128,12 @@ static SONG_CATALOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 pub fn writable_song_dir() -> Result<PathBuf, String> {
     let custom = std::env::var_os("GAMEMATE_SONGS_DIR").filter(|s| !s.is_empty());
     writable_song_dir_from(custom.map(PathBuf::from), default_user_song_dir())
+}
+
+/// Resolve the configured destination for display only; does not create or probe files.
+pub fn writable_song_dir_path() -> Option<PathBuf> {
+    std::env::var_os("GAMEMATE_SONGS_DIR").filter(|s| !s.is_empty()).map(PathBuf::from)
+        .or_else(default_user_song_dir)
 }
 
 fn writable_song_dir_from(custom: Option<PathBuf>, user: Option<PathBuf>) -> Result<PathBuf, String> {

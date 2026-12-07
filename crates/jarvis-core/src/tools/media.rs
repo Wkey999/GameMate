@@ -1,5 +1,6 @@
-//! Native media bus and a closed search-URI vocabulary. No keys, subprocesses or network calls.
+//! Native media bus, fixed public lookup and an opt-in user-provided musicdl bridge.
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,6 +29,7 @@ pub struct MediaControlConfig {
     pub enabled: bool,
     pub preferred_player: MediaPlatform,
     pub allow_deeplink_in_game: bool,
+    pub musicdl_bridge_enabled: bool,
 }
 impl Default for MediaControlConfig {
     fn default() -> Self {
@@ -35,6 +37,7 @@ impl Default for MediaControlConfig {
             enabled: true,
             preferred_player: MediaPlatform::Auto,
             allow_deeplink_in_game: false,
+            musicdl_bridge_enabled: false,
         }
     }
 }
@@ -54,6 +57,8 @@ pub struct MediaStatus {
     pub artist: String,
     pub source_app: String,
     pub detected_players: Vec<MediaPlayerDetection>,
+    pub musicdl_installed: bool,
+    pub musicdl_download_dir: Option<String>,
 }
 
 pub trait MediaBackend: Send + Sync {
@@ -62,6 +67,116 @@ pub trait MediaBackend: Send + Sync {
     fn control(&self, action: MediaAction) -> Result<(), &'static str>;
     fn detect_players(&self) -> Vec<MediaPlayerDetection>;
     fn open_uri(&self, uri: &str) -> Result<(), &'static str>;
+    fn resolve_netease_song_id(&self, _query: &str) -> Option<String> {
+        None
+    }
+    fn detect_musicdl(&self) -> Option<PathBuf> {
+        None
+    }
+    fn launch_musicdl(&self, _exe: &Path, _query: &str, _dir: &Path) -> Result<(), &'static str> {
+        Err("musicdl_not_installed")
+    }
+}
+
+pub fn clean_download_query(query: &str) -> Result<String, &'static str> {
+    let query = clean_query(query)?;
+    if query.chars().count() > 120 || query.starts_with('-') {
+        return Err("musicdl_invalid_query");
+    }
+    Ok(query)
+}
+pub fn musicdl_invocation(exe: &Path, query: &str) -> Result<super::Invocation, &'static str> {
+    let query = clean_download_query(query)?;
+    if !exe.is_absolute() || exe.file_name().is_none_or(|n| n != "musicdl.exe") {
+        return Err("musicdl_not_installed");
+    }
+    Ok(super::Invocation {
+        executable: exe.into(),
+        args: vec!["-k".into(), query],
+    })
+}
+
+pub fn valid_song_id(id: &str) -> bool {
+    (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+}
+pub fn parse_netease_song_id(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let id = value.get("result")?.get("songs")?.get(0)?.get("id")?;
+    let id = if let Some(id) = id.as_str() {
+        id.to_string()
+    } else {
+        id.as_u64()?.to_string()
+    };
+    valid_song_id(&id).then_some(id)
+}
+
+pub const RECOMMENDED_PLUGINS: [(&str, &str); 3] = [
+    ("musicdl", "https://github.com/CharlesPikachu/musicdl"),
+    (
+        "musicsquare",
+        "https://github.com/CharlesPikachu/musicsquare",
+    ),
+    (
+        "musicsquare_demo",
+        "https://charlespikachu.github.io/musicsquare/",
+    ),
+];
+pub fn recommended_plugin_url(id: &str) -> Option<&'static str> {
+    RECOMMENDED_PLUGINS
+        .iter()
+        .find(|(key, _)| *key == id)
+        .map(|(_, url)| *url)
+}
+pub fn valid_media_uri(uri: &str) -> bool {
+    valid_search_uri(uri)
+        || uri
+            .strip_prefix("orpheus://song/")
+            .and_then(|s| s.strip_suffix("/?autoplay=1"))
+            .is_some_and(valid_song_id)
+        || uri.strip_prefix("spotify:track:").is_some_and(|id| {
+            (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        || RECOMMENDED_PLUGINS.iter().any(|(_, url)| *url == uri)
+}
+
+/// Existence-only PATH lookup; never searches cwd, relative paths, scripts or PATHEXT.
+pub fn musicdl_from_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| {
+            local_absolute_dir(dir)
+                && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !is_reparse(&m))
+        })
+        .map(|dir| dir.join("musicdl.exe"))
+        .find(|file| std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && !is_reparse(&m)))
+}
+fn local_absolute_dir(path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|p| p == std::path::Component::ParentDir)
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+pub(crate) fn is_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 pub struct NativeMediaBackend;
@@ -366,6 +481,7 @@ mod native {
                     .map(|s| s.to_string_lossy())
                     .unwrap_or_default(),
                 detected_players: Vec::new(),
+                ..Default::default()
             })
         }
         fn control(&self, action: MediaAction) -> Result<(), &'static str> {
@@ -407,7 +523,7 @@ mod native {
             ]
         }
         fn open_uri(&self, uri: &str) -> Result<(), &'static str> {
-            if !valid_search_uri(uri) {
+            if !valid_media_uri(uri) {
                 return Err("media_invalid_uri");
             }
             let wide: Vec<u16> = uri.encode_utf16().chain(Some(0)).collect();
@@ -427,6 +543,27 @@ mod native {
             } else {
                 Err("media_open_failed")
             }
+        }
+        fn resolve_netease_song_id(&self, query: &str) -> Option<String> {
+            let url = format!(
+                "https://music.163.com/api/search/get/web?csrf_token=&type=1&offset=0&limit=3&s={}",
+                percent_encode(query)
+            );
+            parse_netease_song_id(&crate::brain::http::winhttp_get_text_capped(&url, 2_500).ok()?)
+        }
+        fn detect_musicdl(&self) -> Option<PathBuf> {
+            musicdl_from_path(std::env::var_os("PATH").as_deref().unwrap_or_default())
+        }
+        fn launch_musicdl(&self, exe: &Path, query: &str, dir: &Path) -> Result<(), &'static str> {
+            use std::os::windows::process::CommandExt;
+            let invocation = musicdl_invocation(exe, query)?;
+            std::process::Command::new(invocation.executable)
+                .args(invocation.args)
+                .current_dir(dir)
+                .creation_flags(0x00000010)
+                .spawn()
+                .map_err(|_| "musicdl_launch_failed")?;
+            Ok(())
         }
     }
 }

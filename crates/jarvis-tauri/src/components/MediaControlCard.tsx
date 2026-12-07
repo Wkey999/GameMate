@@ -32,8 +32,8 @@ export function MediaControlCard({ status, onSaveSettings, onCommand }: {
     finally { setBusy(false); }
   };
   return <Card padding={3}><VStack gap={3}>
-    <Heading level={4}>外部音乐播控</Heading>
-    <Text type="supporting" size="sm">用系统媒体控制切歌或暂停。点歌优先匹配本地歌单；外部点歌只打开搜索页，需要在播放器中选择播放。</Text>
+    <Heading level={4}>官方正版通道</Heading>
+    <Text type="supporting" size="sm">用系统媒体控制（SMTC）切歌或暂停。网易云协议可用时先尝试歌曲 ID 直达并请求播放，失败回退搜索；Spotify 搜索与 QQ 网页搜索需自行选择播放。</Text>
     {preview && <Text size="sm" role="status">浏览器预览：未检测本机播放器，不会打开搜索页或控制真实播放。</Text>}
     <Switch label="启用外部音乐播控" value={config.enabled} isDisabled={busy} onChange={(enabled) => void save({ enabled })} />
     <Switch label="允许游戏内切出到播放器或网页" value={config.allow_deeplink_in_game} isDisabled={busy || !config.enabled}
@@ -63,7 +63,7 @@ export function MediaControlCard({ status, onSaveSettings, onCommand }: {
     </VStack>
     {protectedGame && <Text size="sm" role="status">游戏内暂不打开搜索页。可以切歌、暂停，或在上方允许游戏内跳转。</Text>}
     <TextInput label="手动输入试播歌名或歌手" value={query} onChange={setQuery} isDisabled={busy || !config.enabled} />
-    <Button label="试播（打开搜索页）" isDisabled={busy || !config.enabled || !query.trim() || protectedGame}
+    <Button label="点歌（直达或打开搜索）" isDisabled={busy || !config.enabled || !query.trim() || protectedGame}
       onClick={() => void act({ cmd: 'play_external_song', payload: { query } })} />
     {(notice || receipt) && <Text size="sm" role="status" wordBreak="break-word">{notice || receipt}</Text>}
   </VStack></Card>;

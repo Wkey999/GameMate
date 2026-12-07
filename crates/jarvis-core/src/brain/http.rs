@@ -428,6 +428,27 @@ pub fn winhttp_post_bytes_with_headers(
 
 #[cfg(windows)]
 pub fn winhttp_get_text(url: &str) -> Result<String, String> {
+    winhttp_get_text_inner(url, None)
+}
+
+/// A per-stage ceiling for the explicit media lookup, not a total request deadline.
+/// Keep the public GET defaults unchanged for existing search/update callers.
+#[cfg(windows)]
+pub(crate) fn winhttp_get_text_capped(url: &str, cap_ms: u32) -> Result<String, String> {
+    winhttp_get_text_inner(url, Some(cap_ms))
+}
+
+#[cfg(any(windows, test))]
+fn get_text_timeouts(cap_ms: Option<u32>) -> [i32; 4] {
+    let defaults = [2_000, 2_500, 2_500, 3_000];
+    match cap_ms {
+        Some(cap) => defaults.map(|timeout| timeout.min(cap.clamp(1, 2_500) as i32)),
+        None => defaults,
+    }
+}
+
+#[cfg(windows)]
+fn winhttp_get_text_inner(url: &str, cap_ms: Option<u32>) -> Result<String, String> {
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::{
         WinHttpConnect, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
@@ -470,7 +491,13 @@ pub fn winhttp_get_text(url: &str) -> Result<String, String> {
             return Err("WinHttpOpenRequest failed".to_string());
         }
 
-        let _ = WinHttpSetTimeouts(request.0, 2_000, 2_500, 2_500, 3_000);
+        let [resolve, connect_timeout, send, receive] = get_text_timeouts(cap_ms);
+        let configured = WinHttpSetTimeouts(request.0, resolve, connect_timeout, send, receive);
+        // A capped lookup must not silently continue with inherited timeouts on failure.
+        // The existing public GET retains its previous best-effort configuration behavior.
+        if cap_ms.is_some() {
+            configured.map_err(|e| format!("WinHttpSetTimeouts GET failed: {e}"))?;
+        }
 
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)
             .map_err(|e| format!("WinHttpSendRequest GET failed: {e}"))?;
@@ -773,6 +800,15 @@ pub fn winhttp_post_audio_transcription(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_get_timeout_ceiling_preserves_public_defaults_and_never_uses_infinite_zero() {
+        assert_eq!(get_text_timeouts(None), [2_000, 2_500, 2_500, 3_000]);
+        assert_eq!(get_text_timeouts(Some(2_500)), [2_000, 2_500, 2_500, 2_500]);
+        assert_eq!(get_text_timeouts(Some(100)), [100; 4]);
+        assert_eq!(get_text_timeouts(Some(0)), [1; 4]);
+        assert_eq!(get_text_timeouts(Some(u32::MAX)), [2_000, 2_500, 2_500, 2_500]);
+    }
 
     #[test]
     fn base64_encodes_standard_vectors() {

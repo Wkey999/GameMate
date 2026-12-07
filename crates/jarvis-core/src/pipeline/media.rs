@@ -11,6 +11,11 @@ pub(super) enum MediaRequest {
         platform: Option<MediaPlatform>,
     },
     Refresh,
+    Download(String),
+    ApprovedDownload(String),
+    CancelledDownload,
+    Sync,
+    Plugin(String),
 }
 
 fn music_discussion(text: &str) -> bool {
@@ -114,6 +119,26 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
     if music_discussion(text) {
         return None;
     }
+    for prefix in [
+        "用扩展下载一首",
+        "用扩展下载",
+        "用 musicdl 下载",
+        "用musicdl下载",
+    ] {
+        if let Some(query) = text.strip_prefix(prefix) {
+            return crate::tools::media::clean_download_query(query)
+                .ok()
+                .map(MediaRequest::Download);
+        }
+    }
+    if let Some(query) = text
+        .strip_prefix("下载一首")
+        .and_then(|s| s.strip_suffix("到本地歌单"))
+    {
+        return crate::tools::media::clean_download_query(query)
+            .ok()
+            .map(MediaRequest::Download);
+    }
     let mut platform = None;
     for (prefix, selected) in [
         ("用网易云音乐", MediaPlatform::Netease),
@@ -181,10 +206,24 @@ fn voice_ready(state: &SnapshotStatus, busy: bool, recording: bool) -> bool {
 fn error_reply(code: &str) -> &'static str {
     match code {
         "media_disabled" => "外部音乐播控已关闭，可在设置中启用。",
-        "media_game_protected" => "游戏内暂不打开搜索页。可以切歌、暂停，或到设置允许游戏内跳转。",
+        "musicdl_bridge_disabled" => {
+            "第三方开源扩展（用户自备）的 musicdl 桥默认关闭，请到扩展与插件开启。"
+        }
+        "musicdl_not_installed" => {
+            "musicdl_not_installed：未在可信 PATH 找到 musicdl.exe，请查看扩展与插件的上游入口，自行安装后重新检测。"
+        }
+        "musicdl_invalid_query" => "歌名须为 1–120 字，且不能以前导横线开头。",
+        "musicdl_launch_failed" => "未能启动本机 musicdl 终端，请检查自行安装的程序。",
+        "musicdl_directory_failed" => "下载或曲库目录不可用，请检查目录权限并重试。",
+        "musicdl_sync_failed" => "扫描导入失败，曲库未被覆盖，请检查下载目录及 songs.json 后重试。",
+        "agent_approval_pending" => "还有一项操作等待确认，请先确认或取消。",
+        "plugin_unknown" => "未识别的推荐扩展入口。",
+        "media_game_protected" => {
+            "游戏内暂不打开播放器、搜索页或扩展终端。可以切歌、暂停，或到设置允许游戏内跳转。"
+        }
         "media_empty_query" => "请告诉我有效的歌名。",
         "media_control_unsupported" => "播放器暂不支持这项播控。",
-        "media_open_failed" | "media_invalid_uri" => "没有打开搜索页，请检查播放器或默认浏览器。",
+        "media_open_failed" | "media_invalid_uri" => "没有打开播放器或页面，请检查已安装的客户端或默认浏览器。",
         "media_control_failed" => "这次播控失败，请检查播放器后重试。",
         _ => "暂无可用的系统媒体会话，请启动播放器并开启系统媒体控制。",
     }
@@ -194,6 +233,9 @@ impl JarvisRuntime {
     /// Route after Agent approval/delegation and before any QA, capture, memory or cloud work.
     pub(super) async fn handle_music_utterance(&self, text: &str) -> bool {
         let request = media_intent(text);
+        if matches!(request, Some(MediaRequest::Download(_))) {
+            return self.handle_media_utterance(text).await;
+        }
         // The existing local catalog also matches title substrings. Do not let a quotation
         // or a knowledge question bypass the external command's conservative grammar.
         if request.is_none() && music_discussion(text) {
@@ -293,11 +335,23 @@ impl JarvisRuntime {
         let status = tokio::task::spawn_blocking(move || {
             let mut status = backend.snapshot().unwrap_or_default();
             status.detected_players = backend.detect_players();
+            status.musicdl_installed = backend.detect_musicdl().is_some();
             status
         })
         .await
         .unwrap_or_default();
         drop(state);
+        let mut status = status;
+        status.musicdl_download_dir = (if self.synthetic {
+            self.synthetic_song_dirs.first().cloned()
+        } else {
+            crate::audio::songs::writable_song_dir_path()
+        })
+        .map(|d| {
+            crate::audio::songs::musicdl_download_dir_in(&d)
+                .to_string_lossy()
+                .into_owned()
+        });
         self.publish_media_status(status.clone()).await;
         status
     }
@@ -321,8 +375,18 @@ impl JarvisRuntime {
         })
         .await;
         if !matches!(request, MediaRequest::Refresh) {
+            let owner = if matches!(request, MediaRequest::Download(_)) {
+                self.agent_gate
+                    .lock()
+                    .await
+                    .pending()
+                    .filter(|p| p.kind.as_deref() == Some("musicdl"))
+                    .map(|p| p.task_id)
+            } else {
+                None
+            };
             let mut notices = self.media_notices.lock().unwrap();
-            notices.push_back(answer.chars().take(100).collect());
+            notices.push_back((answer.chars().take(180).collect(), owner));
             while notices.len() > 8 {
                 notices.pop_front();
             }
@@ -368,21 +432,153 @@ impl JarvisRuntime {
                 if !config.allow_deeplink_in_game && state.game_status != GameAttachStatus::NoGame {
                     return Err("media_game_protected");
                 }
-                let uri = search_uri(
+                let fallback = search_uri(
                     &query,
                     platform.unwrap_or(config.preferred_player),
                     &players,
                 )?;
+                drop(state);
+                let id = if fallback.starts_with("orpheus://search?q=") {
+                    // The lookup has no dispatch authority: a late blocking WinHTTP result
+                    // is discarded after the budget, and only this task can open a URI.
+                    let backend = self.media_backend.clone();
+                    let query = query.clone();
+                    tokio::time::timeout(
+                        Duration::from_millis(2500),
+                        tokio::task::spawn_blocking(move || {
+                            backend.resolve_netease_song_id(&query)
+                        }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+                    .filter(|id| crate::tools::media::valid_song_id(id))
+                } else {
+                    None
+                };
+                let uri = id
+                    .as_ref()
+                    .map(|id| format!("orpheus://song/{id}/?autoplay=1"))
+                    .unwrap_or_else(|| fallback.clone());
+                let state = self.state.read().await;
+                self.check_media_jump(&state, false)?;
                 let backend = self.media_backend.clone();
                 // Hold the state read guard through dispatch: attaching a game or disabling media
                 // cannot slip between the final check and the OS call.
-                let result = tokio::task::spawn_blocking(move || backend.open_uri(&uri))
+                let direct = id.is_some();
+                let result = tokio::task::spawn_blocking(move || {
+                    if backend.open_uri(&uri).is_ok() {
+                        Ok(direct)
+                    } else if direct {
+                        backend.open_uri(&fallback).map(|()| false)
+                    } else {
+                        Err("media_open_failed")
+                    }
+                })
+                .await
+                .map_err(|_| "media_open_failed")?;
+                drop(state);
+                let direct = result?;
+                self.refresh_media().await;
+                Ok(if direct {
+                    format!(
+                        "已直达「{query}」的网易云歌曲页并请求播放；是否实际出声请以客户端为准。"
+                    )
+                } else {
+                    format!("已打开「{query}」的搜索页，请在播放器中选择播放。")
+                })
+            }
+            MediaRequest::Download(query) => {
+                let query = crate::tools::media::clean_download_query(query)?;
+                {
+                    let state = self.state.read().await;
+                    self.check_media_jump(&state, true)?;
+                }
+                let backend = self.media_backend.clone();
+                if tokio::task::spawn_blocking(move || backend.detect_musicdl())
                     .await
-                    .map_err(|_| "media_open_failed")?;
+                    .ok()
+                    .flatten()
+                    .is_none()
+                {
+                    return Err("musicdl_not_installed");
+                }
+                // Same pending slot as external Agents; neither can replace another L1 request.
+                {
+                    let mut gate = self.agent_gate.lock().await;
+                    let state = self.state.read().await;
+                    self.check_media_jump(&state, true)?;
+                    gate.register_musicdl(query.clone(), now_epoch_ms())?;
+                }
+                self.publish_agent_state().await;
+                if !self.synthetic {
+                    self.start_agent_ticks();
+                }
+                Ok(format!(
+                    "将用第三方开源扩展（用户自备）下载「{query}」。确认后打开本机 musicdl 终端，由你自行选曲；仅使用有权内容。确认执行，还是取消？"
+                ))
+            }
+            MediaRequest::ApprovedDownload(query) => {
+                let query = crate::tools::media::clean_download_query(query)?;
+                {
+                    let state = self.state.read().await;
+                    self.check_media_jump(&state, true)?;
+                }
+                let backend = self.media_backend.clone();
+                let exe = tokio::task::spawn_blocking(move || backend.detect_musicdl())
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or("musicdl_not_installed")?;
+                let songs = self.musicdl_song_dir()?;
+                let dir = crate::audio::songs::musicdl_download_dir_in(&songs);
+                let state = self.state.read().await;
+                self.check_media_jump(&state, true)?;
+                let backend = self.media_backend.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    if std::fs::symlink_metadata(&songs)
+                        .is_ok_and(|m| crate::tools::media::is_reparse(&m))
+                    {
+                        return Err("musicdl_directory_failed");
+                    }
+                    if std::fs::symlink_metadata(&dir)
+                        .is_ok_and(|m| crate::tools::media::is_reparse(&m))
+                    {
+                        return Err("musicdl_directory_failed");
+                    }
+                    std::fs::create_dir_all(&dir).map_err(|_| "musicdl_directory_failed")?;
+                    backend.launch_musicdl(&exe, &query, &dir)
+                })
+                .await
+                .map_err(|_| "musicdl_launch_failed")?;
                 drop(state);
                 result?;
-                self.refresh_media().await;
-                Ok(format!("已打开「{query}」的搜索页，请在播放器中选择播放。"))
+                Ok("已打开本机 musicdl 交互终端，请自行选择有权使用的曲目；完成后点击扫描导入。实际下载位置仍须核对。".into())
+            }
+            MediaRequest::CancelledDownload => Ok("已取消扩展下载，没有启动终端。".into()),
+            MediaRequest::Sync => {
+                let dir = self.musicdl_song_dir()?;
+                let tone = self.state.read().await.persona_config.tone.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::audio::songs::sync_downloaded_songs_in(&dir, &tone)
+                })
+                .await
+                .map_err(|_| "musicdl_sync_failed")?
+                .map(|r| r.to_string())
+                .map_err(|_| "musicdl_sync_failed")
+            }
+            MediaRequest::Plugin(id) => {
+                let url =
+                    crate::tools::media::recommended_plugin_url(id).ok_or("plugin_unknown")?;
+                let state = self.state.read().await;
+                self.check_media_jump(&state, false)?;
+                let backend = self.media_backend.clone();
+                tokio::task::spawn_blocking(move || backend.open_uri(url))
+                    .await
+                    .map_err(|_| "media_open_failed")??;
+                drop(state);
+                Ok("已打开独立项目的上游入口，请自行查看协议；仅使用有权内容。".into())
             }
             MediaRequest::Control(action) => {
                 if *action != MediaAction::NowPlaying {
@@ -444,7 +640,31 @@ impl JarvisRuntime {
             }
         }
     }
+    fn musicdl_song_dir(&self) -> Result<std::path::PathBuf, &'static str> {
+        if self.synthetic {
+            self.synthetic_song_dirs
+                .first()
+                .cloned()
+                .ok_or("musicdl_directory_failed")
+        } else {
+            crate::audio::songs::writable_song_dir().map_err(|_| "musicdl_directory_failed")
+        }
+    }
+    fn check_media_jump(&self, state: &SnapshotStatus, bridge: bool) -> Result<(), &'static str> {
+        let config = &state.advanced_settings.media_control;
+        if !config.enabled {
+            return Err("media_disabled");
+        }
+        if bridge && !config.musicdl_bridge_enabled {
+            return Err("musicdl_bridge_disabled");
+        }
+        if !config.allow_deeplink_in_game && state.game_status != GameAttachStatus::NoGame {
+            return Err("media_game_protected");
+        }
+        Ok(())
+    }
     pub(super) async fn tick_media_notices(&self) {
+        let gate = self.agent_gate.lock().await;
         let mut state = self.state.write().await;
         if !state.advanced_settings.media_control.enabled {
             self.media_notices.lock().unwrap().clear();
@@ -457,7 +677,26 @@ impl JarvisRuntime {
         ) {
             return;
         }
-        let Some(text) = self.media_notices.lock().unwrap().pop_front() else {
+        let text = {
+            let mut notices = self.media_notices.lock().unwrap();
+            loop {
+                match notices.pop_front() {
+                    Some((text, owner))
+                        if owner.as_ref().is_none_or(|id| {
+                            gate.pending().is_some_and(|p| {
+                                p.task_id == *id && now_epoch_ms() < p.expires_at_ms
+                            })
+                        }) =>
+                    {
+                        break Some(text);
+                    }
+                    Some(_) => continue,
+                    None => break None,
+                }
+            }
+        };
+        drop(gate);
+        let Some(text) = text else {
             return;
         };
         let generation = self.speech_generation.load(Ordering::SeqCst);

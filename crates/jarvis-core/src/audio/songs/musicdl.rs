@@ -1,0 +1,333 @@
+//! Bounded, explicit import of user-provided downloads; never walks the user's other libraries.
+use super::*;
+use crate::tools::media::is_reparse;
+use std::io::{Read, Write};
+
+static SYNC_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn musicdl_download_dir_in(songs: &Path) -> PathBuf {
+    songs.join("musicdl_downloads")
+}
+
+#[derive(Debug, Default)]
+pub struct SyncResult {
+    pub imported: usize,
+    pub skipped: usize,
+    pub unsupported: usize,
+    pub failed: usize,
+}
+impl std::fmt::Display for SyncResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "扫描完成：新增 {} 首，已存在 {} 首，不支持格式 {} 个，失败 {} 个。{}",
+            self.imported,
+            self.skipped,
+            self.unsupported,
+            self.failed,
+            if self.failed > 0 {
+                "部分复制或登记失败，未覆盖已有文件；检查权限或歌单后可重试。"
+            } else if self.imported == 0 {
+                "没有新歌导入；仅支持 MP3/WAV，可检查下载目录后重试。"
+            } else {
+                "已加入本地歌单。"
+            }
+        )
+    }
+}
+
+fn plain(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !is_reparse(&m) && !m.file_type().is_symlink())
+}
+fn scan(dir: &Path, root: &Path, depth: usize, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if is_reparse(&meta)
+            || meta.file_type().is_symlink()
+            || !path.canonicalize()?.starts_with(root)
+        {
+            continue;
+        }
+        if meta.is_dir() && depth < 2 {
+            scan(&path, root, depth + 1, files)?;
+        } else if meta.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+pub fn sync_downloaded_songs_in(songs: &Path, tone: &PersonaTone) -> Result<SyncResult, String> {
+    let _lock = SYNC_LOCK.lock().map_err(|e| e.to_string())?;
+    let root = musicdl_download_dir_in(songs);
+    let mut result = SyncResult::default();
+    if !root.exists() {
+        return Ok(result);
+    }
+    if !plain(&root) || !plain(songs) {
+        return Err("下载目录不能是链接或重解析目录".into());
+    }
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    scan(&root, &root, 0, &mut files).map_err(|e| e.to_string())?;
+    files.sort();
+    for src in files {
+        let ext = src
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "mp3" | "wav") {
+            result.unsupported += 1;
+            continue;
+        }
+        match import_one(&src, songs, tone, &ext) {
+            Ok(true) => result.imported += 1,
+            Ok(false) => result.skipped += 1,
+            Err(_) => result.failed += 1,
+        }
+    }
+    Ok(result)
+}
+
+fn import_one(src: &Path, songs: &Path, tone: &PersonaTone, ext: &str) -> Result<bool, String> {
+    let metadata = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if !metadata.is_file()
+        || is_reparse(&metadata)
+        || metadata.len() <= 256
+        || metadata.len() > MAX_SONG_AUDIO_BYTES
+    {
+        return Err("音频大小或类型无效".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(src)
+        .map_err(|e| e.to_string())?
+        .take(MAX_SONG_AUDIO_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err("音频复制期间发生变化".into());
+    }
+    // Reuse the workspace's SHA-256 dependency; identical downloads have one stable catalog ID.
+    use sha2::{Digest, Sha256};
+    let id = format!("musicdl_{:x}", Sha256::digest(&bytes));
+    let name = format!("{id}.{ext}");
+    let target = songs.join(&name);
+    let catalog = read_song_catalog_for_write(songs)?;
+    if let Some(entry) = catalog.songs.iter().find(|s| s.id == id) {
+        let registered = songs.join(safe_audio_file_name(&entry.default_file)?);
+        if plain(&registered) && fs::read(registered).map_err(|e| e.to_string())? == bytes {
+            return Ok(false);
+        }
+        return Err("已有曲目标识冲突，未覆盖".into());
+    }
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+    {
+        Ok(mut output) => {
+            let copied = output.write_all(&bytes).and_then(|()| output.sync_all());
+            drop(output);
+            if let Err(error) = copied {
+                let _ = fs::remove_file(&target);
+                return Err(error.to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !plain(&target) || fs::read(&target).map_err(|e| e.to_string())? != bytes {
+                return Err("已有文件冲突，未覆盖".into());
+            }
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    let title = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("下载曲目")
+        .to_string();
+    // If registration fails the complete copied file remains; retry reuses it after exact equality.
+    upsert_local_song_entry_in_dir(
+        LocalSongUpsertRequest {
+            id,
+            title: title.clone(),
+            aliases: vec![title.clone()],
+            default_file: name,
+            intro_line: String::new(),
+            easter_egg_triggers: vec![title],
+            game_filter: vec![],
+            cooldown_secs: 0,
+            passive_death_trigger_at: None,
+            passive_intro_line: String::new(),
+        },
+        tone,
+        songs,
+    )?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gamemate-songs-sync-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn file(&self, relative: &str, byte: u8) {
+            let path = self.0.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![byte; 512]).unwrap();
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn songs_musicdl_sync_depth_formats_dedup_and_titles() {
+        let dir = Temp::new();
+        dir.file("musicdl_downloads/晴天.mp3", 1);
+        dir.file("musicdl_downloads/a/另一个文件名.MP3", 1);
+        dir.file("musicdl_downloads/a/b/孤勇者.WAV", 2);
+        dir.file("musicdl_downloads/a/b/c/过深.mp3", 3);
+        dir.file("musicdl_downloads/无损.flac", 4);
+        dir.file("musicdl_downloads/其他.aac", 5);
+        let result = sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool).unwrap();
+        assert_eq!(
+            (
+                result.imported,
+                result.skipped,
+                result.unsupported,
+                result.failed
+            ),
+            (2, 1, 2, 0)
+        );
+        let catalog = read_song_catalog_for_write(&dir.0).unwrap();
+        assert_eq!(catalog.songs.len(), 2);
+        for song in catalog.songs {
+            assert_eq!(song.aliases, [song.title.clone()]);
+            assert_eq!(song.easter_egg_triggers, [song.title]);
+        }
+        let result = sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool).unwrap();
+        assert_eq!((result.imported, result.skipped), (0, 3));
+        assert!(result.to_string().contains("没有新歌"));
+        assert_eq!(read_song_catalog_for_write(&dir.0).unwrap().songs.len(), 2);
+    }
+    #[test]
+    fn songs_musicdl_sync_no_overwrite_and_registration_retry() {
+        let dir = Temp::new();
+        dir.file("musicdl_downloads/晴天.mp3", 7);
+        let bytes = vec![7u8; 512];
+        use sha2::{Digest, Sha256};
+        let id = format!("musicdl_{:x}", Sha256::digest(&bytes));
+        let target = dir.0.join(format!("{id}.mp3"));
+        fs::write(&target, b"existing unrelated audio").unwrap();
+        let result = sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool).unwrap();
+        assert_eq!(result.failed, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"existing unrelated audio");
+        fs::remove_file(&target).unwrap();
+        fs::write(dir.0.join("songs.json.tmp"), b"busy").unwrap();
+        assert_eq!(
+            sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool)
+                .unwrap()
+                .failed,
+            1
+        );
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        fs::remove_file(dir.0.join("songs.json.tmp")).unwrap();
+        assert_eq!(
+            sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool)
+                .unwrap()
+                .imported,
+            1
+        );
+        assert_eq!(read_song_catalog_for_write(&dir.0).unwrap().songs.len(), 1);
+    }
+    #[test]
+    fn songs_musicdl_sync_empty_unsupported_invalid_catalog_and_bad_audio() {
+        let dir = Temp::new();
+        assert!(
+            sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool)
+                .unwrap()
+                .to_string()
+                .contains("没有新歌")
+        );
+        assert!(!musicdl_download_dir_in(&dir.0).exists());
+        dir.file("musicdl_downloads/unsupported.flac", 9);
+        assert_eq!(
+            sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool)
+                .unwrap()
+                .unsupported,
+            1
+        );
+        dir.file("musicdl_downloads/safe.mp3", 9);
+        fs::write(dir.0.join("songs.json"), b"invalid catalog").unwrap();
+        assert_eq!(
+            sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool)
+                .unwrap()
+                .failed,
+            1
+        );
+        assert_eq!(
+            fs::read(dir.0.join("songs.json")).unwrap(),
+            b"invalid catalog"
+        );
+        fs::remove_file(dir.0.join("songs.json")).unwrap();
+        fs::write(dir.0.join("musicdl_downloads/tiny.wav"), [0; 12]).unwrap();
+        assert_eq!(
+            sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool)
+                .unwrap()
+                .failed,
+            1
+        );
+        assert_eq!(
+            fs::read_dir(&dir.0)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with("musicdl_")
+                    && e.path().is_file())
+                .count(),
+            1
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn songs_musicdl_sync_skips_reparse_directories_outside_root() {
+        let dir = Temp::new();
+        let outside = Temp::new();
+        outside.file("escape.mp3", 6);
+        fs::create_dir_all(dir.0.join("musicdl_downloads")).unwrap();
+        // Directory junctions need no elevation and exercise the Windows reparse boundary.
+        let link = dir.0.join("musicdl_downloads/link");
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link.to_string_lossy().replace('/', "\\"))
+            .arg(outside.0.to_string_lossy().replace('/', "\\"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result = sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool).unwrap();
+        fs::remove_dir(&link).unwrap();
+        assert_eq!((result.imported, result.failed), (0, 0));
+        assert_eq!(
+            fs::read(outside.0.join("escape.mp3")).unwrap(),
+            vec![6; 512]
+        );
+    }
+}

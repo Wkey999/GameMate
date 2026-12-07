@@ -286,6 +286,15 @@ impl JarvisRuntime {
         id: &str,
         accept: bool,
     ) -> Result<(), &'static str> {
+        if id.starts_with("musicdl-") {
+            let query = self.agent_gate.lock().await.resolve_musicdl(id, accept, now_epoch_ms());
+            self.publish_agent_state().await;
+            match query? {
+                Some(query) => self.run_media_request(media::MediaRequest::ApprovedDownload(query), "已确认扩展下载").await,
+                None => self.run_media_request(media::MediaRequest::CancelledDownload, "取消扩展下载").await,
+            }
+            return Ok(());
+        }
         let enabled = self
             .state
             .read()
@@ -356,6 +365,7 @@ impl JarvisRuntime {
     pub(super) async fn handle_agent_utterance(&self, text: &str) -> bool {
         let pending = self.agent_gate.lock().await.pending();
         let reply = if let (Some(pending), Some(accept)) = (pending, approval_answer(text)) {
+            let musicdl = pending.kind.as_deref() == Some("musicdl");
             let resolved = self.resolve_tool_approval(&pending.task_id, accept).await;
             let task_state = self.agent_gate.lock().await.state_of(&pending.task_id);
             if resolved.is_err()
@@ -365,6 +375,8 @@ impl JarvisRuntime {
                 "这项审批已结束。"
             } else if accept {
                 "已处理审批，我继续陪你。"
+            } else if musicdl {
+                "已取消扩展下载。"
             } else {
                 "已取消委派。"
             }

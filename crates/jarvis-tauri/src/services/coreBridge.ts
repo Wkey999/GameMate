@@ -349,11 +349,14 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'media_control':
     case 'play_external_song':
     case 'refresh_media_status':
+    case 'launch_musicdl_download':
+    case 'sync_downloaded_songs':
+    case 'open_recommended_plugin_url':
       // Browser fixture is deliberately disconnected from native SMTC, registry and URI launch.
       browserPreviewState.media_status = structuredClone(EMPTY_MEDIA_STATUS);
       browserPreviewState.recent_qa.unshift({
         id: `media-receipt-preview-${now}`, timestamp_ms: now, question: '媒体播控预览',
-        answer: '浏览器预览：未检测或控制真实播放器，也未打开搜索页。',
+        answer: '浏览器预览：操作已模拟；未检测本机、访问网络、启动终端、导入音频或控制真实播放器。',
         screenshot_thumb_path: null, evidence_sources: ['浏览器本地预览'], first_token_ms: 0, refused: false,
       });
       browserPreviewState.recent_qa = browserPreviewState.recent_qa.slice(0, 20);

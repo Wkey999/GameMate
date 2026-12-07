@@ -20,6 +20,7 @@ impl MediaBackend for FakeMedia {
             artist: "合成歌手".into(),
             source_app: "SyntheticMusic.exe".into(),
             detected_players: vec![],
+            ..Default::default()
         })
     }
     fn control(&self, action: MediaAction) -> Result<(), &'static str> {
@@ -533,4 +534,524 @@ async fn media_search_rechecks_game_and_enable_after_slow_detection() {
             "游戏内暂不"
         }));
     }
+}
+
+struct BridgeMedia {
+    calls: SyncMutex<Vec<String>>,
+    id: SyncMutex<Option<String>>,
+    delay: Duration,
+    registered: bool,
+    installed: AtomicBool,
+    reject_direct: bool,
+}
+impl Default for BridgeMedia {
+    fn default() -> Self {
+        Self {
+            calls: SyncMutex::new(vec![]),
+            id: SyncMutex::new(Some("12345".into())),
+            delay: Duration::ZERO,
+            registered: true,
+            installed: AtomicBool::new(true),
+            reject_direct: false,
+        }
+    }
+}
+impl MediaBackend for BridgeMedia {
+    fn snapshot(&self) -> Result<MediaStatus, &'static str> {
+        Ok(MediaStatus::default())
+    }
+    fn control(&self, _: MediaAction) -> Result<(), &'static str> {
+        Ok(())
+    }
+    fn detect_players(&self) -> Vec<MediaPlayerDetection> {
+        vec![MediaPlayerDetection {
+            platform: MediaPlatform::Netease,
+            installed: self.registered,
+        }]
+    }
+    fn open_uri(&self, uri: &str) -> Result<(), &'static str> {
+        assert!(crate::tools::media::valid_media_uri(uri));
+        self.calls.lock().unwrap().push(uri.into());
+        if self.reject_direct && uri.starts_with("orpheus://song/") {
+            Err("media_open_failed")
+        } else {
+            Ok(())
+        }
+    }
+    fn resolve_netease_song_id(&self, _: &str) -> Option<String> {
+        self.calls.lock().unwrap().push("resolve".into());
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        self.id.lock().unwrap().clone()
+    }
+    fn detect_musicdl(&self) -> Option<std::path::PathBuf> {
+        self.installed
+            .load(Ordering::SeqCst)
+            .then(|| std::env::temp_dir().join("synthetic-never-run/musicdl.exe"))
+    }
+    fn launch_musicdl(
+        &self,
+        exe: &std::path::Path,
+        query: &str,
+        dir: &std::path::Path,
+    ) -> Result<(), &'static str> {
+        let invocation = crate::tools::media::musicdl_invocation(exe, query)?;
+        assert_eq!(invocation.args, ["-k", query]);
+        assert_eq!(dir.file_name().unwrap(), "musicdl_downloads");
+        self.calls.lock().unwrap().push(format!("launch:{query}"));
+        Ok(())
+    }
+}
+async fn netease_search(rt: &JarvisRuntime) -> SnapshotStatus {
+    rt.handle_command(CoreCommand::PlayExternalSong {
+        query: "晴天".into(),
+        platform: Some(MediaPlatform::Netease),
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test]
+async fn media_netease_direct_invalid_id_failure_timeout_and_search_fallback() {
+    for (id, registered, reject, delay, direct, resolved) in [
+        (Some("12345"), true, false, 0, true, true),
+        (Some("bad/id"), true, false, 0, false, true),
+        (None, true, false, 0, false, true),
+        (Some("12345"), true, true, 0, false, true),
+        (Some("12345"), false, false, 0, false, false),
+        (Some("12345"), true, false, 2700, false, true),
+    ] {
+        let backend = Arc::new(BridgeMedia {
+            id: SyncMutex::new(id.map(str::to_owned)),
+            registered,
+            reject_direct: reject,
+            delay: Duration::from_millis(delay),
+            ..Default::default()
+        });
+        let rt = JarvisRuntime::with_synthetic_media(backend.clone());
+        let start = Instant::now();
+        let status = netease_search(&rt).await;
+        if delay > 0 {
+            assert!(start.elapsed() < Duration::from_millis(2650));
+        }
+        let calls = backend.calls.lock().unwrap();
+        assert_eq!(calls.iter().any(|s| s == "resolve"), resolved);
+        assert_eq!(status.recent_qa[0].answer.contains("并请求播放"), direct);
+        if !direct {
+            assert!(calls.last().unwrap().contains("search"));
+        }
+        assert!(!status.media_status.playing); // Shell success is never evidence of sound.
+    }
+}
+#[tokio::test]
+async fn media_netease_rechecks_game_and_config_after_resolving() {
+    for disable in [false, true] {
+        let backend = Arc::new(BridgeMedia {
+            delay: Duration::from_millis(120),
+            ..Default::default()
+        });
+        let rt = JarvisRuntime::with_synthetic_media(backend.clone());
+        let worker = rt.clone();
+        let pending = tokio::spawn(async move { netease_search(&worker).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !backend.calls.lock().unwrap().contains(&"resolve".into()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        if disable {
+            rt.state
+                .write()
+                .await
+                .advanced_settings
+                .media_control
+                .enabled = false;
+        } else {
+            rt.state.write().await.game_status = attached();
+        }
+        let status = pending.await.unwrap();
+        assert!(backend.calls.lock().unwrap().iter().all(|s| s == "resolve"));
+        assert!(status.recent_qa[0].answer.contains(if disable {
+            "已关闭"
+        } else {
+            "游戏内暂不"
+        }));
+    }
+}
+#[test]
+fn media_musicdl_intent_is_explicit_and_does_not_capture_delegation_or_questions() {
+    for (phrase, query) in [
+        ("用扩展下载一首晴天", "晴天"),
+        ("用 musicdl 下载孤勇者", "孤勇者"),
+        ("下载一首晴天到本地歌单", "晴天"),
+    ] {
+        assert_eq!(
+            media_intent(phrase),
+            Some(MediaRequest::Download(query.into()))
+        );
+    }
+    for phrase in [
+        "怎么下载一首晴天到本地歌单",
+        "用 musicdl 下载孤勇者可以吗",
+        "他说用扩展下载一首晴天",
+        "用扩展下载一首晴天是什么",
+        "下载歌曲",
+        "用扩展下载--help",
+        "让 Orca 检查用 musicdl 下载孤勇者",
+    ] {
+        assert!(media_intent(phrase).is_none(), "{phrase}");
+    }
+    assert!(super::super::tools::delegation("让 Orca 检查用 musicdl 下载孤勇者").is_some());
+}
+#[tokio::test]
+async fn media_musicdl_l1_gates_cancel_expiry_and_setting_changes() {
+    let backend = Arc::new(BridgeMedia::default());
+    let mut rt = JarvisRuntime::with_synthetic_media(backend.clone());
+    let dir = crate::tools::tests::fixture_dir();
+    rt.synthetic_song_dirs = vec![dir.clone()];
+    let request = || CoreCommand::LaunchMusicdlDownload {
+        query: "晴天 & calc.exe --help".into(),
+    };
+    let status = rt.handle_command(request()).await.unwrap();
+    assert!(status.pending_tool_approval.is_none());
+    assert!(status.recent_qa[0].answer.contains("默认关闭"));
+    rt.state
+        .write()
+        .await
+        .advanced_settings
+        .media_control
+        .musicdl_bridge_enabled = true;
+    for game in [
+        attached(),
+        GameAttachStatus::PausedForPvp {
+            process_name: "synthetic.exe".into(),
+        },
+    ] {
+        rt.state.write().await.game_status = game;
+        assert!(
+            rt.handle_command(request())
+                .await
+                .unwrap()
+                .pending_tool_approval
+                .is_none()
+        );
+    }
+    rt.state.write().await.game_status = GameAttachStatus::NoGame;
+    let pending = rt
+        .handle_command(request())
+        .await
+        .unwrap()
+        .pending_tool_approval
+        .unwrap();
+    assert_eq!(pending.kind.as_deref(), Some("musicdl"));
+    assert!(backend.calls.lock().unwrap().is_empty());
+    rt.handle_command(request()).await.unwrap();
+    assert_eq!(
+        rt.state
+            .read()
+            .await
+            .pending_tool_approval
+            .as_ref()
+            .unwrap()
+            .task_id,
+        pending.task_id
+    );
+    rt.resolve_tool_approval(&pending.task_id, false)
+        .await
+        .unwrap();
+    assert!(backend.calls.lock().unwrap().is_empty());
+    let pending = rt
+        .handle_command(request())
+        .await
+        .unwrap()
+        .pending_tool_approval
+        .unwrap();
+    rt.agent_gate.lock().await.expire(u64::MAX);
+    assert!(
+        rt.resolve_tool_approval(&pending.task_id, true)
+            .await
+            .is_err()
+    );
+    for change in [0, 1, 2] {
+        let pending = rt
+            .handle_command(request())
+            .await
+            .unwrap()
+            .pending_tool_approval
+            .unwrap();
+        {
+            let mut state = rt.state.write().await;
+            match change {
+                0 => state.advanced_settings.media_control.musicdl_bridge_enabled = false,
+                1 => state.game_status = attached(),
+                _ => state.advanced_settings.media_control.enabled = false,
+            }
+        }
+        rt.resolve_tool_approval(&pending.task_id, true)
+            .await
+            .unwrap();
+        assert!(backend.calls.lock().unwrap().is_empty());
+        let mut state = rt.state.write().await;
+        state.advanced_settings.media_control.musicdl_bridge_enabled = true;
+        state.advanced_settings.media_control.enabled = true;
+        state.game_status = GameAttachStatus::NoGame;
+    }
+    let pending = rt
+        .handle_command(request())
+        .await
+        .unwrap()
+        .pending_tool_approval
+        .unwrap();
+    backend.installed.store(false, Ordering::SeqCst);
+    rt.resolve_tool_approval(&pending.task_id, true)
+        .await
+        .unwrap();
+    assert!(backend.calls.lock().unwrap().is_empty());
+    backend.installed.store(true, Ordering::SeqCst);
+    rt.state.write().await.game_status = attached();
+    rt.state
+        .write()
+        .await
+        .advanced_settings
+        .media_control
+        .allow_deeplink_in_game = true;
+    assert!(rt.handle_music_utterance("用扩展下载一首晴天").await);
+    assert!(rt.handle_agent_utterance("确认执行").await);
+    assert_eq!(backend.calls.lock().unwrap().as_slice(), ["launch:晴天"]);
+    assert!(rt.state.read().await.pending_tool_approval.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[tokio::test]
+async fn media_musicdl_missing_invalid_query_shared_approval_and_closed_links() {
+    let backend = Arc::new(BridgeMedia {
+        installed: AtomicBool::new(false),
+        ..Default::default()
+    });
+    let rt = JarvisRuntime::with_synthetic_media(backend.clone());
+    rt.state
+        .write()
+        .await
+        .advanced_settings
+        .media_control
+        .musicdl_bridge_enabled = true;
+    let status = rt
+        .handle_command(CoreCommand::LaunchMusicdlDownload {
+            query: "晴天".into(),
+        })
+        .await
+        .unwrap();
+    assert!(status.recent_qa[0].answer.contains("musicdl_not_installed"));
+    assert!(status.pending_tool_approval.is_none());
+    for query in ["--help".into(), "晴".repeat(121)] {
+        assert!(
+            rt.handle_command(CoreCommand::LaunchMusicdlDownload { query })
+                .await
+                .unwrap()
+                .pending_tool_approval
+                .is_none()
+        );
+    }
+    for id in [
+        "musicdl",
+        "musicsquare",
+        "musicsquare_demo",
+        "https://evil.com",
+    ] {
+        rt.handle_command(CoreCommand::OpenRecommendedPluginUrl {
+            plugin_id: id.into(),
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(backend.calls.lock().unwrap().len(), 3);
+    rt.state.write().await.game_status = attached();
+    rt.handle_command(CoreCommand::OpenRecommendedPluginUrl {
+        plugin_id: "musicdl".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(backend.calls.lock().unwrap().len(), 3);
+    let mut gate = crate::tools::ActionGate::default();
+    let cfg = crate::tools::ExternalAgentsConfig::default();
+    let registry = crate::tools::tests::registry();
+    let request = || crate::tools::AgentRequest {
+        agent: crate::tools::Agent::Orca,
+        task: "检查代码".into(),
+        export_to_desktop: false,
+        model: None,
+        target: None,
+    };
+    let first = gate.register(request(), &cfg, &registry, 100).unwrap();
+    assert_eq!(
+        gate.register_musicdl("晴天".into(), 100).unwrap_err(),
+        "agent_approval_pending"
+    );
+    gate.resolve(&first, false, 101).unwrap();
+    let id = gate.register_musicdl("晴天".into(), 102).unwrap();
+    assert_eq!(
+        gate.register(request(), &cfg, &registry, 102).unwrap_err(),
+        "agent_approval_pending"
+    );
+    assert!(gate.resolve_musicdl(&id, true, 120_102).is_err());
+}
+
+#[tokio::test]
+async fn media_musicdl_rechecks_switches_after_path_detection_before_approval_and_launch() {
+    struct SlowBridge {
+        inner: BridgeMedia,
+        seen: std::sync::atomic::AtomicUsize,
+        pause_on: usize,
+        started: SyncMutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: SyncMutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl MediaBackend for SlowBridge {
+        fn snapshot(&self) -> Result<MediaStatus, &'static str> {
+            self.inner.snapshot()
+        }
+        fn control(&self, action: MediaAction) -> Result<(), &'static str> {
+            self.inner.control(action)
+        }
+        fn detect_players(&self) -> Vec<MediaPlayerDetection> {
+            self.inner.detect_players()
+        }
+        fn open_uri(&self, uri: &str) -> Result<(), &'static str> {
+            self.inner.open_uri(uri)
+        }
+        fn detect_musicdl(&self) -> Option<std::path::PathBuf> {
+            if self.seen.fetch_add(1, Ordering::SeqCst) == self.pause_on {
+                if let Some(tx) = self.started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            self.inner.detect_musicdl()
+        }
+        fn launch_musicdl(
+            &self,
+            exe: &std::path::Path,
+            query: &str,
+            dir: &std::path::Path,
+        ) -> Result<(), &'static str> {
+            self.inner.launch_musicdl(exe, query, dir)
+        }
+    }
+    for pause_on in [0, 1] {
+        for change in [0, 1, 2] {
+            let (started, rx) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let backend = Arc::new(SlowBridge {
+                inner: BridgeMedia::default(),
+                pause_on,
+                seen: std::sync::atomic::AtomicUsize::new(0),
+                started: SyncMutex::new(Some(started)),
+                release: SyncMutex::new(wait),
+            });
+            let mut rt = JarvisRuntime::with_synthetic_media(backend.clone());
+            let dir = crate::tools::tests::fixture_dir();
+            rt.synthetic_song_dirs = vec![dir.clone()];
+            rt.state
+                .write()
+                .await
+                .advanced_settings
+                .media_control
+                .musicdl_bridge_enabled = true;
+            let request = CoreCommand::LaunchMusicdlDownload {
+                query: "晴天".into(),
+            };
+            let command = if pause_on == 0 {
+                request
+            } else {
+                let pending = rt
+                    .handle_command(request)
+                    .await
+                    .unwrap()
+                    .pending_tool_approval
+                    .unwrap();
+                CoreCommand::ResolveToolApproval {
+                    task_id: pending.task_id,
+                    accept: true,
+                }
+            };
+            let worker = rt.clone();
+            let task = tokio::spawn(async move { worker.handle_command(command).await.unwrap() });
+            tokio::time::timeout(Duration::from_secs(3), rx)
+                .await
+                .unwrap()
+                .unwrap();
+            {
+                let mut state = rt.state.write().await;
+                match change {
+                    0 => state.advanced_settings.media_control.enabled = false,
+                    1 => state.advanced_settings.media_control.musicdl_bridge_enabled = false,
+                    _ => state.game_status = attached(),
+                }
+            }
+            release.send(()).unwrap();
+            let status = task.await.unwrap();
+            assert!(status.pending_tool_approval.is_none());
+            assert!(backend.inner.calls.lock().unwrap().is_empty());
+            assert!(!dir.join("musicdl_downloads").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn media_musicdl_sync_receipt_and_cancelled_prompt_are_visible_without_real_io() {
+    let backend = Arc::new(BridgeMedia::default());
+    let mut rt = JarvisRuntime::with_synthetic_media(backend.clone());
+    let dir = crate::tools::tests::fixture_dir();
+    rt.synthetic_song_dirs = vec![dir.clone()];
+    let result = rt
+        .handle_command(CoreCommand::SyncDownloadedSongs)
+        .await
+        .unwrap();
+    assert!(result.recent_qa[0].answer.contains("没有新歌"));
+    std::fs::create_dir_all(dir.join("musicdl_downloads")).unwrap();
+    std::fs::write(dir.join("musicdl_downloads/晴天.mp3"), [1; 512]).unwrap();
+    let result = rt
+        .handle_command(CoreCommand::SyncDownloadedSongs)
+        .await
+        .unwrap();
+    assert!(result.recent_qa[0].answer.contains("新增 1 首"));
+    rt.state
+        .write()
+        .await
+        .advanced_settings
+        .media_control
+        .musicdl_bridge_enabled = true;
+    let pending = rt
+        .handle_command(CoreCommand::LaunchMusicdlDownload {
+            query: "晴天".into(),
+        })
+        .await
+        .unwrap()
+        .pending_tool_approval
+        .unwrap();
+    rt.resolve_tool_approval(&pending.task_id, false)
+        .await
+        .unwrap();
+    rt.state.write().await.running = true;
+    rt.state.write().await.voice_phase = VoicePhase::Listening;
+    let spoken = Arc::new(SyncMutex::new(vec![]));
+    let copy = spoken.clone();
+    rt.agent_speech = Some(Arc::new(move |s| copy.lock().unwrap().push(s)));
+    for _ in 0..5 {
+        rt.tick_media_notices().await;
+    }
+    assert!(
+        spoken
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|s| !s.contains("确认执行"))
+    );
+    assert!(spoken.lock().unwrap().iter().any(|s| s.contains("已取消")));
+    assert!(backend.calls.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -135,6 +135,8 @@ pub struct AgentTask {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingToolApproval {
     #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
     pub export_to_desktop: bool,
     pub task_preview: String,
     pub target: Option<String>,
@@ -365,10 +367,29 @@ impl Entry {
 #[derive(Default)]
 pub struct ActionGate {
     entries: Vec<Entry>,
+    musicdl_pending: Option<PendingToolApproval>,
     #[cfg(test)]
     pub(crate) desktop: Option<PathBuf>,
 }
 impl ActionGate {
+    pub(crate) fn register_musicdl(&mut self, query: String, now: u64) -> Result<String, &'static str> {
+        self.expire(now);
+        if self.pending().is_some() { return Err("agent_approval_pending"); }
+        static NEXT_MUSICDL: AtomicU64 = AtomicU64::new(1);
+        let id = format!("musicdl-{now}-{}", NEXT_MUSICDL.fetch_add(1, Ordering::Relaxed));
+        self.musicdl_pending = Some(PendingToolApproval {
+            kind: Some("musicdl".into()), export_to_desktop: false, task_preview: query,
+            target: None, task_id: id.clone(), agent: Agent::Orca,
+            expires_at_ms: now.saturating_add(TIMEOUT.as_millis() as u64),
+        });
+        Ok(id)
+    }
+    pub(crate) fn resolve_musicdl(&mut self, id: &str, accept: bool, now: u64) -> Result<Option<String>, &'static str> {
+        if !self.musicdl_pending.as_ref().is_some_and(|p| p.task_id == id) { return Err("musicdl_approval_expired"); }
+        let pending = self.musicdl_pending.take().unwrap();
+        if now >= pending.expires_at_ms { return Err("musicdl_approval_expired"); }
+        Ok(accept.then_some(pending.task_preview))
+    }
     pub fn register(
         &mut self,
         mut request: AgentRequest,
@@ -451,10 +472,12 @@ impl ActionGate {
         Ok(id)
     }
     pub fn pending(&self) -> Option<PendingToolApproval> {
+        if let Some(pending) = &self.musicdl_pending { return Some(pending.clone()); }
         self.entries
             .iter()
             .find(|e| e.task.state == TaskState::PendingApproval)
             .map(|e| PendingToolApproval {
+                kind: None,
                 export_to_desktop: e.task.export_to_desktop,
                 task_preview: e.task.task_preview.clone(),
                 target: e.task.target.clone(),
@@ -474,6 +497,10 @@ impl ActionGate {
     }
     pub fn expire(&mut self, now: u64) -> bool {
         let mut changed = false;
+        if self.musicdl_pending.as_ref().is_some_and(|p| now >= p.expires_at_ms) {
+            self.musicdl_pending = None;
+            changed = true;
+        }
         for e in &mut self.entries {
             if e.task.state.active() && now >= e.task.deadline_ms {
                 e.cancelled.store(true, Ordering::Release);
@@ -505,6 +532,10 @@ impl ActionGate {
         Ok(accept)
     }
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
+        if self.musicdl_pending.as_ref().is_some_and(|p| p.task_id == id) {
+            self.musicdl_pending = None;
+            return Ok(());
+        }
         let e = self
             .entries
             .iter_mut()

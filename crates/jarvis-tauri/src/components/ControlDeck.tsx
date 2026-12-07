@@ -21,6 +21,7 @@ import type {
   VoicePhase,
 } from '../types/protocol';
 import { PartnerHall } from './PartnerHall';
+import { ExtensionsPanel } from './ExtensionsPanel';
 import { GameLauncherDialog } from './GameLauncherDialog';
 import { PreFlight } from './PreFlight';
 import { usePreparationChat } from '../services/preparationChat';
@@ -51,6 +52,7 @@ const DECK_TABS = [
   'home',
   'readiness',
   'models',
+  'extensions',
   'subtitle',
   'appearance',
   'safety',
@@ -79,6 +81,7 @@ const TAB_TITLES: Record<DeckTab, string> = {
   roster: '搭档大厅',
   readiness: '启动准备',
   models: '模型与语音',
+  extensions: '扩展与插件',
   subtitle: '电影字幕',
   appearance: '外观',
   safety: '反作弊与安全',
@@ -545,6 +548,11 @@ export function ControlDeck({
             )}
           </button>
 
+          <button type="button" className={`gm-nav-btn ${activeTab === 'extensions' ? 'is-active' : ''}`}
+            aria-current={activeTab === 'extensions' ? 'page' : undefined} onClick={() => setActiveTab('extensions')}>
+            <IconClipboard /><Text className="gm-nav-label">扩展与插件</Text>
+          </button>
+
           <button
             type="button"
             className={`gm-nav-btn ${activeTab === 'subtitle' ? 'is-active' : ''}`}
@@ -653,8 +661,8 @@ export function ControlDeck({
         ) : null}
 
         {status.pending_tool_approval && (
-          <Banner status="warning" container="section" title={status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Orca 委派等待确认（120 秒内有效）'}
-            description={`交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
+          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认（120 秒内有效）' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Orca 委派等待确认（120 秒内有效）'}
+            description={status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
             endContent={<HStack gap={2}>
               <Button label="确认执行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
               <Button label="取消" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: false } }).then(() => {})} />
@@ -1343,8 +1351,7 @@ export function ControlDeck({
 
           {activeTab === 'models' && (
             <ModelsAndVoicePanel
-              onMediaCommand={onMediaCommand}
-              onAgentCommand={onAgentCommand}
+              onOpenExtensions={() => setActiveTab('extensions')}
               status={status}
               bailianSetupPersona={bailianSetupPersona}
               onAudioChange={onAudioChange}
@@ -1361,6 +1368,7 @@ export function ControlDeck({
             />
           )}
 
+          {activeTab === 'extensions' && <ExtensionsPanel status={status} onSaveSettings={onSaveSettings} onMediaCommand={onMediaCommand} onAgentCommand={onAgentCommand} />}
           {activeTab === 'subtitle' && (
             <SubtitleSettingsPanel
               subtitleEnabled={subtitleEnabled}

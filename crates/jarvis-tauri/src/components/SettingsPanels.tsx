@@ -22,8 +22,6 @@ import {
 } from '@astryxdesign/core';
 import { useEffect, useRef, useState } from 'react';
 import { MemorySettingsCard } from './MemorySettingsCard';
-import { ExternalAgentsCard } from './ExternalAgentsCard';
-import { MediaControlCard } from './MediaControlCard';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
 import { isTauri } from '../theme/native';
 import { ABOUT_CONTENT } from '../data/aboutContent';
@@ -463,8 +461,7 @@ export type SaveSettingsHandler = (
 ) => Promise<boolean>;
 
 interface ModelsAndVoicePanelProps {
-  onAgentCommand: (cmd: import('../types/agents').AgentCommand) => Promise<boolean>;
-  onMediaCommand: (cmd: import('../types/media').MediaCommand) => Promise<boolean>;
+  onOpenExtensions: () => void;
   status: SnapshotStatus;
   bailianSetupPersona?: PersonaTone;
   onAudioChange: (next: AudioConfig) => void;
@@ -487,8 +484,7 @@ function enteredKey(raw: string): string | null {
 }
 
 export function ModelsAndVoicePanel({
-  onAgentCommand,
-  onMediaCommand,
+  onOpenExtensions,
   status,
   bailianSetupPersona,
   onAudioChange,
@@ -1142,8 +1138,8 @@ export function ModelsAndVoicePanel({
           </Collapsible>
           <MemorySettingsCard status={status} onAutoChange={(enabled) =>
             onSaveSettings({ ...initialSettings, auto_memory_enabled: enabled }, null, null, null)} />
-          <ExternalAgentsCard status={status} onSaveSettings={onSaveSettings} onCommand={onAgentCommand} />
-          <MediaControlCard status={status} onSaveSettings={onSaveSettings} onCommand={onMediaCommand} />
+          <Text size="sm" type="supporting">官方正版通道、第三方开源扩展（用户自备）及外部 Agent 已移到扩展中心。</Text>
+          <Button label="前往扩展与插件" onClick={onOpenExtensions} />
         </VStack>
       )}
     </VStack>
