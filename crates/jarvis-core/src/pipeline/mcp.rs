@@ -7,6 +7,8 @@ use crate::tools::{
 };
 use tokio_util::sync::CancellationToken;
 
+const MCP_ACTIVITY_DETAIL_LIMIT: usize = 2 * 1024;
+
 impl JarvisRuntime {
     /// Offline harness injection only; no command can select a fake backend in production.
     pub fn with_synthetic_mcp(
@@ -186,7 +188,8 @@ impl JarvisRuntime {
     }
     async fn record_mcp_receipt(&self, question: &str, answer: String) {
         // Deliberately bypass conversation memory/model history and automatic memory extraction.
-        self.push_system_activity(SystemActivityKind::Mcp, answer.lines().next().unwrap_or_default().chars().take(180).collect(), Some(format!("{question}\n{answer}")), None).await;
+        let detail = format!("{question}\n{answer}");
+        self.push_system_activity(SystemActivityKind::Mcp, answer.lines().next().unwrap_or_default().chars().take(180).collect(), Some(crate::tools::truncate_utf8(&detail, MCP_ACTIVITY_DETAIL_LIMIT).to_owned()), None).await;
     }
     pub(super) async fn expire_mcp_approval(&self) {
         let identity = self

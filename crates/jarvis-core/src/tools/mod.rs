@@ -378,6 +378,23 @@ struct Entry {
     exporting: bool,
 }
 impl Entry {
+    fn public_task(&self) -> AgentTask {
+        let mut task = self.task.clone();
+        // Internal summaries may quote untrusted output for the existing notice path.
+        // Snapshots/events expose only local receipts, never that output or a prefix.
+        if task.summary.is_some() {
+            task.summary = Some(if task.error.as_deref() == Some("agent_read_only_permission") {
+                READ_ONLY_GUIDANCE.into()
+            } else if task.output_path.is_some() {
+                task.summary.clone().unwrap()
+            } else if task.state == TaskState::Succeeded {
+                "外部 Agent 已完成（结果未核实）。".into()
+            } else {
+                "外部 Agent 未完成，请检查任务状态。".into()
+            });
+        }
+        task
+    }
     fn live(&self) -> bool {
         self.task.state.active()
             || (self.task.export_to_desktop
@@ -561,14 +578,14 @@ impl ActionGate {
             })
     }
     pub fn tasks(&self) -> Vec<AgentTask> {
-        self.entries.iter().rev().map(|e| e.task.clone()).collect()
+        self.entries.iter().rev().map(Entry::public_task).collect()
     }
-    pub(crate) fn take_activity_tasks(&mut self) -> Vec<(AgentTask, String)> {
+    pub(crate) fn take_activity_tasks(&mut self) -> Vec<AgentTask> {
         self.entries.iter_mut().filter_map(|e| {
             if e.published_activity == Some(e.task.state)
                 || (e.task.state == TaskState::Succeeded && e.task.export_to_desktop && e.task.summary.is_none()) { return None; }
             e.published_activity = Some(e.task.state);
-            Some((e.task.clone(), format!("{}\n{}\n{}", e.task.task_preview, bounded_utf8(&e.output), e.task.output_path.as_deref().unwrap_or_default())))
+            Some(e.public_task())
         }).collect()
     }
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {

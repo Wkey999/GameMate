@@ -158,7 +158,7 @@ impl JarvisRuntime {
         let mut state = self.state.write().await;
         state.agent_revision = state.agent_revision.saturating_add(1);
         state.agent_tasks = gate.tasks();
-        for (task, detail) in gate.take_activity_tasks() {
+        for task in gate.take_activity_tasks() {
             let terminal = !task.state.active();
             let item = SystemActivityItem {
                 id: format!("{}-{:?}", task.id, task.state), timestamp_ms: now_epoch_ms(), kind: SystemActivityKind::Agent,
@@ -166,7 +166,8 @@ impl JarvisRuntime {
                     TaskState::PendingApproval => "等待你确认", TaskState::Running => "任务执行中", TaskState::AwaitingCallback => "等待结果回传",
                     TaskState::Succeeded => "已完成", TaskState::Failed => "失败", TaskState::Cancelled => "已取消", TaskState::Expired => "已过期",
                 })),
-                detail: Some(detail),
+                // Only the bounded user preview and confirmed output path are public.
+                detail: Some(format!("{}\n{}", task.task_preview, task.output_path.as_deref().unwrap_or_default())),
                 action_hint: (task.error.as_deref() == Some("agent_read_only_permission")).then(|| "open_agent_permissions".into()),
             };
             if !terminal || task.summary.is_some() || matches!(task.state, TaskState::Cancelled | TaskState::Expired) {
@@ -589,6 +590,30 @@ fn agent_error_message(code: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn tools_agent_status_excludes_short_and_long_raw_output_but_keeps_notices() {
+        let (rt, _, _) = fixture().await;
+        let sentinel = "RAW_AGENT_SECRET";
+        for state in [TaskState::Succeeded, TaskState::Failed] {
+            for repeats in [1, 2, 100, 1000] {
+                let output = sentinel.repeat(repeats);
+                let mut gate = rt.agent_gate.lock().await;
+                let id = gate.register(AgentRequest { agent: Agent::Codex, task: "检查合成任务".into(), export_to_desktop: false, model: None, target: None }, &crate::tools::ExternalAgentsConfig::default(), &crate::tools::tests::registry(), now_epoch_ms()).unwrap();
+                gate.execution(&id).unwrap();
+                assert!(gate.finish_deferred(&id, ExecutionResult { state, output: output.as_bytes().to_vec() }, now_epoch_ms()));
+                // Public projection must not change the existing internal announcement path.
+                assert!(gate.take_announcement().unwrap().contains(sentinel));
+                drop(gate);
+                rt.publish_agent_state().await;
+                let snapshot = rt.state.read().await;
+                assert!(!serde_json::to_string(&*snapshot).unwrap().contains(sentinel));
+                let activity = snapshot.system_activities.iter().find(|item| item.id.starts_with(&id)).unwrap();
+                assert_eq!(activity.detail.as_deref(), Some("检查合成任务\n"));
+                assert!(activity.summary.contains(if state == TaskState::Succeeded { "已完成" } else { "未完成" }));
+            }
+        }
+    }
+
     #[tokio::test]
     async fn tools_system_activity_bound_legacy_defaults_dedup_and_context_isolation() {
         let (rt, _, _) = fixture().await;

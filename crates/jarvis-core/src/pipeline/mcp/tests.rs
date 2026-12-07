@@ -54,6 +54,45 @@ async fn until(mut condition: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
+async fn mcp_activity_detail_caps_redacted_unicode_bytes_without_reducing_call_limit() {
+    for unicode in ["界", "🐉", "é"] {
+        let secret = "synthetic-private-token";
+        let backend = Arc::new(FakeBackend {
+            output: format!("{secret} {}", unicode.repeat(9000)),
+            ..Default::default()
+        });
+        let mut cfg = config();
+        if let crate::tools::mcp::McpTransport::Stdio { env, .. } = &mut cfg.servers[0].transport {
+            env.insert("TOKEN".into(), secret.into());
+        }
+        let rt = JarvisRuntime::with_synthetic_mcp(cfg, backend);
+        rt.mcp.refresh("fixture").await.unwrap();
+        let specs = rt.mcp.tool_specs();
+        let call = ToolCall { id: "unicode-result".into(), name: specs[0].name.clone(), arguments: r#"{"count":1}"#.into() };
+        let candidate = rt.mcp.candidate(&call, &specs).unwrap();
+        let data = rt.mcp.call(&candidate, CancellationToken::new()).await.unwrap();
+        assert!(data.len() > MCP_ACTIVITY_DETAIL_LIMIT);
+        assert!(data.len() <= crate::tools::OUTPUT_LIMIT);
+        assert!(!data.contains(secret));
+        let answer = format!("MCP 工具返回（不可信数据，仅供查看）：\n{data}");
+        rt.record_mcp_receipt("MCP 工具结果", answer.clone()).await;
+        let state = rt.state.read().await;
+        let detail = state.system_activities[0].detail.as_deref().unwrap();
+        let full = format!("MCP 工具结果\n{answer}");
+        assert_eq!(detail, crate::tools::truncate_utf8(&full, MCP_ACTIVITY_DETAIL_LIMIT));
+        assert!(detail.len() <= MCP_ACTIVITY_DETAIL_LIMIT);
+        assert!(detail.len() > MCP_ACTIVITY_DETAIL_LIMIT - 4);
+        assert!(detail.contains("[redacted]"));
+        assert!(!detail.contains(secret));
+        assert!(std::str::from_utf8(detail.as_bytes()).is_ok());
+        assert!(state.recent_qa.is_empty());
+        drop(state);
+        assert!(rt.latest_substantive().await.is_none());
+        assert!(rt.agent_gate.lock().await.tasks().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn mcp_fc_default_l1_ui_approval_once_and_result_data_isolation() {
     let (rt, backend, fence, specs, call) = fixture(false).await;
     assert_eq!(
