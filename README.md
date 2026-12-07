@@ -8,10 +8,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.6.7**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.7/GameMate-Setup-1.6.7.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.7/SHA256SUMS.txt)
+- 当前版本为 **1.6.8**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.8/GameMate-Setup-1.6.8.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.8/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 1.6.8 更新
+
+- **系统动态直接看正文。** 帮手在后台跑完的结果不再藏在「详情」里，卡片上直接显示正文；本机桌面端走专用的安全通道取回内容，复制一键完成。
+- **保存的文件能安全打开。** 导到桌面的 Markdown 从卡片就能打开，只允许打开程序自己保存过的文件，路径不在白名单内一律拒绝。
 
 ## 1.6.7 更新
 
