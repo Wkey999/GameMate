@@ -1,7 +1,7 @@
 # GameMate 迭代路线图（ROADMAP）
 
 > **更新日期**：2026-12-07  
-> **当前版本**：v1.6.6（v2.0 Stage 1 原生 Function Calling 与 Stage 2 标准 MCP 客户端已落地本地实测，未发布）  
+> **当前版本**：v1.6.7（系统动态分离、外部 Agent 两档权限与傻瓜化扩展页已落地本地实测，未发布）  
 > **定位说明**：本文档汇总 GameMate 接下来的待办路线图（v1.x 收尾 → v2.0 核心大版本 → 中长期储备），与架构红线契约（`PROJECT_SPEC.md`）配合使用；已完成至 v1.6.0 的核心能力仅作极简归档，具体发版顺序按实机反馈动态调整。
 
 ---
@@ -20,7 +20,7 @@
 1. **v2.0-M1 · 统一工具手底座 + 外部 Agent 异步联动桥（已落地 v1.6.1 本地实测，未发布）**
    - **`ToolRegistry + ActionGate`**：在 `jarvis-core` 建统一工具调度与两级审批（L0 只读/播控静默直通；L1 改代码/写文件/发消息需口头或弹窗二次确认）。
    - **`AgentBridgeTool`**：对接 **WorkBuddy（可白嫖免费模型与内置浏览器）/ Orca CLI / 标准 MCP Server** 及白名单本地 CLI；支持语音派单后立刻回执释放通道，后台完成后回调 `jarvis-daemon`（补齐本地 Bearer Token 鉴权），在非 Boss 战间隙语音播报摘要。
-   - **落地现状（v1.6.1 / v1.6.3 / v1.6.5 / v1.6.6）**：v1.6.1 交付 CodeBuddy / Antigravity / Codex 只读异步查证与 Orca 审批派单、`jarvis-daemon` 鉴权回调；v1.6.3（M1.5）补上口语派单识别与 L1 受控桌面 Markdown 导出；v1.6.5（M2.6）补上句内槽位提取、上一轮回复直接「存到桌面」、闭集 JSON 语义路由兜底；v1.6.6 把工具层换成模型原生 Function Calling，并接入官方 `rmcp` 3.12.1 标准 MCP 客户端与 Goose / OpenCode / OpenClaw Harness。真实服务互操作与更多 Agent 适配仍待验证。
+   - **落地现状（v1.6.1 → v1.6.7）**：v1.6.1 交付 CodeBuddy / Antigravity / Codex 只读异步查证与 Orca 审批派单、`jarvis-daemon` 鉴权回调；v1.6.3（M1.5）补口语派单识别与 L1 受控桌面 Markdown 导出；v1.6.5（M2.6）补句内槽位提取、上一轮回复直接「存到桌面」、闭集语义路由兜底；v1.6.6 换成模型原生 Function Calling 并接入官方 `rmcp` 3.12.1 MCP 客户端与 Goose / OpenCode / OpenClaw；v1.6.7 分离系统动态、外部 Agent 权限拆两档、扩展页收成三卡并支持 MCP 配置导入。真实服务互操作与更多 Agent 适配仍待验证。
 2. **v2.0-M2 · 音乐手（QQ 音乐点歌 + 全软件 SMTC 播控）（已落地 v1.6.3 本地实测，未发布）**
    - **`MediaTool` 三级自动路由**：① 本机 `songs/` 歌单优先（0ms / F9 秒断）→ ② 按歌名查 ID 后唤起 QQ 音乐/网易云播放（全屏游戏态走后台网页播歌不切屏）→ ③ 播放后暂停/切歌/调音量全走 **Windows 原生 SMTC**（通吃 QQ 音乐/网易云/Spotify/B站，零逆向）。
    - **落地现状（v1.6.3 / v1.6.4）**：v1.6.3 交付点歌查询与 SMTC 播控、全屏游戏内不切屏策略、受保护游戏态下的深链开关；v1.6.4（M2.5）补上可选 musicdl 下载通道（用户自备 exe、默认关、只写本地歌单）与「扩展与插件（作者推荐）」独立页。三平台深链的实际可用性仍按机型与版本实测。
