@@ -8,10 +8,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.6.5**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.5/GameMate-Setup-1.6.5.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.5/SHA256SUMS.txt)
+- 当前版本为 **1.6.6**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.6/GameMate-Setup-1.6.6.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.6/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 1.6.6 更新
+
+- **工具调用走模型原生 Function Calling（Stage 1）。** 工具选择、参数和审批改成模型直出的结构化调用，不再靠关键字硬匹配；写入类动作仍走审批门，取消与超时能真正打断。
+- **标准 MCP 客户端与更多外部 Agent（Stage 2）。** 接入官方 `rmcp` 3.12.1：可接本机 stdio 或回环 HTTP 的 MCP 服务，工具默认 L1 需确认，只有你显式信任的才 L0 直通；结果按不可信数据处理、最多 16KB，只进本轮回执，不进历史与记忆。另支持 Goose / OpenCode / OpenClaw 等外部 Harness。设置里的扩展页可逐服务器连接、断开并单独授权工具。
 
 ## 1.6.5 更新
 
