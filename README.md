@@ -8,10 +8,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.6.2**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.2/GameMate-Setup-1.6.2.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.2/SHA256SUMS.txt)
+- 当前版本为 **1.6.3**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.3/GameMate-Setup-1.6.3.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.3/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 1.6.3 更新
+
+- **派单更像说话，不再背模板（v2.0-M1.5）。** 口语说「让 CodeBuddy 帮我查一下…」就能派出去，不用念固定句式；只读查证直接走，涉及导出文件这类会先过一次确认。新增 L1 受控桌面导出：把结果整理成 Markdown 存到桌面，落盘前有审批门。
+- **音乐手（v2.0-M2）。** 支持点歌查询与播控：本机歌单优先，其次按歌名唤起 QQ 音乐 / 网易云 / B 站播放，暂停、切歌、调音量走 Windows 原生媒体控制，全屏游戏里也能用，不切屏。
 
 ## 1.6.2 更新
 
