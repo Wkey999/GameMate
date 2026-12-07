@@ -1,6 +1,7 @@
 //! Closed, native tool vocabulary. External output is data, never another command.
 mod process;
 pub mod fc;
+pub mod mcp;
 pub(crate) mod intent;
 pub mod media;
 #[cfg(test)]
@@ -29,19 +30,25 @@ pub enum Agent {
     Antigravity,
     Codex,
     Orca,
+    Goose,
+    Opencode,
+    Openclaw,
 }
 impl Agent {
-    pub const ALL: [Self; 4] = [Self::Codebuddy, Self::Antigravity, Self::Codex, Self::Orca];
+    pub const ALL: [Self; 7] = [Self::Codebuddy, Self::Antigravity, Self::Codex, Self::Orca, Self::Goose, Self::Opencode, Self::Openclaw];
     fn executable(self) -> &'static str {
         match self {
             Self::Codebuddy => "codebuddy",
             Self::Antigravity => "agy",
             Self::Codex => "codex",
             Self::Orca => "orca",
+            Self::Goose => "goose",
+            Self::Opencode => "opencode",
+            Self::Openclaw => "openclaw",
         }
     }
     pub fn approval(self) -> ApprovalLevel {
-        if self == Self::Orca {
+        if matches!(self, Self::Orca | Self::Goose | Self::Opencode | Self::Openclaw) {
             ApprovalLevel::L1
         } else {
             ApprovalLevel::L0
@@ -207,7 +214,7 @@ impl ToolRegistry {
     pub fn from_path(path: &std::ffi::OsStr) -> Self {
         let mut paths = HashMap::new();
         for dir in std::env::split_paths(path).filter(|p| p.is_absolute() && p.is_dir()) {
-            for name in ["codebuddy", "agy", "codex", "orca", "pwsh", "powershell"] {
+            for name in ["codebuddy", "agy", "codex", "orca", "goose", "opencode", "openclaw", "pwsh", "powershell"] {
                 for ext in ["exe", "ps1"] {
                     if matches!(name, "pwsh" | "powershell") && ext != "exe" {
                         continue;
@@ -257,6 +264,10 @@ impl ToolRegistry {
             }
         }
         let args: Vec<String> = match request.agent {
+            Agent::Goose => vec!["run".into(), "--no-session".into(), "--text".into(), request.task.clone()],
+            Agent::Opencode => vec!["run".into(), request.task.clone()],
+            // The official CLI requires a session selector. Pin main explicitly; never deliver externally.
+            Agent::Openclaw => vec!["agent".into(), "--agent".into(), "main".into(), "--message".into(), request.task.clone()],
             Agent::Codebuddy => vec![
                 "-p".into(),
                 request.task.clone(),
@@ -370,6 +381,7 @@ impl Entry {
 /// Callers hold one mutex across every decision. UI and voice use the same transition.
 #[derive(Default)]
 pub struct ActionGate {
+    pub(crate) mcp_pending: Option<(PendingToolApproval, mcp::McpCandidate, String)>,
     entries: Vec<Entry>,
     musicdl_pending: Option<PendingToolApproval>,
     desktop_pending: Option<DesktopPending>,
@@ -382,6 +394,17 @@ struct DesktopPending {
     output: Vec<u8>,
 }
 impl ActionGate {
+    pub(crate) fn register_mcp(&mut self, candidate: mcp::McpCandidate, fence: String, preview: String, now: u64) -> Result<String, &'static str> {
+        self.expire(now);
+        if self.pending().is_some() { return Err("agent_approval_pending"); }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = format!("mcp-tool-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let pending = PendingToolApproval { kind: Some("mcp_tool".into()), markdown_preview: None, export_to_desktop: false,
+            task_preview: preview, target: None, task_id: id.clone(), agent: Agent::Orca, expires_at_ms: now.saturating_add(120_000) };
+        self.mcp_pending = Some((pending,candidate,fence));
+        Ok(id)
+    }
+    pub(crate) fn invalidate_mcp(&mut self) { self.mcp_pending = None; }
     pub(crate) fn register_desktop(&mut self, markdown: &str, scope: String, now: u64) -> Result<String, &'static str> {
         self.expire(now);
         if self.pending().is_some() { return Err("agent_approval_pending"); }
@@ -503,6 +526,7 @@ impl ActionGate {
         Ok(id)
     }
     pub fn pending(&self) -> Option<PendingToolApproval> {
+        if let Some((p,_,_)) = &self.mcp_pending { return Some(p.clone()); }
         if let Some(pending) = &self.desktop_pending { return Some(pending.approval.clone()); }
         if let Some(pending) = &self.musicdl_pending { return Some(pending.clone()); }
         self.entries
@@ -523,6 +547,7 @@ impl ActionGate {
         self.entries.iter().rev().map(|e| e.task.clone()).collect()
     }
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {
+        if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
             return Some(TaskState::PendingApproval);
         }
@@ -533,6 +558,7 @@ impl ActionGate {
     }
     pub fn expire(&mut self, now: u64) -> bool {
         let mut changed = false;
+        if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.mcp_pending = None; changed = true; }
         if self.desktop_pending.as_ref().is_some_and(|p| now >= p.approval.expires_at_ms) {
             self.desktop_pending = None;
             changed = true;
@@ -572,6 +598,7 @@ impl ActionGate {
         Ok(accept)
     }
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
+        if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.mcp_pending = None; return Ok(()); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
             self.desktop_pending = None;
             return Ok(());

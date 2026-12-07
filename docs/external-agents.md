@@ -4,12 +4,17 @@
 
 ## 本机入口
 
-只检测绝对 PATH 目录中的四个固定名字：`codebuddy.exe/.ps1`、`agy.exe/.ps1`、`codex.exe/.ps1`、`orca.exe/.ps1`。检测只检查文件存在，不执行 CLI。不接收可执行路径，不运行 `.cmd/.bat`，不调用 `cmd /c`。
+只检测绝对 PATH 目录中的七个固定名字：`codebuddy.exe/.ps1`、`agy.exe/.ps1`、`codex.exe/.ps1`、`orca.exe/.ps1`、`goose.exe/.ps1`、`opencode.exe/.ps1`、`openclaw.exe/.ps1`。检测只检查文件存在，不执行 CLI（包括 `--version`）。不接收可执行路径，不运行 `.cmd/.bat`，不调用 `cmd /c`。
 
 - CodeBuddy：`-p <task> --output-format text --permission-mode plan --model <model>`，模型默认 `hy4flash-free`。
 - Antigravity：`--print <task> --output-format text --mode plan --sandbox --print-timeout 120s`。
 - Codex：`exec --sandbox read-only -- <task>`。
 - Orca：`orchestration send --to bot:<target> --type handoff --subject "GameMate <task_id>" --body <task>`，默认目标 `龙娘的后端构建`。
+- Goose：`run --no-session --text <task>`，默认 L1；口语别名 Goose / 大鹅。[官方命令说明](https://goose-docs.ai/docs/guides/goose-cli-commands/)。
+- OpenCode：`run <task>`，默认 L1。[官方命令说明](https://opencode.ai/docs/cli/commands/)。
+- OpenClaw：`agent --agent main --message <task>`，默认 L1；口语别名 OpenClaw / 龙虾。固定 `--agent main` 是因为官方命令要求显式会话选择；不追加 `--deliver`，不允许任务文本改变 flags。[官方命令说明](https://docs.openclaw.ai/cli/agent)。
+
+新增三个 Agent 没有在此声明只读沙箱保证，因此每次先审批，权限由用户安装的对应 CLI 决定。它们沿用原有的进程超时、取消、Job 回收、任务历史和结果播报门禁，不走 Orca 回调状态机。
 
 任务始终占一个 argv 值。拒绝空任务、NUL、超过 16KB 或前导横线的任务。模型保持原有字母、数字、点、横线、下划线校验；仅 Orca 机器人目标额外接受中文全角括号 `（` / `）`（U+FF08 / U+FF09），例如 `Gemini（主控）` 作为单个 `bot:Gemini（主控）` 参数传递。模型和目标均拒绝空串、超过 160 UTF-8 字节、前导横线、NUL、空格及半角 shell 特殊字符；目标不接受用户提供的 `bot:` 前缀或附加参数。工具是用户信任的本机安装；只读由上述固定 CLI 模式约束。
 
@@ -21,7 +26,7 @@ Windows PowerShell 5.1 将无 BOM 的脚本按本机 ANSI 编码读取；可信�
 
 ## 审批与结果
 
-`external_agents` 配置缺失时自动采用默认值（enabled=true，preferred_agent=codebuddy）。L0 登记为 Running，Orca 为 L1，登记 PendingApproval；一次只允许一项待审批，默认 120 秒过期。语音和按钮共享 ActionGate；取消、过期和重复决议都不能重新启动。运行和回调同样有 120 秒上限。
+`external_agents` 配置缺失时自动采用默认值（enabled=true，preferred_agent=codebuddy）。L0 登记为 Running；Orca、Goose、OpenCode、OpenClaw 为 L1，登记 PendingApproval；一次只允许一项待审批，默认 120 秒过期。语音和按钮共享 ActionGate（也与 MCP、桌面保存和 musicdl 共享）；取消、过期和重复决议都不能重新启动。运行和回调同样有 120 秒上限。
 
 stdout/stderr 同时排空，共享 16KB 保存预算，非 UTF-8 经有界替换。原始输出仅保存在核心任务条目中，摘要最多 120 字并标明未核实；不写入 QA、长期记忆或后续模型上下文。输出从不解析为工具动作。任务历史为当前进程内最近 64 项，前端显示最近 5 项；重启后旧 ID 不再可回调。
 

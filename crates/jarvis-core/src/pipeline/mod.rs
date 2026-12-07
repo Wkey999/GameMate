@@ -127,6 +127,8 @@ pub struct JarvisRuntime {
     memory_gate: Arc<Mutex<()>>,
     memory_loaded: Arc<AtomicBool>,
     agent_gate: Arc<Mutex<crate::tools::ActionGate>>,
+    mcp: Arc<crate::tools::mcp::McpManager>,
+    mcp_interrupt_epoch: Arc<AtomicU64>,
     agent_registry: Arc<RwLock<crate::tools::ToolRegistry>>,
     agent_executor: Arc<dyn crate::tools::ToolExecutor>,
     media_backend: Arc<dyn crate::tools::media::MediaBackend>,
@@ -280,6 +282,7 @@ mod tools;
 mod media;
 mod desktop;
 mod fc;
+mod mcp;
 
 use qa::*;
 use speech::*;
@@ -336,7 +339,12 @@ impl JarvisRuntime {
         let local_asr = if synthetic { LocalAsrStatus::default() } else { local_asr_status(&persisted.advanced_settings.api.asr_mode) };
         let bailian_voice_personas = if synthetic { Vec::new() } else {
             crate::audio::bailian::ready_personas(&persisted.advanced_settings.api) };
+        let mcp = Arc::new(crate::tools::mcp::McpManager::new(persisted.advanced_settings.mcp.clone(),
+            if synthetic { Arc::new(crate::tools::mcp::UnavailableMcpBackend) } else { Arc::new(crate::tools::mcp::OfficialMcpBackend) }));
+        persisted.advanced_settings.mcp = persisted.advanced_settings.mcp.redacted();
         let mut initial = SnapshotStatus {
+            mcp_statuses: mcp.statuses(),
+            mcp_revision: 0,
             media_status: Default::default(),
             agent_revision: 0,
             agent_detections: Vec::new(),
@@ -424,6 +432,8 @@ impl JarvisRuntime {
             memory_gate: Arc::new(Mutex::new(())),
             memory_loaded: Arc::new(AtomicBool::new(false)),
             agent_gate: Arc::new(Mutex::new(crate::tools::ActionGate::default())),
+            mcp,
+            mcp_interrupt_epoch: Arc::new(AtomicU64::new(0)),
             agent_registry: Arc::new(RwLock::new(crate::tools::ToolRegistry::default())),
             agent_executor: Arc::new(crate::tools::NativeExecutor),
             media_backend: if synthetic { Arc::new(crate::tools::media::UnavailableMediaBackend) }
@@ -517,6 +527,22 @@ impl JarvisRuntime {
 
     pub async fn handle_command(&self, cmd: CoreCommand) -> Result<SnapshotStatus, &'static str> {
         let snapshot = match cmd {
+            CoreCommand::RefreshMcpServers => {
+                self.start_mcp_refresh(self.mcp.config().servers.into_iter().filter(|s| s.enabled).map(|s| s.id).collect()).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::RefreshMcpServer {server_id} => {
+                if !self.mcp.config().servers.iter().any(|s| s.id == server_id) { return Err("mcp_unknown_server"); }
+                self.start_mcp_refresh(vec![server_id]).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::DisconnectMcpServer {server_id} => {
+                self.mcp.disconnect(&server_id);
+                self.agent_gate.lock().await.invalidate_mcp();
+                self.publish_agent_state().await;
+                self.publish_mcp_state().await;
+                self.state.read().await.clone()
+            }
             CoreCommand::LaunchMusicdlDownload { query } => {
                 self.run_media_request(media::MediaRequest::Download(query), "扩展下载请求").await;
                 self.state.read().await.clone()
@@ -606,6 +632,9 @@ impl JarvisRuntime {
                 guard.clone()
             }
             CoreCommand::StopSession => {
+                self.mcp.disconnect_all();
+                self.agent_gate.lock().await.invalidate_mcp();
+                self.publish_mcp_state().await;
                 let mut session_slot = self.asr_session.lock().await;
                 if let Some(session) = session_slot.take() {
                     session.stop();
@@ -698,6 +727,8 @@ impl JarvisRuntime {
                 bailian_voice_map_json,
             } => {
                 settings.external_agents.validate()?;
+                settings.mcp = settings.mcp.preserving_auth(&self.mcp.config());
+                settings.mcp.validate()?;
                 normalize_fish_preset_overrides(&mut settings.api.character_voice_overrides);
                 if settings.api.tts_provider == crate::audio::bailian::PROVIDER
                     && (bailian_voice_map_json.is_some()
@@ -768,6 +799,8 @@ impl JarvisRuntime {
                 settings.player_preferences = guard.advanced_settings.player_preferences.clone();
                 save_config(&guard.audio_config, &guard.persona_config, &settings)
                     .map_err(|err| command_failure("settings_write_failed", err))?;
+                let mcp_changed = self.mcp.configure(settings.mcp.clone());
+                settings.mcp = settings.mcp.redacted();
                 let old_mode = &guard.advanced_settings.api.asr_mode;
                 let new_mode = &settings.api.asr_mode;
                 if old_mode != new_mode {
@@ -793,6 +826,13 @@ impl JarvisRuntime {
                 guard.prewarm_total_count = total;
                 guard.env_health = compute_environment_health(&guard);
                 self.emit_diagnostics(&guard);
+                if mcp_changed {
+                    drop(guard);
+                    self.agent_gate.lock().await.invalidate_mcp();
+                    self.publish_agent_state().await;
+                    self.publish_mcp_state().await;
+                    guard = self.state.write().await;
+                }
                 if !guard.advanced_settings.external_agents.enabled {
                     drop(guard);
                     self.agent_gate.lock().await.cancel_all();
@@ -963,6 +1003,7 @@ impl JarvisRuntime {
                 drop(memory);
                 drop(guard);
                 self.agent_gate.lock().await.invalidate_desktop();
+                self.agent_gate.lock().await.invalidate_mcp();
                 self.publish_agent_state().await;
                 self.finish_speech_interrupt().await;
                 self.state.read().await.clone()
@@ -1433,10 +1474,15 @@ impl JarvisRuntime {
 
     async fn interrupt_active_speech(&self) {
         self.cancel_active_reply();
+        // F9 must never queue behind an approval/tool lock. The atomic epoch already
+        // fences execution; publication may follow once a contended gate is released.
+        let runtime = self.clone();
+        tokio::spawn(async move { runtime.expire_mcp_approval().await; });
         self.finish_speech_interrupt().await;
     }
 
     fn cancel_active_reply(&self) {
+        self.mcp_interrupt_epoch.fetch_add(1, Ordering::SeqCst);
         self.speech_generation.fetch_add(1, Ordering::SeqCst);
         self.proactive_speech_generation.store(0, Ordering::Release);
         self.mic_flags

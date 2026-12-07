@@ -496,6 +496,8 @@ impl Default for SaveIntegrationConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdvancedSettings {
     #[serde(default)]
+    pub mcp: crate::tools::mcp::McpConfig,
+    #[serde(default)]
     pub media_control: MediaControlConfig,
     #[serde(default)]
     pub external_agents: crate::tools::ExternalAgentsConfig,
@@ -514,6 +516,7 @@ fn default_auto_memory_enabled() -> bool {
 impl Default for AdvancedSettings {
     fn default() -> Self {
         Self {
+            mcp: crate::tools::mcp::McpConfig::default(),
             api: ApiProviderConfig::default(),
             media_control: MediaControlConfig::default(),
             external_agents: crate::tools::ExternalAgentsConfig::default(),
@@ -649,6 +652,10 @@ pub struct MemorySuggestion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotStatus {
     #[serde(default)]
+    pub mcp_statuses: Vec<crate::tools::mcp::McpServerStatus>,
+    #[serde(default)]
+    pub mcp_revision: u64,
+    #[serde(default)]
     pub media_status: MediaStatus,
     #[serde(default)]
     pub agent_revision: u64,
@@ -727,6 +734,9 @@ pub struct PersonaVoicePreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
 pub enum CoreCommand {
+    RefreshMcpServers,
+    RefreshMcpServer { server_id: String },
+    DisconnectMcpServer { server_id: String },
     MediaControl { action: MediaAction },
     PlayExternalSong { query: String, platform: Option<MediaPlatform> },
     RefreshMediaStatus,
@@ -809,6 +819,7 @@ pub enum CoreCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
+    McpStatusChanged { revision: u64, statuses: Vec<crate::tools::mcp::McpServerStatus> },
     MediaStatusChanged(MediaStatus),
     AgentTasksChanged {
         revision: u64,

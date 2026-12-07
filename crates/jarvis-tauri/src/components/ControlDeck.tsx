@@ -104,6 +104,7 @@ const QA_FAILURE_LABELS: Record<QaFailure, string> = {
 
 interface ControlDeckProps {
   onAgentCommand: (cmd: import('../types/agents').AgentCommand) => Promise<boolean>;
+  onMcpCommand: (cmd: import('../types/mcp').McpCommand) => Promise<boolean>;
   onMediaCommand: (cmd: import('../types/media').MediaCommand) => Promise<boolean>;
   status: SnapshotStatus;
   trayNotice: string | null;
@@ -238,6 +239,7 @@ function summarizeGameStatus(gameStatus: GameAttachStatus): {
 
 export function ControlDeck({
   onAgentCommand,
+  onMcpCommand,
   onMediaCommand,
   status,
   trayNotice,
@@ -661,8 +663,8 @@ export function ControlDeck({
         ) : null}
 
         {status.pending_tool_approval && (
-          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认（120 秒内有效）' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Orca 委派等待确认（120 秒内有效）'}
-            description={status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
+          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'mcp_tool' ? 'MCP 工具等待确认（120 秒内有效）' : status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认（120 秒内有效）' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Agent 委派等待确认（120 秒内有效）'}
+            description={status.pending_tool_approval.kind === 'mcp_tool' ? `${status.pending_tool_approval.task_preview}。确认后调用一次；可以说「确认执行」或「取消」。` : status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件；' : ''}可以说「确认执行」或「取消」。`}
             collapsible={false}
             endContent={<HStack gap={2}>
               <Button label="确认执行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
@@ -1371,7 +1373,7 @@ export function ControlDeck({
             />
           )}
 
-          {activeTab === 'extensions' && <ExtensionsPanel status={status} onSaveSettings={onSaveSettings} onMediaCommand={onMediaCommand} onAgentCommand={onAgentCommand} />}
+          {activeTab === 'extensions' && <ExtensionsPanel status={status} onSaveSettings={onSaveSettings} onMediaCommand={onMediaCommand} onAgentCommand={onAgentCommand} onMcpCommand={onMcpCommand} />}
           {activeTab === 'subtitle' && (
             <SubtitleSettingsPanel
               subtitleEnabled={subtitleEnabled}

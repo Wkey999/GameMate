@@ -4,7 +4,7 @@ pub(super) fn substantive(record: &QaEvidenceRecord) -> bool {
     !record.answer.trim().is_empty()
         && record.failure.is_none()
         && !record.refused
-        && !["agent-", "media-", "song-", "system-"]
+        && !["agent-", "media-", "song-", "system-", "mcp-"]
             .iter()
             .any(|prefix| record.id.starts_with(prefix))
         && !record

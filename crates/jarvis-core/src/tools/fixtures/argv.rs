@@ -3,6 +3,11 @@ use std::{io::Write, time::Duration};
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some(mode @ ("run" | "agent")) => {
+            for arg in std::iter::once(mode.to_owned()).chain(args) {
+                println!("{}", arg.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+        }
         Some("echo") => {
             for arg in args {
                 println!(

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
 import { DEFAULT_EXTERNAL_AGENTS } from '../types/agents';
+import { DEFAULT_MCP } from '../types/mcp';
 import { DEFAULT_MEDIA_CONFIG, EMPTY_MEDIA_STATUS } from '../types/media';
 import type { Agent, AgentTask } from '../types/agents';
 import type {
@@ -18,6 +19,7 @@ import type {
 } from '../types/protocol';
 
 const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
+  mcp_statuses: [], mcp_revision: 0,
   media_status: structuredClone(EMPTY_MEDIA_STATUS),
   running: false,
   game_status: 'no_game',
@@ -46,6 +48,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     death_tease_cooldown_secs: 300,
   },
   advanced_settings: {
+    mcp: structuredClone(DEFAULT_MCP),
     media_control: { ...DEFAULT_MEDIA_CONFIG },
     external_agents: { ...DEFAULT_EXTERNAL_AGENTS },
     auto_memory_enabled: true,
@@ -99,6 +102,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
 };
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
+let previewReceiptSequence = 0;
 // Preview remembers only configured status, never the submitted secret.
 const previewTtsKeyProviders = new Set<string>();
 const previewChatKeys = new Set<string>();
@@ -342,12 +346,28 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state) && now >= task.deadline_ms) task.state = 'expired';
   }
   const refreshApproval = () => {
-    if (browserPreviewState.pending_tool_approval?.kind === 'desktop_save') return;
+    if (['desktop_save', 'mcp_tool'].includes(browserPreviewState.pending_tool_approval?.kind ?? '')) return;
     const pending = tasks.find((task) => task.state === 'pending_approval');
     browserPreviewState.pending_tool_approval = pending ? { task_id: pending.id, agent: pending.agent, expires_at_ms: pending.deadline_ms, task_preview: pending.task_preview, target: pending.target, export_to_desktop: pending.export_to_desktop } : null;
   };
   refreshApproval();
   switch (cmd.cmd) {
+    case 'refresh_mcp_servers':
+    case 'refresh_mcp_server':
+    case 'disconnect_mcp_server': {
+      // Pure browser fixtures: even a configured public URL never causes fetch/process work.
+      const config = browserPreviewState.advanced_settings.mcp ?? DEFAULT_MCP;
+      browserPreviewState.mcp_statuses = config.servers.map((s) => {
+        const old = browserPreviewState.mcp_statuses?.find((o) => o.id === s.id);
+        const selected = cmd.cmd === 'refresh_mcp_servers' || cmd.payload.server_id === s.id;
+        const connected = config.enabled && s.enabled && (selected ? cmd.cmd !== 'disconnect_mcp_server' : old?.connected ?? false);
+        return { id: s.id, name: s.name, enabled: config.enabled && s.enabled, transport_kind: s.transport.kind, connected,
+          tools: connected ? [{ name: 'fixture_read_status', description: '浏览器合成工具，不访问网络或进程。', trusted_l0: s.trusted_l0_tools.includes('fixture_read_status') }] : [], last_error: null };
+      });
+      browserPreviewState.mcp_revision = (browserPreviewState.mcp_revision ?? 0) + 1;
+      if (browserPreviewState.pending_tool_approval?.kind === 'mcp_tool') browserPreviewState.pending_tool_approval = null;
+      break;
+    }
     case 'media_control':
     case 'play_external_song':
     case 'refresh_media_status':
@@ -357,20 +377,20 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       // Browser fixture is deliberately disconnected from native SMTC, registry and URI launch.
       browserPreviewState.media_status = structuredClone(EMPTY_MEDIA_STATUS);
       browserPreviewState.recent_qa.unshift({
-        id: `media-receipt-preview-${now}`, timestamp_ms: now, question: '媒体播控预览',
+        id: `media-receipt-preview-${now}-${++previewReceiptSequence}`, timestamp_ms: now, question: '媒体播控预览',
         answer: '浏览器预览：操作已模拟；未检测本机、访问网络、启动终端、导入音频或控制真实播放器。',
         screenshot_thumb_path: null, evidence_sources: ['浏览器本地预览'], first_token_ms: 0, refused: false,
       });
       browserPreviewState.recent_qa = browserPreviewState.recent_qa.slice(0, 20);
       break;
     case 'detect_external_agents':
-      browserPreviewState.agent_detections = (['codebuddy', 'antigravity', 'codex', 'orca'] as Agent[]).map((agent) => ({ agent, available: true }));
+      browserPreviewState.agent_detections = (['codebuddy', 'antigravity', 'codex', 'orca', 'goose', 'opencode', 'openclaw'] as Agent[]).map((agent) => ({ agent, available: true }));
       break;
     case 'dispatch_external_agent': {
       if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';
       if (!cmd.payload.task.trim() || cmd.payload.task.trimStart().startsWith('-')) throw 'agent_invalid_task';
       const desktopExport = cmd.payload.export_to_desktop || /写到桌面|写入桌面|保存到桌面|存到桌面|放到桌面|导出到桌面|桌面上|在桌面给我写|在桌面写|桌面给我写|桌面写一份|存桌面|生成桌面文档|桌面文件/.test(cmd.payload.task.replace(/\s/g, ''));
-      const needsApproval = desktopExport || cmd.payload.agent === 'orca';
+      const needsApproval = desktopExport || ['orca', 'goose', 'opencode', 'openclaw'].includes(cmd.payload.agent);
       if (needsApproval && browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
       const task: AgentTask = { id: `preview-agent-${now}-${tasks.length}`, agent: cmd.payload.agent,
         task_preview: cmd.payload.task.slice(0, 240), target: cmd.payload.agent === 'orca' ? cmd.payload.target ?? browserPreviewState.advanced_settings.external_agents.orca_default_target : null,
@@ -383,6 +403,13 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     }
     case 'resolve_tool_approval': {
       const approval = browserPreviewState.pending_tool_approval;
+      if (approval?.kind === 'mcp_tool' && approval.task_id === cmd.payload.task_id) {
+        browserPreviewState.pending_tool_approval = null;
+        browserPreviewState.recent_qa.unshift({ id: `mcp-receipt-preview-${now}`, timestamp_ms: now, question: 'MCP 工具审批',
+          answer: cmd.payload.accept ? '浏览器预览：已模拟调用，未产生真实网络或进程。' : '已取消 MCP 工具调用。',
+          screenshot_thumb_path: null, evidence_sources: ['MCP 不可信数据本地回执'], first_token_ms: 0, refused: false });
+        break;
+      }
       if (approval?.kind === 'desktop_save' && approval.task_id === cmd.payload.task_id) {
         browserPreviewState.pending_tool_approval = null;
         browserPreviewState.recent_qa.unshift({ id: `agent-receipt-preview-${now}`, timestamp_ms: now, question: '保存已有回答审批',
@@ -412,6 +439,9 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       };
       break;
     case 'stop_session':
+      browserPreviewState.mcp_statuses = browserPreviewState.mcp_statuses?.map((s) => ({ ...s, connected: false, tools: [] }));
+      browserPreviewState.mcp_revision = (browserPreviewState.mcp_revision ?? 0) + 1;
+      if (browserPreviewState.pending_tool_approval?.kind === 'mcp_tool') browserPreviewState.pending_tool_approval = null;
       browserPreviewState = {
         ...browserPreviewState,
         running: false,
@@ -443,6 +473,13 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       };
       break;
     case 'update_advanced_settings': {
+      const mcp = structuredClone(cmd.payload.settings.mcp ?? DEFAULT_MCP);
+      for (const server of mcp.servers) { if (server.transport.kind === 'stdio') delete server.transport.env; else delete server.transport.headers; }
+      if (JSON.stringify(mcp) !== JSON.stringify(browserPreviewState.advanced_settings.mcp)) {
+        browserPreviewState.mcp_statuses = mcp.servers.map((s) => ({ id:s.id,name:s.name,enabled:mcp.enabled && s.enabled,transport_kind:s.transport.kind,connected:false,tools:[],last_error:null }));
+        browserPreviewState.mcp_revision = (browserPreviewState.mcp_revision ?? 0) + 1;
+        if (browserPreviewState.pending_tool_approval?.kind === 'mcp_tool') browserPreviewState.pending_tool_approval = null;
+      }
       const agents = { ...DEFAULT_EXTERNAL_AGENTS, ...cmd.payload.settings.external_agents };
       const option = (value: string, allowed: RegExp) => Boolean(value) && new TextEncoder().encode(value).length <= 160 && !value.startsWith('-') && allowed.test(value);
       if (!option(agents.codebuddy_model, /^[\p{L}\p{N}._-]+$/u) || !option(agents.orca_default_target, /^[\p{L}\p{N}._（）-]+$/u)) throw 'agent_invalid_option';
@@ -466,6 +503,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
           ...cmd.payload.settings,
           media_control: { ...DEFAULT_MEDIA_CONFIG, ...cmd.payload.settings.media_control },
           external_agents: agents,
+          mcp,
           player_preferences: browserPreviewState.advanced_settings.player_preferences,
           api: {
             ...cmd.payload.settings.api,
@@ -483,6 +521,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       break;
     }
     case 'interrupt_speech':
+      if (browserPreviewState.pending_tool_approval?.kind === 'mcp_tool') browserPreviewState.pending_tool_approval = null;
       browserPreviewState = {
         ...browserPreviewState,
         voice_phase: browserPreviewState.running ? 'listening' : 'idle',
@@ -514,7 +553,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         conversation_turns: Math.min(records.length, 4),
         conversation_archives: previewArchives.map(({ id, title, updated_at_ms }) => ({ id, title, updated_at_ms })),
         memory_suggestion: null,
-        pending_tool_approval: browserPreviewState.pending_tool_approval?.kind === 'desktop_save' ? null : browserPreviewState.pending_tool_approval,
+        pending_tool_approval: ['desktop_save', 'mcp_tool'].includes(browserPreviewState.pending_tool_approval?.kind ?? '') ? null : browserPreviewState.pending_tool_approval,
         recent_qa: records,
       };
       break;
@@ -540,8 +579,22 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       };
       break;
     case 'ask_text_question':
+      if (cmd.payload.question.trim() === 'MCP 读取测试状态') {
+        const server = browserPreviewState.mcp_statuses?.find((s) => s.enabled && s.connected);
+        const tool = server?.tools[0];
+        if (server && tool?.trusted_l0) {
+          browserPreviewState.recent_qa.unshift({ id: `mcp-receipt-preview-${now}`, timestamp_ms: now, question: cmd.payload.question,
+            answer: '浏览器预览：已模拟 L0 调用，未产生真实网络或进程。', screenshot_thumb_path: null, evidence_sources: ['MCP 不可信数据本地回执'], first_token_ms: 0, refused: false });
+          break;
+        }
+        if (server && tool && !browserPreviewState.pending_tool_approval) browserPreviewState.pending_tool_approval = {
+          kind: 'mcp_tool', task_id: `mcp-tool-preview-${now}`, agent: 'orca', expires_at_ms: now + 120000,
+          task_preview: `${server.name} · ${tool.name}({})（浏览器合成数据）`, target: null,
+        };
+        break;
+      }
       if (/桌面/.test(cmd.payload.question) && /写|保存|存|导出/.test(cmd.payload.question) && !/[“”「」‘’"'?？]|怎么|为什么|能不能|他说|什么意思|吗|呢/.test(cmd.payload.question)) {
-        const previous = browserPreviewState.recent_qa.find((record) => record.answer.trim() && !record.refused && !record.failure && !/^(agent-|media-|system-)/.test(record.id));
+        const previous = browserPreviewState.recent_qa.find((record) => record.answer.trim() && !record.refused && !record.failure && !/^(agent-|media-|system-|mcp-)/.test(record.id));
         if (previous && !browserPreviewState.pending_tool_approval) browserPreviewState.pending_tool_approval = {
           kind: 'desktop_save', markdown_preview: previous.answer, export_to_desktop: true, task_id: `desktop-save-preview-${now}`, agent: 'codebuddy',
           expires_at_ms: now + 120000, task_preview: '保存已预览的上一轮回答，不生成新内容（浏览器模拟）', target: null,

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolSource {
     Builtin,
-    Mcp { server_id: String },
+    Mcp { server_id: String, epoch: u64 },
 }
 #[derive(Debug, Clone)]
 pub struct ToolSpec {
@@ -67,7 +67,7 @@ pub fn builtin_tool_specs(
         add(
             "delegate_external_agent",
             "Delegate an explicit task. Orca and desktop export always require local L1 approval.",
-            json!({"agent":{"type":"string","enum":["codebuddy","antigravity","codex","orca"]},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
+            json!({"agent":{"type":"string","enum":["codebuddy","antigravity","codex","orca","goose","opencode","openclaw"]},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
             json!(["agent", "task"]),
             ApprovalLevel::L0,
         );

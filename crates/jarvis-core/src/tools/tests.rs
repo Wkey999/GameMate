@@ -13,7 +13,7 @@ pub(crate) fn fixture_dir() -> PathBuf {
 }
 pub(crate) fn registry() -> ToolRegistry {
     let dir = fixture_dir();
-    for name in ["codebuddy", "agy", "codex", "orca", "pwsh"] {
+    for name in ["codebuddy", "agy", "codex", "orca", "goose", "opencode", "openclaw", "pwsh"] {
         std::fs::write(dir.join(format!("{name}.exe")), []).unwrap();
     }
     ToolRegistry::from_path(&std::env::join_paths([&dir]).unwrap())
@@ -75,6 +75,9 @@ fn preset_argv_is_closed_and_task_is_exactly_one_value() {
                 assert_eq!(invocation.args[3], "bot:龙娘的后端构建");
                 assert_eq!(invocation.args[7], "GameMate fixture-id");
             }
+            Agent::Goose => assert_eq!(invocation.args,["run", "--no-session", "--text", task]),
+            Agent::Opencode => assert_eq!(invocation.args,["run", task]),
+            Agent::Openclaw => assert_eq!(invocation.args,["agent", "--agent", "main", "--message", task]),
         }
         for bad in ["--help", " \n--dangerously-bypass", "\0"] {
             req.task = bad.into();
@@ -452,6 +455,27 @@ fn child_exe() -> &'static Path {
         path
     })
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn mcp_new_agent_harness_path_l1_and_literal_argv() {
+    let dir=fixture_dir();
+    for agent in [Agent::Goose,Agent::Opencode,Agent::Openclaw] {
+        std::fs::copy(child_exe(),dir.join(format!("{}.exe",agent.executable()))).unwrap();
+    }
+    let registry=ToolRegistry::from_path(&std::env::join_paths([&dir]).unwrap());
+    let task="检查 Synthetic 中文 \"quoted\" $env:X; $(exit 9) & | --deliver --agent evil";
+    for agent in [Agent::Goose,Agent::Opencode,Agent::Openclaw] {
+        assert!(registry.statuses().iter().any(|s|s.agent==agent&&s.available));
+        let mut gate=ActionGate::default();let req=AgentRequest{agent,task:task.into(),export_to_desktop:false,model:None,target:None};
+        let id=gate.register(req,&ExternalAgentsConfig::default(),&registry,0).unwrap();
+        assert_eq!(gate.tasks()[0].approval,ApprovalLevel::L1);assert!(gate.execution(&id).is_none());gate.resolve(&id,true,1).unwrap();
+        let (invocation,cancelled)=gate.execution(&id).unwrap();assert_eq!(invocation.args.iter().filter(|s|*s==task).count(),1);
+        let expected=hex_args(&invocation.args);let result=NativeExecutor.execute(invocation,cancelled,Duration::from_secs(10)).await;
+        assert_eq!(result.state,TaskState::Succeeded);assert_eq!(String::from_utf8(result.output).unwrap().lines().collect::<Vec<_>>(),expected);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
 fn hex_args(args: &[String]) -> Vec<String> {
     args.iter()
         .map(|arg| arg.as_bytes().iter().map(|b| format!("{b:02x}")).collect())
@@ -744,7 +768,7 @@ fn desktop_export_l1_exact_bytes_collision_errors_and_duplicate_completion() {
                 .contains(Path::new(path).file_name().unwrap().to_str().unwrap())
         );
     }
-    assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 4);
+    assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), Agent::ALL.len());
     assert_eq!(
         std::fs::read(desktop.join("GameMate-整理-19700101-000000.md")).unwrap(),
         output.as_bytes()

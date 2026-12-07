@@ -436,6 +436,7 @@ mod tests {
     }
 }
 impl FcFence {
+    pub(super) fn approval_identity(&self, interrupt: u64) -> String { serde_json::to_string(&(interrupt,self.revision,&self.game,&self.scope)).unwrap_or_default() }
     pub(super) fn new(status: &SnapshotStatus, generation: u64) -> Self {
         Self {
             generation,
@@ -517,7 +518,13 @@ impl JarvisRuntime {
             .filter(|s| available.iter().any(|a| a.name == s.name))
             .cloned()
             .collect::<Vec<_>>();
-        let Some(call) = first_legal_call(calls, &allowed) else {
+        let mut ids = std::collections::HashSet::new();
+        let mut legal = None;
+        for proposal in calls.iter().filter(|p| ids.insert(&p.id)) {
+            if let Some(call) = first_legal_call(std::slice::from_ref(proposal), &allowed) { legal = Some(call); break; }
+            if let Some(candidate) = self.mcp.candidate(proposal, exposed) { return self.propose_mcp(candidate,fence).await; }
+        }
+        let Some(call) = legal else {
             return FcDispatch::Invalid;
         };
         // A model cannot demote a protected request into a different L0 action.
@@ -571,6 +578,7 @@ impl JarvisRuntime {
                     .await;
             }
             BuiltinCall::Delegate(mut request) => {
+                if tools::delegation(original).is_some_and(|expected| expected.agent != request.agent) { return FcDispatch::Invalid; }
                 if (lower.contains("orca")
                     || ["龙娘", "奥卡", "欧卡"]
                         .iter()

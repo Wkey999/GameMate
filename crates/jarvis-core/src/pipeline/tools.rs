@@ -32,6 +32,8 @@ pub(super) fn delegation(text: &str) -> Option<AgentRequest> {
         ("反重力", Agent::Antigravity), ("agy", Agent::Antigravity),
         ("codex", Agent::Codex), ("考克斯", Agent::Codex), ("科德克斯", Agent::Codex),
         ("orca", Agent::Orca), ("奥卡", Agent::Orca), ("欧卡", Agent::Orca), ("龙娘", Agent::Orca),
+        ("goose", Agent::Goose), ("大鹅", Agent::Goose), ("opencode", Agent::Opencode),
+        ("openclaw", Agent::Openclaw), ("龙虾", Agent::Openclaw),
     ].into_iter().find_map(|(alias, agent)| {
         rest.get(..alias.len()).filter(|value| value.eq_ignore_ascii_case(alias))
             .map(|_| (agent, alias.chars().count()))
@@ -103,6 +105,7 @@ pub(super) fn task_with_context(task: &str, records: &[QaEvidenceRecord]) -> Str
             || record.answer.trim().is_empty()
             || record.failure.is_some()
             || record.id.starts_with("agent-")
+            || record.id.starts_with("mcp-")
             || record
                 .evidence_sources
                 .iter()
@@ -259,6 +262,7 @@ impl JarvisRuntime {
         id: &str,
         accept: bool,
     ) -> Result<(), &'static str> {
+        if id.starts_with("mcp-tool-") { return self.resolve_mcp_approval(id, accept).await; }
         if id.starts_with("desktop-save-") {
             let was_pending = self.agent_gate.lock().await.pending().is_some_and(|p| p.task_id == id);
             let scope = self.desktop_scope().await;
@@ -460,6 +464,8 @@ impl JarvisRuntime {
         self.start_agent_ticks();
     }
     pub(super) async fn tick_agents(&self) {
+        self.publish_mcp_state().await;
+        self.expire_mcp_approval().await;
         let enabled = self
             .state
             .read()

@@ -17,6 +17,8 @@ pub struct PersistedConfig {
     pub audio_config: AudioConfig,
     pub persona_config: PersonaConfig,
     pub advanced_settings: AdvancedSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp_auth_dpapi: Option<Vec<u8>>,
     #[serde(default)]
     legacy_asr_endpoint: Option<String>,
     #[serde(default)]
@@ -135,9 +137,15 @@ fn read_config() -> PersistedConfig {
 }
 
 fn read_config_at(path: &Path) -> PersistedConfig {
-    fs::read_to_string(path).ok()
+    let mut cfg = fs::read_to_string(path).ok()
         .and_then(|raw| serde_json::from_str::<PersistedConfig>(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(secret) = cfg.mcp_auth_dpapi.as_ref()
+        .and_then(|cipher| dpapi_decrypt_bytes(cipher).ok())
+        .and_then(|plain| serde_json::from_slice::<crate::tools::mcp::McpConfig>(&plain).ok()) {
+        cfg.advanced_settings.mcp = cfg.advanced_settings.mcp.preserving_auth(&secret);
+    }
+    cfg
 }
 
 fn legacy_asr_endpoint(config: &PersistedConfig) -> &str {
@@ -187,10 +195,21 @@ pub fn save_config(
     refresh_api_key_status(&mut sanitized_advanced.api);
 
     let previous = read_config();
+    if previous.mcp_auth_dpapi.as_ref().is_some_and(|cipher| dpapi_decrypt_bytes(cipher).is_err()) {
+        return Err("mcp_auth_read_failed".into());
+    }
+    sanitized_advanced.mcp = sanitized_advanced.mcp.preserving_auth(&previous.advanced_settings.mcp);
+    sanitized_advanced.mcp.validate().map_err(str::to_owned)?;
+    let mcp_auth_dpapi = if sanitized_advanced.mcp.sensitive_values().is_empty() { None } else {
+        let plain = serde_json::to_vec(&sanitized_advanced.mcp).map_err(|_| "mcp_auth_encode_failed")?;
+        Some(dpapi_encrypt_bytes(&plain).map_err(|_| "mcp_auth_write_failed")?)
+    };
+    sanitized_advanced.mcp = sanitized_advanced.mcp.redacted();
     let payload = PersistedConfig {
         audio_config: audio.clone(),
         persona_config: persona.clone(),
         advanced_settings: sanitized_advanced,
+        mcp_auth_dpapi,
         legacy_asr_endpoint: Some(legacy_asr_endpoint(&previous).to_string()),
         legacy_openai_tts_endpoint: Some(legacy_openai_tts_endpoint(&previous).unwrap_or("").to_string()),
     };
@@ -557,6 +576,22 @@ pub fn dpapi_decrypt_bytes(cipher: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_credentials_atomic_dpapi_roundtrip_redacted_edit_and_target_change() {
+        let mut settings=AdvancedSettings::default();
+        settings.mcp=crate::tools::mcp::tests::config();
+        settings.mcp.servers[0].transport=crate::tools::mcp::McpTransport::StreamableHttp {url:"https://fixture.invalid/mcp".into(),headers:std::collections::BTreeMap::from([("X-Token".into(),"mcp-persisted-fixture-secret".into())])};
+        save_config(&AudioConfig::default(),&PersonaConfig::default(),&settings).unwrap();
+        let path=config_file_path().unwrap();let raw=fs::read_to_string(&path).unwrap();
+        #[cfg(windows)] assert!(!raw.contains("mcp-persisted-fixture-secret"));
+        assert_eq!(read_config().advanced_settings.mcp,settings.mcp);
+        let mut redacted=settings.clone();redacted.mcp=redacted.mcp.redacted();redacted.mcp.servers[0].name="renamed".into();
+        save_config(&AudioConfig::default(),&PersonaConfig::default(),&redacted).unwrap();assert_eq!(read_config().advanced_settings.mcp.sensitive_values(),["mcp-persisted-fixture-secret"]);
+        if let crate::tools::mcp::McpTransport::StreamableHttp {url,..}=&mut redacted.mcp.servers[0].transport {*url="https://other.invalid/mcp".into();}
+        save_config(&AudioConfig::default(),&PersonaConfig::default(),&redacted).unwrap();assert!(read_config().advanced_settings.mcp.sensitive_values().is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn onboarding_missing_config_uses_siliconflow_without_creating_files() {

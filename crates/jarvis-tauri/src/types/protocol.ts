@@ -138,6 +138,7 @@ export interface SaveIntegrationConfig {
 }
 
 export interface AdvancedSettings {
+  mcp?: import('./mcp').McpConfig;
   media_control?: import('./media').MediaControlConfig;
   external_agents?: ExternalAgentsConfig;
   player_preferences?: string;
@@ -350,6 +351,8 @@ export interface ConversationArchive {
 }
 
 export interface SnapshotStatus {
+  mcp_statuses?: import('./mcp').McpServerStatus[];
+  mcp_revision?: number;
   media_status?: import('./media').MediaStatus;
   agent_revision?: number;
   agent_detections?: AgentDetection[];
@@ -391,6 +394,7 @@ export interface SnapshotStatus {
 
 export type CoreCommand =
   | AgentCommand
+  | import('./mcp').McpCommand
   | import('./media').MediaCommand
   | { cmd: 'configure_bailian_tts'; payload: { new_tts_api_key: string | null; voice_map_json: string | null; persona?: PersonaTone } }
   | { cmd: 'start_session' }
@@ -446,6 +450,7 @@ export type CoreCommand =
 export type CoreEvent =
   | { event: 'media_status_changed'; payload: import('./media').MediaStatus }
   | { event: 'agent_tasks_changed'; payload: { revision: number; tasks: AgentTask[]; pending: PendingToolApproval | null; detections: AgentDetection[] } }
+  | { event: 'mcp_status_changed'; payload: { revision: number; statuses: import('./mcp').McpServerStatus[] } }
   | { event: 'preparation_answered'; payload: { request_id: string; reply: { Ok: string } | { Err: string } } }
   | { event: 'conversation_turns_changed'; payload: number }
   | { event: 'conversation_changed'; payload: Pick<SnapshotStatus,

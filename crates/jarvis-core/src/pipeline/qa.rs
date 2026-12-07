@@ -3602,7 +3602,7 @@ impl JarvisRuntime {
         let fc_specs = if attached_image.is_none() && screenshot_bytes.is_none() && rag_clone.is_empty()
             && web_clone.is_empty() && !game_context_requested && !wuthering_context
             && !matches!(snapshot_for_llm.game_status,GameAttachStatus::PausedForPvp {..}) {
-            crate::tools::fc::builtin_tool_specs(&snapshot_for_llm.advanced_settings,self.latest_substantive().await.is_some())
+            self.round_tool_specs(&snapshot_for_llm.advanced_settings,self.latest_substantive().await.is_some()).await
         } else { Vec::new() };
         let llm_specs = fc_specs.clone();
         let generation_for_llm = self.speech_generation.clone();
