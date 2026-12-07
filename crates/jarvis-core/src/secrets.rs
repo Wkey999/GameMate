@@ -244,6 +244,20 @@ pub fn has_api_key() -> bool {
     matches!(load_api_key_dpapi(), Ok(Some(k)) if !k.trim().is_empty())
 }
 
+/// Read existing credential stores for desktop result masking; never persist or log values.
+pub(crate) fn desktop_output_secrets(api: &ApiProviderConfig) -> Vec<String> {
+    let mut values = Vec::new();
+    for url in [&*api.base_url, SILICONFLOW_API_URL, DEEPSEEK_API_URL, "https://api.openai.com/v1", "https://generativelanguage.googleapis.com/v1beta"] {
+        if let Ok(Some(value)) = load_api_key_for_base_url_dpapi(url) { values.push(value); }
+    }
+    for provider in ["fish-tts", "bailian-tts", "mimo-tts", "minimax-tts", "openai-tts"] {
+        if let Ok(Some(value)) = load_tts_api_key_for_provider_dpapi(provider) { values.push(value); }
+    }
+    values.extend(load_cloud_asr_key(&api.asr_base_url, &api.base_url));
+    values.extend(load_openai_tts_key(&api.tts_base_url, &api.base_url));
+    values
+}
+
 pub fn has_api_key_for_base_url(base_url: &str) -> bool {
     matches!(
         load_api_key_for_base_url_dpapi(base_url),

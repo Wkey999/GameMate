@@ -1176,7 +1176,7 @@ export function ControlDeck({
                       </Card>
                     )}
 
-                    {homeView === 'system' ? <SystemActivities items={status.system_activities ?? []} onPermissions={() => setActiveTab('extensions')} /> : <div
+                    {homeView === 'system' ? <SystemActivities items={status.system_activities ?? []} tasks={status.agent_tasks ?? []} sessionKey={status.conversation_revision} onPermissions={() => setActiveTab('extensions')} /> : <div
                       style={{
                         flex: 1,
                         minHeight: 0,

@@ -16,6 +16,7 @@ import type {
   ModelDownloadFinished,
   ModelDownloadProgress,
   SnapshotStatus,
+  SystemActivityItem,
 } from '../types/protocol';
 
 const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
@@ -104,6 +105,47 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
 let previewReceiptSequence = 0;
+// Synthetic browser-only values. Desktop output never enters preview state or network calls.
+const previewAgentOutputs = new Map<string, string>();
+const previewCoreSubscribers = new Set<(event: CoreEvent) => void>();
+export const activityPreviewEffects = { copied: '', opened: [] as string[], requests: [] as string[], failCopy: false, failOpen: false, failOutput: false };
+export function setActivityPreviewOutputs(outputs: Record<string, string>, tasks?: AgentTask[], items?: SystemActivityItem[]): void {
+  if (isTauri()) throw new Error('preview_only');
+  previewAgentOutputs.clear();
+  for (const [id, output] of Object.entries(outputs)) previewAgentOutputs.set(id, output);
+  if (tasks) browserPreviewState.agent_tasks = structuredClone(tasks);
+  if (items) browserPreviewState.system_activities = structuredClone(items);
+  Object.assign(activityPreviewEffects, { copied: '', opened: [], requests: [], failCopy: false, failOpen: false, failOutput: false });
+  if (tasks) {
+    for (const task of tasks) browserPreviewActivitySeen.add(`${task.id}-${task.state}`);
+    browserPreviewState.agent_revision = (browserPreviewState.agent_revision ?? 0) + 1;
+    for (const receive of previewCoreSubscribers) receive({ event: 'agent_tasks_changed', payload: {
+      revision: browserPreviewState.agent_revision, tasks: structuredClone(tasks), pending: null, detections: [],
+    } });
+  }
+  for (const item of items ?? []) for (const receive of previewCoreSubscribers) receive({ event: 'system_activity_added', payload: structuredClone(item) });
+}
+export async function getAgentTaskOutput(taskId: string): Promise<string | null> {
+  if (isTauri()) return invoke('get_agent_task_output', { taskId });
+  activityPreviewEffects.requests.push(taskId);
+  if (activityPreviewEffects.failOutput) throw new Error('无法读取帮手结果，请稍后重试。');
+  const task = browserPreviewState.agent_tasks?.find(task => task.id === taskId);
+  if (!task || !['succeeded', 'failed'].includes(task.state)) return null;
+  return previewAgentOutputs.get(taskId) ?? null;
+}
+export async function openAgentSavedFile(taskId: string): Promise<void> {
+  if (isTauri()) return invoke('open_agent_saved_file', { taskId });
+  if (activityPreviewEffects.failOpen) throw new Error('保存的文件已删除或无法访问。');
+  const task = browserPreviewState.agent_tasks?.find(t => t.id === taskId);
+  const receipt = browserPreviewState.system_activities.find(i => i.task_id === taskId && i.output_path);
+  if (!(task?.state === 'succeeded' && task.output_path) && !receipt) throw new Error('这项任务没有已保存的文件。');
+  activityPreviewEffects.opened.push(taskId);
+}
+export async function copyActivityContent(text: string): Promise<void> {
+  if (isTauri()) { await navigator.clipboard.writeText(text); return; }
+  if (activityPreviewEffects.failCopy) throw new Error('复制失败，请重试。');
+  activityPreviewEffects.copied = text;
+}
 // Preview remembers only configured status, never the submitted secret.
 const previewTtsKeyProviders = new Set<string>();
 const previewChatKeys = new Set<string>();
@@ -676,7 +718,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   browserPreviewState.recent_qa = browserPreviewState.recent_qa.filter(r => !receipts.includes(r));
   for (const task of tasks) {
     const id = `${task.id}-${task.state}`;
-    if (!browserPreviewActivitySeen.has(id)) { browserPreviewActivitySeen.add(id); browserPreviewState.system_activities.unshift({ id, timestamp_ms: now, kind: 'agent', summary: `浏览器模拟帮手：${task.state}`, detail: task.task_preview }); }
+    if (!browserPreviewActivitySeen.has(id)) { browserPreviewActivitySeen.add(id); browserPreviewState.system_activities.unshift({ id, timestamp_ms: now, kind: 'agent', summary: `浏览器模拟帮手：${task.state}「${task.task_preview.slice(0, 64)}」`, task_id: task.id, output_path: task.state === 'succeeded' ? task.output_path : null }); }
   }
   browserPreviewState.system_activities = browserPreviewState.system_activities.sort((a,b) => b.timestamp_ms - a.timestamp_ms).slice(0, 40);
   browserPreviewState.agent_revision = (browserPreviewState.agent_revision ?? 0) + 1;
@@ -764,6 +806,10 @@ export async function askPreparationQuestion(
 export async function subscribeCoreEvents(
   onEvent: (event: CoreEvent) => void,
 ): Promise<() => void> {
+  if (!isTauri()) {
+    previewCoreSubscribers.add(onEvent);
+    return () => { previewCoreSubscribers.delete(onEvent); };
+  }
   try {
     const unlisten = await listen<CoreEvent>('jarvis-core-event', (msg) => {
       onEvent(msg.payload);

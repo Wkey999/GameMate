@@ -1,5 +1,7 @@
 //! Closed, native tool vocabulary. External output is data, never another command.
 mod process;
+mod output;
+pub(crate) use output::{redact_output, validate_saved_output};
 pub mod fc;
 pub mod mcp;
 pub(crate) mod intent;
@@ -409,6 +411,8 @@ pub struct ActionGate {
     entries: Vec<Entry>,
     musicdl_pending: Option<PendingToolApproval>,
     desktop_pending: Option<DesktopPending>,
+    // Successful direct desktop saves, registered only after the write completes.
+    desktop_saved: HashMap<String, PathBuf>,
     #[cfg(test)]
     pub(crate) desktop: Option<PathBuf>,
 }
@@ -418,6 +422,29 @@ struct DesktopPending {
     output: Vec<u8>,
 }
 impl ActionGate {
+    /// Private result channel for the desktop host; never serialized into status/events.
+    pub fn agent_task_output(&self, task_id: &str) -> Option<String> {
+        let entry = self.entries.iter().find(|e| e.task.id == task_id
+            && matches!(e.task.state, TaskState::Succeeded | TaskState::Failed))?;
+        let output = bounded_utf8(&entry.output);
+        (!output.trim().is_empty()).then_some(output)
+    }
+
+    /// Resolve only a host-registered successful write. Callers must validate before opening.
+    pub fn saved_output_path(&self, task_id: &str) -> Option<PathBuf> {
+        self.entries.iter().find(|e| e.task.id == task_id && e.task.state == TaskState::Succeeded)
+            .and_then(|e| e.task.output_path.as_ref().map(PathBuf::from))
+            .or_else(|| self.desktop_saved.get(task_id).cloned())
+    }
+
+    pub(crate) fn register_saved_desktop(&mut self, task_id: &str, path: PathBuf) {
+        self.desktop_saved.insert(task_id.to_owned(), path);
+        // The activity history is bounded too. Keep only recent local receipts.
+        if self.desktop_saved.len() > 40 {
+            let oldest = self.desktop_saved.keys().filter(|id| id.as_str() != task_id).min().cloned();
+            if let Some(oldest) = oldest { self.desktop_saved.remove(&oldest); }
+        }
+    }
     pub(crate) fn register_mcp(&mut self, candidate: mcp::McpCandidate, fence: String, preview: String, now: u64) -> Result<String, &'static str> {
         self.expire(now);
         if self.pending().is_some() { return Err("agent_approval_pending"); }
@@ -791,7 +818,7 @@ impl ActionGate {
             self.finish_export(id, job.save());
         }
     }
-    fn desktop_dir(&self) -> Option<PathBuf> {
+    pub(crate) fn desktop_dir(&self) -> Option<PathBuf> {
         #[cfg(test)]
         {
             self.desktop.clone()

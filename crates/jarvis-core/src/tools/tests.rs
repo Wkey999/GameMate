@@ -1,6 +1,134 @@
 use super::*;
 
 #[test]
+fn tools_desktop_output_exact_id_terminal_complete_unicode_and_empty() {
+    for state in [TaskState::Succeeded, TaskState::Failed, TaskState::Cancelled, TaskState::Expired, TaskState::Running, TaskState::AwaitingCallback] {
+        let mut gate = ActionGate::default();
+        let id = gate.register(request(Agent::Codex), &ExternalAgentsConfig::default(), &registry(), 0).unwrap();
+        assert!(gate.agent_task_output(&id).is_none());
+        gate.execution(&id).unwrap();
+        assert!(gate.agent_task_output(&id).is_none());
+        let raw = format!("# 合成正文 🌏\r\n{}\n末尾", "多行完整结果\n".repeat(800));
+        gate.finish_deferred(&id, ExecutionResult { state, output: raw.as_bytes().to_vec() }, 1);
+        let output = gate.agent_task_output(&id);
+        if matches!(state, TaskState::Succeeded | TaskState::Failed) {
+            assert_eq!(output.unwrap(), bounded_utf8(raw.as_bytes()));
+        } else { assert!(output.is_none()); }
+        for bad in ["", "unknown", &id[..id.len()-1], &format!("{id} "), "../task"] {
+            assert!(gate.agent_task_output(bad).is_none());
+        }
+    }
+    for raw in ["", " \r\n\t"] {
+        let mut gate = ActionGate::default();
+        let id = gate.register(request(Agent::Codex), &ExternalAgentsConfig::default(), &registry(), 0).unwrap();
+        gate.execution(&id).unwrap();
+        gate.finish_deferred(&id, ExecutionResult { state: TaskState::Succeeded, output: raw.as_bytes().to_vec() }, 1);
+        assert!(gate.agent_task_output(&id).is_none());
+    }
+}
+
+#[test]
+fn tools_desktop_output_masks_known_and_typical_secrets_preserves_plain_text_and_bound() {
+    let plain = "# NBA 合成日报\r\n第一行 🌏\n<script>这仍是纯文本</script>\n";
+    assert_eq!(redact_output(plain, &[]), plain);
+    let raw = format!("{plain}known-synthetic-credential\nAuthorization: Bearer abc123\n{{\"api_key\":\"example\"}}\npassword=hunter2\nsk-synthetic123456\nghp_synthetic12345\neyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.signature\n-----BEGIN PRIVATE KEY-----\nprivate-body\n-----END PRIVATE KEY-----\n保留末行\n");
+    let protected = redact_output(&raw, &["known-synthetic-credential".into()]);
+    assert!(protected.starts_with(plain) && protected.ends_with("保留末行\n"));
+    assert_eq!(protected.lines().count(), raw.lines().count());
+    for secret in ["known-synthetic-credential", "abc123", "example", "hunter2", "synthetic123", "eyJ", "private-body"] { assert!(!protected.contains(secret), "{secret}"); }
+    let raw = format!("{}ghp_synthetic12345", "中".repeat(OUTPUT_LIMIT));
+    let protected = redact_output(&raw, &[]);
+    assert!(protected.len() <= OUTPUT_LIMIT && protected.is_char_boundary(protected.len()));
+}
+
+#[test]
+fn tools_saved_output_requires_successful_registration_and_strict_desktop_file() {
+    let root = fixture_dir();
+    let desktop = root.join("redirected-desktop"); std::fs::create_dir(&desktop).unwrap();
+    let outside = root.join("redirected-desktop-other"); std::fs::create_dir(&outside).unwrap();
+    let mut gate = ActionGate { desktop: Some(desktop.clone()), ..Default::default() };
+    let mut req = request(Agent::Codex); req.export_to_desktop = true;
+    let id = gate.register(req, &ExternalAgentsConfig::default(), &registry(), 0).unwrap();
+    assert!(gate.saved_output_path(&id).is_none());
+    gate.resolve(&id, true, 1).unwrap(); gate.execution(&id).unwrap();
+    gate.finish_deferred(&id, ExecutionResult { state: TaskState::Succeeded, output: b"# synthetic".to_vec() }, 2);
+    assert!(gate.saved_output_path(&id).is_none());
+    gate.save_export_sync(&id, 3);
+    let path = gate.saved_output_path(&id).unwrap();
+    assert_eq!(validate_saved_output(&path, &desktop).unwrap(), path.canonicalize().unwrap());
+    assert!(gate.saved_output_path("unknown").is_none());
+    assert!(gate.saved_output_path(path.to_str().unwrap()).is_none());
+    for bad in [outside.join("outside.md"), desktop.join("bad.exe"), desktop.join("directory.md"), desktop.join("missing.md")] {
+        if bad.ends_with("directory.md") { std::fs::create_dir(&bad).unwrap(); }
+        else if !bad.ends_with("missing.md") { std::fs::write(&bad, b"fixture").unwrap(); }
+        assert!(validate_saved_output(&bad, &desktop).is_err());
+    }
+    assert!(validate_saved_output(&desktop.join("../redirected-desktop-other/outside.md"), &desktop).is_err());
+    assert!(validate_saved_output(Path::new("relative.md"), &desktop).is_err());
+    gate.entries[0].task.state = TaskState::Failed;
+    assert!(gate.saved_output_path(&id).is_none());
+    std::fs::remove_file(&path).unwrap();
+    assert!(validate_saved_output(&path, &desktop).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+fn fixture_junction(link: &Path, target: &Path) {
+    // Create a real mount-point reparse fixture without elevation, a shell or external tools.
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(name: *const u16, access: u32, share: u32, security: *mut c_void, disposition: u32, flags: u32, template: *mut c_void) -> *mut c_void;
+        fn DeviceIoControl(handle: *mut c_void, code: u32, input: *const u8, input_len: u32, output: *mut u8, output_len: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    std::fs::create_dir(link).unwrap();
+    let target = target.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    let substitute = format!(r"\??\{target}").encode_utf16().collect::<Vec<_>>();
+    let print = target.encode_utf16().collect::<Vec<_>>();
+    let mut buffer = Vec::new();
+    buffer.extend(0xA0000003u32.to_le_bytes());
+    buffer.extend((8u16 + ((substitute.len() + print.len() + 2) * 2) as u16).to_le_bytes());
+    buffer.extend(0u16.to_le_bytes());
+    buffer.extend(0u16.to_le_bytes());
+    buffer.extend(((substitute.len() * 2) as u16).to_le_bytes());
+    buffer.extend((((substitute.len() + 1) * 2) as u16).to_le_bytes());
+    buffer.extend(((print.len() * 2) as u16).to_le_bytes());
+    for unit in substitute.into_iter().chain([0]).chain(print).chain([0]) { buffer.extend(unit.to_le_bytes()); }
+    let link = link.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    unsafe {
+        let handle = CreateFileW(link.as_ptr(), 0x40000000, 7, std::ptr::null_mut(), 3, 0x02200000, std::ptr::null_mut());
+        assert_ne!(handle as isize, -1, "{}", std::io::Error::last_os_error());
+        let mut returned = 0;
+        let ok = DeviceIoControl(handle, 0x000900A4, buffer.as_ptr(), buffer.len() as u32, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut());
+        let error = std::io::Error::last_os_error();
+        CloseHandle(handle);
+        assert_ne!(ok, 0, "{error}");
+    }
+}
+
+#[test]
+fn tools_saved_output_rejects_real_link_parents_and_desktop_reparse_root() {
+    let root = fixture_dir();
+    let desktop = root.join("desktop"); std::fs::create_dir(&desktop).unwrap();
+    let real = desktop.join("real"); std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("fixture.md"), b"fixture").unwrap();
+    let link = desktop.join("linked");
+    #[cfg(windows)] fixture_junction(&link, &real);
+    #[cfg(not(windows))] std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(validate_saved_output(&link.join("fixture.md"), &desktop).is_err());
+    assert!(validate_saved_output(&link.join("fixture.md"), &link).is_err());
+    #[cfg(not(windows))] {
+        let file_link = desktop.join("file.md");
+        std::os::unix::fs::symlink(real.join("fixture.md"), &file_link).unwrap();
+        assert!(validate_saved_output(&file_link, &desktop).is_err());
+    }
+    #[cfg(windows)] std::fs::remove_dir(&link).unwrap();
+    #[cfg(not(windows))] std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn tools_permission_defaults_six_argv_modes_and_all_guided_dispatches_are_l1() {
     let mut config: ExternalAgentsConfig = serde_json::from_str("{}").unwrap();
     assert_eq!(config.permission_mode, AgentPermissionMode::ReadOnly);

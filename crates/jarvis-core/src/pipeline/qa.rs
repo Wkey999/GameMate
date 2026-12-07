@@ -3801,7 +3801,7 @@ impl JarvisRuntime {
             self.insert_system_activity(snapshot, SystemActivityItem {
                 id: record.id, timestamp_ms: record.timestamp_ms, kind,
                 summary: record.answer.lines().next().unwrap_or_default().chars().take(180).collect(),
-                detail: Some(record.answer), action_hint: None,
+                detail: Some(record.answer), action_hint: None, task_id: None, output_path: None,
             });
             return;
         }
@@ -3821,7 +3821,7 @@ impl JarvisRuntime {
     pub(super) async fn push_system_activity(&self, kind: SystemActivityKind, summary: String, detail: Option<String>, action_hint: Option<String>) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let now = now_epoch_ms();
-        let item = SystemActivityItem { id: format!("activity-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed)), timestamp_ms: now, kind, summary, detail, action_hint };
+        let item = SystemActivityItem { id: format!("activity-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed)), timestamp_ms: now, kind, summary, detail, action_hint, task_id: None, output_path: None };
         self.insert_system_activity(&mut *self.state.write().await, item);
     }
 

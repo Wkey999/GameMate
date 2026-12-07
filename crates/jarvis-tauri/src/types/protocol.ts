@@ -449,7 +449,7 @@ export type CoreCommand =
   | { cmd: 'get_snapshot_status' };
 
 export type SystemActivityKind = 'media' | 'agent' | 'mcp' | 'desktop' | 'extension';
-export interface SystemActivityItem { id: string; timestamp_ms: number; kind: SystemActivityKind; summary: string; detail?: string | null; action_hint?: string | null }
+export interface SystemActivityItem { id: string; timestamp_ms: number; kind: SystemActivityKind; summary: string; detail?: string | null; action_hint?: string | null; task_id?: string | null; output_path?: string | null }
 
 export type CoreEvent =
   | { event: 'system_activity_added'; payload: SystemActivityItem }

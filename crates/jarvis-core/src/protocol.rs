@@ -733,6 +733,10 @@ pub struct SystemActivityItem {
     pub detail: Option<String>,
     #[serde(default)]
     pub action_hint: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub output_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
