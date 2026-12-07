@@ -8,10 +8,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.6.4**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.4/GameMate-Setup-1.6.4.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.4/SHA256SUMS.txt)
+- 当前版本为 **1.6.5**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.5/GameMate-Setup-1.6.5.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.5/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 1.6.5 更新
+
+- **口语派单真的听得懂人话了（v2.0-M2.6）。** 不再只认固定句式：一句话里夹着游戏名、平台、任务内容也能拆出来，比如「帮我把刚才那段答案存到桌面」；上一轮的回答也能直接被「存到桌面」这类指令接住，不再要求重述。
+- **兜底更稳。** 加了闭集语义路由：听不准时只在这几类已知动作里选，选不出来就老实问一句，不会乱猜着去执行；涉及写文件的动作仍然先过审批门。
 
 ## 1.6.4 更新
 
