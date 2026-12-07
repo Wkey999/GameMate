@@ -1,0 +1,33 @@
+export type Agent = 'codebuddy' | 'antigravity' | 'codex' | 'orca';
+export interface ExternalAgentsConfig {
+  enabled: boolean;
+  preferred_agent: Agent;
+  codebuddy_model: string;
+  orca_default_target: string;
+}
+export const DEFAULT_EXTERNAL_AGENTS: ExternalAgentsConfig = {
+  enabled: true, preferred_agent: 'codebuddy', codebuddy_model: 'hy4flash-free',
+  orca_default_target: '龙娘的后端构建',
+};
+export const AGENT_NAMES: Record<Agent, string> = {
+  codebuddy: 'CodeBuddy / WorkBuddy', antigravity: 'Antigravity / 反重力', codex: 'Codex', orca: 'Orca',
+};
+export interface AgentDetection { agent: Agent; available: boolean }
+export type AgentTaskState = 'pending_approval' | 'running' | 'awaiting_callback' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
+export interface AgentTask {
+  task_preview: string; target: string | null;
+  id: string; agent: Agent; approval: 'l0' | 'l1'; state: AgentTaskState;
+  created_at_ms: number; deadline_ms: number; summary: string | null; error: string | null; announced: boolean;
+}
+export interface PendingToolApproval { task_id: string; agent: Agent; expires_at_ms: number; task_preview: string; target: string | null }
+export type AgentCommand =
+  | { cmd: 'detect_external_agents' }
+  | { cmd: 'dispatch_external_agent'; payload: { agent: Agent; task: string; model?: string; target?: string } }
+  | { cmd: 'resolve_tool_approval'; payload: { task_id: string; accept: boolean } }
+  | { cmd: 'cancel_agent_task'; payload: { task_id: string } }
+  | { cmd: 'list_agent_tasks' };
+export const AGENT_TASK_LABELS: Record<AgentTaskState, string> = {
+  pending_approval: '等待审批', running: '执行中', awaiting_callback: '等待回调', succeeded: '已完成',
+  failed: '失败', cancelled: '已取消', expired: '已过期',
+};
+export const isAgentTaskActive = (task: AgentTask) => ['pending_approval', 'running', 'awaiting_callback'].includes(task.state);

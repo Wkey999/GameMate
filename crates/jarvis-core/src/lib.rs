@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod save;
 pub mod secrets;
 pub mod telemetry;
+pub mod tools;
 pub mod update;
 pub mod vision;
 pub mod watcher;

@@ -100,6 +100,7 @@ const QA_FAILURE_LABELS: Record<QaFailure, string> = {
 };
 
 interface ControlDeckProps {
+  onAgentCommand: (cmd: import('../types/agents').AgentCommand) => Promise<boolean>;
   status: SnapshotStatus;
   trayNotice: string | null;
   commandError: string | null;
@@ -232,6 +233,7 @@ function summarizeGameStatus(gameStatus: GameAttachStatus): {
 }
 
 export function ControlDeck({
+  onAgentCommand,
   status,
   trayNotice,
   commandError,
@@ -648,6 +650,14 @@ export function ControlDeck({
           <Banner status="info" container="section" title="浏览器预览 · 操作使用模拟数据" />
         ) : null}
 
+        {status.pending_tool_approval && (
+          <Banner status="warning" container="section" title="Orca 委派等待确认（120 秒内有效）"
+            description={`交给 ${status.pending_tool_approval.target ?? 'Orca 机器人'}：${status.pending_tool_approval.task_preview}。可以说「确认执行」或「取消」。`}
+            endContent={<HStack gap={2}>
+              <Button label="确认执行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
+              <Button label="取消" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: false } }).then(() => {})} />
+            </HStack>} />
+        )}
         {setupNeedsAttention && !setupBannerDismissed && (
           <Banner
             status="warning"
@@ -1331,6 +1341,7 @@ export function ControlDeck({
 
           {activeTab === 'models' && (
             <ModelsAndVoicePanel
+              onAgentCommand={onAgentCommand}
               status={status}
               bailianSetupPersona={bailianSetupPersona}
               onAudioChange={onAudioChange}

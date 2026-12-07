@@ -126,6 +126,13 @@ pub struct JarvisRuntime {
     memory_store: crate::memory_store::MemoryStore,
     memory_gate: Arc<Mutex<()>>,
     memory_loaded: Arc<AtomicBool>,
+    agent_gate: Arc<Mutex<crate::tools::ActionGate>>,
+    agent_registry: Arc<RwLock<crate::tools::ToolRegistry>>,
+    agent_executor: Arc<dyn crate::tools::ToolExecutor>,
+    agent_tick_started: Arc<AtomicBool>,
+    agent_speech: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    agent_notices: Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<(String, crate::tools::TaskState)>)>>>,
+    synthetic: bool,
 }
 
 #[derive(Clone)]
@@ -262,6 +269,7 @@ mod mic;
 mod memory;
 mod qa;
 mod speech;
+mod tools;
 
 use qa::*;
 use speech::*;
@@ -271,20 +279,36 @@ mod tests;
 
 impl JarvisRuntime {
     pub fn new() -> Self {
+        Self::new_inner(false)
+    }
+
+    /// Offline embedding fixture: no persisted config, secrets, save, or OS probes.
+    /// Does not start watchers or execute tools; tests inject a registry and executor.
+    pub fn new_synthetic() -> Self { Self::new_inner(true) }
+
+    /// Inject an offline tool backend for host contract tests. Never reachable via CoreCommand.
+    pub fn with_synthetic_tools(registry: crate::tools::ToolRegistry, executor: Arc<dyn crate::tools::ToolExecutor>) -> Self {
+        let mut runtime = Self::new_synthetic();
+        runtime.agent_registry = Arc::new(RwLock::new(registry));
+        runtime.agent_executor = executor;
+        runtime
+    }
+
+    fn new_inner(synthetic: bool) -> Self {
         #[cfg(not(test))]
-        let conversation = ConversationMemory::load_local();
+        let conversation = if synthetic { ConversationMemory::default() } else { ConversationMemory::load_local() };
         #[cfg(test)]
         let conversation = ConversationMemory::default();
         let (events_tx, _) = broadcast::channel(128);
-        let mut persisted = load_persisted_state();
+        let mut persisted = if synthetic { crate::secrets::PersistedConfig::default() } else { load_persisted_state() };
         normalize_fish_preset_overrides(&mut persisted.advanced_settings.api.character_voice_overrides);
-        let hdr_active = detect_display_hdr();
-        let rag = LocalKnowledgeIndex::load_default();
+        let hdr_active = !synthetic && detect_display_hdr();
+        let rag = if synthetic { LocalKnowledgeIndex::from_entries(Vec::new()) } else { LocalKnowledgeIndex::load_default() };
         let wiki_entry_count = rag.entry_count_for_game("elden_ring");
-        let (prewarm_cached_count, prewarm_total_count) = compute_prewarm_progress(
+        let (prewarm_cached_count, prewarm_total_count) = if synthetic { (0, 0) } else { compute_prewarm_progress(
             &persisted.advanced_settings.api,
             &persisted.persona_config.tone,
-        );
+        ) };
         let mic_flags = Arc::new(MicRuntimeFlags::default());
         mic_flags.push_to_talk_mode.store(
             persisted.audio_config.mode == ListeningMode::PushToTalk,
@@ -299,10 +323,14 @@ impl JarvisRuntime {
             &GameAttachStatus::NoGame,
         ));
 
-        let local_asr = local_asr_status(&persisted.advanced_settings.api.asr_mode);
-        let bailian_voice_personas =
-            crate::audio::bailian::ready_personas(&persisted.advanced_settings.api);
+        let local_asr = if synthetic { LocalAsrStatus::default() } else { local_asr_status(&persisted.advanced_settings.api.asr_mode) };
+        let bailian_voice_personas = if synthetic { Vec::new() } else {
+            crate::audio::bailian::ready_personas(&persisted.advanced_settings.api) };
         let mut initial = SnapshotStatus {
+            agent_revision: 0,
+            agent_detections: Vec::new(),
+            agent_tasks: Vec::new(),
+            pending_tool_approval: None,
             running: false,
             game_status: GameAttachStatus::NoGame,
             hdr_tonemap_active: hdr_active,
@@ -325,8 +353,8 @@ impl JarvisRuntime {
             memory_suggestion: None,
             memories: Vec::new(),
             memories_migrated: false,
-            mimo_master_personas: list_available_master_persona_ids(),
-            fish_voice_options: list_fish_voice_options_by_persona(),
+            mimo_master_personas: if synthetic { Vec::new() } else { list_available_master_persona_ids() },
+            fish_voice_options: if synthetic { HashMap::new() } else { list_fish_voice_options_by_persona() },
             bailian_voice_personas,
             last_tts_notice: None,
             last_launcher_notice: None,
@@ -336,7 +364,7 @@ impl JarvisRuntime {
             local_asr,
             recent_qa: conversation.restored_records(),
         };
-        initial.env_health = compute_environment_health(&initial);
+        if !synthetic { initial.env_health = compute_environment_health(&initial); }
 
         Self {
             state: Arc::new(RwLock::new(initial)),
@@ -384,6 +412,13 @@ impl JarvisRuntime {
                 crate::memory_store::MemoryStore::default_path().unwrap_or_default()),
             memory_gate: Arc::new(Mutex::new(())),
             memory_loaded: Arc::new(AtomicBool::new(false)),
+            agent_gate: Arc::new(Mutex::new(crate::tools::ActionGate::default())),
+            agent_registry: Arc::new(RwLock::new(crate::tools::ToolRegistry::default())),
+            agent_executor: Arc::new(crate::tools::NativeExecutor),
+            agent_tick_started: Arc::new(AtomicBool::new(false)),
+            agent_speech: None,
+            agent_notices: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            synthetic,
         }
     }
 
@@ -465,6 +500,30 @@ impl JarvisRuntime {
 
     pub async fn handle_command(&self, cmd: CoreCommand) -> Result<SnapshotStatus, &'static str> {
         let snapshot = match cmd {
+            CoreCommand::DetectExternalAgents => {
+                let registry = tokio::task::spawn_blocking(crate::tools::ToolRegistry::detect).await.map_err(|_| "agent_detection_failed")?;
+                *self.agent_registry.write().await = registry;
+                self.publish_agent_state().await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::DispatchExternalAgent(request) => {
+                self.dispatch_external_agent(request).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::ResolveToolApproval { task_id, accept } => {
+                self.resolve_tool_approval(&task_id, accept).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::CancelAgentTask { task_id } => {
+                self.agent_gate.lock().await.cancel(&task_id)?;
+                self.publish_agent_state().await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::ListAgentTasks => {
+                self.agent_gate.lock().await.expire(now_epoch_ms());
+                self.publish_agent_state().await;
+                self.state.read().await.clone()
+            }
             CoreCommand::StartSession => {
                 let mut session_slot = self.asr_session.lock().await;
                 if session_slot.is_some() {
@@ -597,6 +656,7 @@ impl JarvisRuntime {
                 new_asr_api_key,
                 bailian_voice_map_json,
             } => {
+                settings.external_agents.validate()?;
                 normalize_fish_preset_overrides(&mut settings.api.character_voice_overrides);
                 if settings.api.tts_provider == crate::audio::bailian::PROVIDER
                     && (bailian_voice_map_json.is_some()
@@ -687,6 +747,13 @@ impl JarvisRuntime {
                 guard.prewarm_total_count = total;
                 guard.env_health = compute_environment_health(&guard);
                 self.emit_diagnostics(&guard);
+                if !guard.advanced_settings.external_agents.enabled {
+                    drop(guard);
+                    self.agent_gate.lock().await.cancel_all();
+                    self.agent_notices.lock().unwrap().clear();
+                    self.publish_agent_state().await;
+                    return Ok(self.state.read().await.clone());
+                }
                 guard.clone()
             }
             CoreCommand::ConfigureBailianTts { new_tts_api_key, voice_map_json, persona } => {
@@ -1284,6 +1351,7 @@ impl JarvisRuntime {
                 guard.clone()
             }
             CoreCommand::GetSnapshotStatus => {
+                if self.synthetic { return Ok(self.state.read().await.clone()); }
                 self.ensure_memories().await;
                 let (api_cfg, tone) = {
                     let guard = self.state.read().await;

@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
+import { DEFAULT_EXTERNAL_AGENTS } from '../types/agents';
+import type { Agent, AgentTask } from '../types/agents';
 import type {
   AppUpdateInfo,
   LocalSongLibraryInfo,
@@ -42,6 +44,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     death_tease_cooldown_secs: 300,
   },
   advanced_settings: {
+    external_agents: { ...DEFAULT_EXTERNAL_AGENTS },
     auto_memory_enabled: true,
     api: {
       base_url: 'https://api.siliconflow.cn/v1',
@@ -87,6 +90,9 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     model_path: null,
   },
   recent_qa: [],
+  agent_detections: [],
+  agent_tasks: [],
+  pending_tool_approval: null,
 };
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
@@ -325,7 +331,45 @@ export async function subscribeModelDownload(
 }
 
 function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
+  // Local browser fixture only. It never probes or launches installed tools.
+  const tasks = browserPreviewState.agent_tasks ?? [];
+  const now = Date.now();
+  for (const task of tasks) {
+    if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state) && now >= task.deadline_ms) task.state = 'expired';
+  }
+  const refreshApproval = () => {
+    const pending = tasks.find((task) => task.state === 'pending_approval');
+    browserPreviewState.pending_tool_approval = pending ? { task_id: pending.id, agent: pending.agent, expires_at_ms: pending.deadline_ms, task_preview: pending.task_preview, target: pending.target } : null;
+  };
+  refreshApproval();
   switch (cmd.cmd) {
+    case 'detect_external_agents':
+      browserPreviewState.agent_detections = (['codebuddy', 'antigravity', 'codex', 'orca'] as Agent[]).map((agent) => ({ agent, available: true }));
+      break;
+    case 'dispatch_external_agent': {
+      if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';
+      if (!cmd.payload.task.trim() || cmd.payload.task.trimStart().startsWith('-')) throw 'agent_invalid_task';
+      if (cmd.payload.agent === 'orca' && browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
+      const task: AgentTask = { id: `preview-agent-${now}-${tasks.length}`, agent: cmd.payload.agent,
+        task_preview: cmd.payload.task.slice(0, 240), target: cmd.payload.agent === 'orca' ? cmd.payload.target ?? browserPreviewState.advanced_settings.external_agents.orca_default_target : null,
+        approval: cmd.payload.agent === 'orca' ? 'l1' : 'l0', state: cmd.payload.agent === 'orca' ? 'pending_approval' : 'running',
+        created_at_ms: now, deadline_ms: now + 120000, summary: null, error: null, announced: false };
+      tasks.unshift(task); browserPreviewState.agent_tasks = tasks;
+      refreshApproval();
+      break;
+    }
+    case 'resolve_tool_approval': {
+      const task = tasks.find((task) => task.id === cmd.payload.task_id);
+      if (task?.state === 'pending_approval') task.state = cmd.payload.accept ? 'awaiting_callback' : 'cancelled';
+      refreshApproval(); break;
+    }
+    case 'cancel_agent_task': {
+      const task = tasks.find((task) => task.id === cmd.payload.task_id);
+      if (task && ['pending_approval', 'running', 'awaiting_callback'].includes(task.state)) task.state = 'cancelled';
+      refreshApproval(); break;
+    }
+    case 'list_agent_tasks':
+      break;
     case 'configure_bailian_tts':
       throw 'bailian_desktop_required';
     case 'start_session':
@@ -367,6 +411,13 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       };
       break;
     case 'update_advanced_settings': {
+      const agents = { ...DEFAULT_EXTERNAL_AGENTS, ...cmd.payload.settings.external_agents };
+      const atom = (value: string) => Boolean(value) && value.length <= 160 && !value.startsWith('-') && /^[\p{L}\p{N}._-]+$/u.test(value);
+      if (!atom(agents.codebuddy_model) || !atom(agents.orca_default_target)) throw 'agent_invalid_option';
+      if (!agents.enabled) {
+        for (const task of tasks) if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state)) task.state = 'cancelled';
+        refreshApproval();
+      }
       const hasNewKey = Boolean(cmd.payload.new_api_key?.trim());
       const hasNewTtsKey = Boolean(cmd.payload.new_tts_api_key?.trim());
       const hasNewAsrKey = Boolean(cmd.payload.new_asr_api_key?.trim());
@@ -381,6 +432,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         ...browserPreviewState,
         advanced_settings: {
           ...cmd.payload.settings,
+          external_agents: agents,
           player_preferences: browserPreviewState.advanced_settings.player_preferences,
           api: {
             ...cmd.payload.settings.api,
@@ -508,6 +560,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'get_snapshot_status':
       break;
   }
+  browserPreviewState.agent_revision = (browserPreviewState.agent_revision ?? 0) + 1;
   return structuredClone(browserPreviewState);
 }
 

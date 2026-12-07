@@ -45,6 +45,14 @@ import { isTauri, revealMainWindow } from './theme/native';
 const SUBTITLE_OPT_IN_KEY = 'gamemate_subtitle_opt_in';
 
 const CORE_ERROR_MESSAGES = new Map([
+  ['agents_disabled', '外部 Agent 联动已关闭。'],
+  ['agent_not_found', '未找到可用的本机 Agent 入口，请重新检测。'],
+  ['agent_pwsh_missing', '工具只有 PowerShell 入口，但未找到 pwsh。'],
+  ['agent_invalid_option', '模型和机器人名称只能包含文字、数字、点、横线或下划线。'],
+  ['agent_invalid_task', '请输入有效任务，任务不能以前导横线开头。'],
+  ['agent_queue_full', '后台任务已满，请等待或取消部分任务。'],
+  ['agent_approval_pending', '已有 Orca 委派等待审批，请先处理。'],
+  ['agent_unknown_task', '任务已不存在，请刷新列表。'],
   ['mic_unavailable', '无法开启麦克风。请检查输入设备和 Windows 麦克风权限。'],
   ['settings_write_failed', '无法写入本地设置。请检查配置目录是否可写。'],
   ['conversation_write_failed', '无法更新本地对话记录。当前话题已保留，请重试。'],
@@ -69,6 +77,10 @@ const CORE_ERROR_MESSAGES = new Map([
 const CONVERSATION_WRITE_NOTICE = '暂时无法写入本地对话记录。后续回复时会自动重试。';
 
 function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): SnapshotStatus {
+  if (prev && (fresh.agent_revision ?? 0) < (prev.agent_revision ?? 0)) {
+    fresh = { ...fresh, agent_revision: prev.agent_revision, agent_tasks: prev.agent_tasks,
+      pending_tool_approval: prev.pending_tool_approval, agent_detections: prev.agent_detections };
+  }
   if (!prev || fresh.conversation_revision >= prev.conversation_revision) return fresh;
   return {
     ...fresh,
@@ -82,6 +94,9 @@ function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): Sna
 
 function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
   switch (ev.event) {
+    case 'agent_tasks_changed':
+      if (ev.payload.revision < (prev.agent_revision ?? 0)) return prev;
+      return { ...prev, agent_revision: ev.payload.revision, agent_tasks: ev.payload.tasks, pending_tool_approval: ev.payload.pending, agent_detections: ev.payload.detections };
     case 'conversation_turns_changed':
       return { ...prev, conversation_turns: ev.payload };
     case 'conversation_changed':
@@ -595,6 +610,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
 
   return (
     <ControlDeck
+      onAgentCommand={(cmd) => runCoreCommand(cmd, '外部 Agent 操作失败，请重试。')}
       status={status}
       trayNotice={trayNotice}
       commandError={commandError}

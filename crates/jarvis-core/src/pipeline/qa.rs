@@ -1807,7 +1807,6 @@ impl JarvisRuntime {
         {
             return;
         }
-        self.ensure_memories().await;
         let mut snapshot_before = self.state.read().await.clone();
         let conversation_revision = snapshot_before.conversation_revision;
         let corrected_address = if voice_input.is_some() {
@@ -1834,6 +1833,13 @@ impl JarvisRuntime {
                 snapshot_before.coop_voice_active,
             )
         };
+        if attached_image.is_none() {
+            if let UtteranceDecision::Ask(question) = &decision {
+                if self.handle_agent_utterance(question).await { return; }
+            }
+        }
+        self.ensure_memories().await;
+        snapshot_before = self.state.read().await.clone();
         // Accepted input fences auto results before waiting for the watch lock; rejected noise does not.
         let mut effective_input = fence_wuwa_input(&self.wuwa_input_generation, &decision, None);
         let in_wuwa = self.wuwa_target(&snapshot_before).await.is_some();

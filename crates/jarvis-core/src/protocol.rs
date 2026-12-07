@@ -494,6 +494,8 @@ impl Default for SaveIntegrationConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdvancedSettings {
+    #[serde(default)]
+    pub external_agents: crate::tools::ExternalAgentsConfig,
     pub api: ApiProviderConfig,
     pub save: SaveIntegrationConfig,
     #[serde(default)]
@@ -510,6 +512,7 @@ impl Default for AdvancedSettings {
     fn default() -> Self {
         Self {
             api: ApiProviderConfig::default(),
+            external_agents: crate::tools::ExternalAgentsConfig::default(),
             save: SaveIntegrationConfig::default(),
             player_preferences: String::new(),
             auto_memory_enabled: true,
@@ -641,6 +644,14 @@ pub struct MemorySuggestion {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotStatus {
+    #[serde(default)]
+    pub agent_revision: u64,
+    #[serde(default)]
+    pub agent_detections: Vec<crate::tools::AgentDetection>,
+    #[serde(default)]
+    pub agent_tasks: Vec<crate::tools::AgentTask>,
+    #[serde(default)]
+    pub pending_tool_approval: Option<crate::tools::PendingToolApproval>,
     pub running: bool,
     pub game_status: GameAttachStatus,
     pub hdr_tonemap_active: bool,
@@ -710,6 +721,11 @@ pub struct PersonaVoicePreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
 pub enum CoreCommand {
+    DetectExternalAgents,
+    DispatchExternalAgent(crate::tools::AgentRequest),
+    ResolveToolApproval { task_id: String, accept: bool },
+    CancelAgentTask { task_id: String },
+    ListAgentTasks,
     StartSession,
     StopSession,
     UpdateAudioConfig(AudioConfig),
@@ -781,6 +797,12 @@ pub enum CoreCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
+    AgentTasksChanged {
+        revision: u64,
+        tasks: Vec<crate::tools::AgentTask>,
+        pending: Option<crate::tools::PendingToolApproval>,
+        detections: Vec<crate::tools::AgentDetection>,
+    },
     PreparationAnswered {
         request_id: String,
         reply: Result<String, String>,

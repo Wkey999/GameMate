@@ -22,6 +22,7 @@ import {
 } from '@astryxdesign/core';
 import { useEffect, useRef, useState } from 'react';
 import { MemorySettingsCard } from './MemorySettingsCard';
+import { ExternalAgentsCard } from './ExternalAgentsCard';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
 import { isTauri } from '../theme/native';
 import { ABOUT_CONTENT } from '../data/aboutContent';
@@ -461,6 +462,7 @@ export type SaveSettingsHandler = (
 ) => Promise<boolean>;
 
 interface ModelsAndVoicePanelProps {
+  onAgentCommand: (cmd: import('../types/agents').AgentCommand) => Promise<boolean>;
   status: SnapshotStatus;
   bailianSetupPersona?: PersonaTone;
   onAudioChange: (next: AudioConfig) => void;
@@ -483,6 +485,7 @@ function enteredKey(raw: string): string | null {
 }
 
 export function ModelsAndVoicePanel({
+  onAgentCommand,
   status,
   bailianSetupPersona,
   onAudioChange,
@@ -1136,6 +1139,7 @@ export function ModelsAndVoicePanel({
           </Collapsible>
           <MemorySettingsCard status={status} onAutoChange={(enabled) =>
             onSaveSettings({ ...initialSettings, auto_memory_enabled: enabled }, null, null, null)} />
+          <ExternalAgentsCard status={status} onSaveSettings={onSaveSettings} onCommand={onAgentCommand} />
         </VStack>
       )}
     </VStack>
