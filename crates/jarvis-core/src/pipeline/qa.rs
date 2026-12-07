@@ -241,16 +241,61 @@ impl LookupNoticeGuard {
         let line = self.runtime.tease_engine.lock().await
             .pick_web_search_filler(&snapshot.persona_config.tone);
         let request = self.runtime.build_tts_request(&line, true).await;
-        // This path deliberately cannot synthesize: optional feedback never delays the lookup.
-        let Some(prepared) = crate::audio::tts::prepare_cached_tts_audio(&request) else { return; };
+        let cached = crate::audio::tts::prepare_cached_tts_audio(&request);
+        self.start_filler_with(cached, move || prepare_tts_audio(&request, now_epoch_ms()),
+            |tts, prepared, generation| { tts.play_prepared_audio(prepared, Some(generation)); }).await;
+    }
+
+    async fn start_filler_with(
+        &mut self,
+        cached: Option<crate::audio::PreparedTtsAudio>,
+        synthesize: impl FnOnce() -> crate::audio::PreparedTtsAudio + Send + 'static,
+        play: impl FnOnce(Arc<TtsHandle>, crate::audio::PreparedTtsAudio, u64) + Send + 'static,
+    ) {
         let tts = Arc::clone(&self.runtime.tts);
         let expected = tts.playback_generation();
+        // Only cold misses synthesize. This future is raced with lookup, so neither synthesis
+        // nor playback completion holds up the answer. Detached synthesis may still warm disk.
+        let mut prepared = match cached {
+            Some(prepared) => prepared,
+            None => match tokio::task::spawn_blocking(synthesize).await {
+                Ok(prepared) => prepared,
+                Err(_) => return,
+            },
+        };
+        if prepared.path.is_none() { return; }
+        // Optional feedback must never trigger an untracked SAPI fallback on failure.
+        prepared.cleaned_text.clear();
+        let status = self.runtime.state.read().await;
+        if !web_filler_allowed(&status) || self.memory.lock().unwrap().notice_owner != self.owner { return; }
         if self.runtime.speech_generation.load(Ordering::SeqCst) != self.speech_generation { return; }
         let Some(generation) = tts.claim_playback(expected) else { return; };
         self.filler_generation = Some(generation);
         if self.runtime.speech_generation.load(Ordering::SeqCst) != self.speech_generation { return; }
         self.runtime.mic_flags.suppress_auto_vad.store(true, Ordering::Relaxed);
-        let _ = tokio::task::spawn_blocking(move || tts.play_prepared_audio(prepared, Some(generation))).await;
+        if self.runtime.speech_generation.load(Ordering::SeqCst) != self.speech_generation {
+            // A new body cannot activate VAD suppression while this state read lock is held.
+            self.runtime.mic_flags.suppress_auto_vad.store(false, Ordering::Relaxed);
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let memory = self.memory.clone();
+        let owner = self.owner;
+        let speech_generation = self.speech_generation;
+        let playback = tokio::task::spawn_blocking(move || {
+            // Recheck after scheduling too: F9, barge-in or a newer notice may win that gap.
+            let status = runtime.state.blocking_read();
+            if web_filler_allowed(&status)
+                && runtime.speech_generation.load(Ordering::SeqCst) == speech_generation
+                && memory.lock().unwrap().notice_owner == owner
+                && tts.playback_generation() == generation {
+                play(tts, prepared, generation);
+            } else if !prepared.persistent {
+                if let Some(path) = prepared.path { let _ = fs::remove_file(path); }
+            }
+        });
+        drop(status);
+        let _ = playback.await;
     }
 
     fn stop_filler(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
@@ -314,8 +359,8 @@ impl Drop for LookupNoticeGuard {
 }
 
 fn web_filler_allowed(status: &SnapshotStatus) -> bool {
-    status.running
-        && status.last_tts_notice.as_deref() == Some(WEB_LOOKUP_NOTICE)
+    // `running` describes microphone monitoring; typed QA can use the same speech output.
+    status.last_tts_notice.as_deref() == Some(WEB_LOOKUP_NOTICE)
         && !matches!(status.game_status, GameAttachStatus::PausedForPvp { .. })
         && !status.live_telemetry.as_ref().is_some_and(|tel| {
             now_epoch_ms().saturating_sub(tel.timestamp_ms) <= crate::telemetry::TELEMETRY_MAX_AGE_MS
@@ -427,13 +472,13 @@ mod lookup_tests {
     }
 
     #[tokio::test]
-    async fn filler_policy_requires_active_notice_voice_and_no_pvp_or_existing_output() {
+    async fn filler_policy_requires_active_notice_and_no_pvp_or_existing_output() {
         let runtime = JarvisRuntime::new();
         let mut status = runtime.state.read().await.clone();
         status.running = true; status.last_tts_notice = Some(WEB_LOOKUP_NOTICE.into());
         status.voice_phase = VoicePhase::Retrieving;
         assert!(web_filler_allowed(&status));
-        status.running = false; assert!(!web_filler_allowed(&status));
+        status.running = false; assert!(web_filler_allowed(&status));
         status.running = true; status.last_tts_notice = None; assert!(!web_filler_allowed(&status));
         status.last_tts_notice = Some(WEB_LOOKUP_NOTICE.into());
         status.voice_phase = VoicePhase::Speaking; assert!(!web_filler_allowed(&status));
@@ -451,6 +496,89 @@ mod lookup_tests {
         let mut guard = LookupNoticeGuard::new(&runtime, lookup_memory(&runtime));
         guard.start_filler(false).await; // fresh screenshot Boss gate
         assert!(guard.filler_generation.is_none());
+    }
+
+    fn fixture_filler() -> crate::audio::PreparedTtsAudio {
+        crate::audio::PreparedTtsAudio {
+            path: Some(std::path::PathBuf::from("offline-filler-fixture.wav")), is_wav: true,
+            engine_label: "fixture".into(), voice_used: "fixture".into(), persistent: true,
+            fallback_est_ms: 0, cleaned_text: "must not fall back to SAPI".into(), fallback_reason: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_web_filler_without_microphone_plays_and_hot_cache_skips_synthesis() {
+        let runtime = JarvisRuntime::new();
+        {
+            let mut status = runtime.state.write().await;
+            assert!(!status.running);
+            status.voice_phase = VoicePhase::Retrieving;
+            status.last_tts_notice = Some(WEB_LOOKUP_NOTICE.into());
+        }
+        let mut guard = LookupNoticeGuard::new(&runtime, lookup_memory(&runtime));
+        let played = Arc::new(AtomicUsize::new(0));
+        let count = played.clone();
+        guard.start_filler_with(Some(fixture_filler()), || panic!("hot cache must not synthesize"),
+            move |tts, prepared, generation| {
+                assert_eq!(tts.playback_generation(), generation);
+                assert!(prepared.cleaned_text.is_empty());
+                count.fetch_add(1, Ordering::SeqCst);
+            }).await;
+        assert_eq!(played.load(Ordering::SeqCst), 1);
+        assert!(runtime.mic_flags.suppress_auto_vad.load(Ordering::Relaxed));
+        guard.finish().await;
+        assert!(!runtime.mic_flags.suppress_auto_vad.load(Ordering::Relaxed));
+        assert!(runtime.state.read().await.recent_qa.is_empty());
+    }
+
+    #[tokio::test]
+    async fn late_cold_filler_cannot_play_after_lookup_owner_notice_or_speech_changes() {
+        for change in ["lookup", "owner", "notice", "interrupt", "body", "playback"] {
+            let runtime = JarvisRuntime::new();
+            runtime.set_tts_notice(Some(WEB_LOOKUP_NOTICE.into())).await;
+            let memory = lookup_memory(&runtime);
+            let mut guard = LookupNoticeGuard::new(&runtime, memory.clone());
+            let played = Arc::new(AtomicUsize::new(0));
+            let count = played.clone();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let mut filler = Box::pin(guard.start_filler_with(None, move || {
+                let _ = started_tx.send(());
+                release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                let _ = done_tx.send(());
+                fixture_filler()
+            }, move |_, _, _| { count.fetch_add(1, Ordering::SeqCst); }));
+            tokio::select! {
+                _ = &mut filler => panic!("controlled synthesis must wait"),
+                _ = started_rx => {},
+            }
+            let mut newer = None;
+            match change {
+                "lookup" => {}, // The result wins the same select used by lookup_with_progress.
+                "owner" => newer = Some(LookupNoticeGuard::new(&runtime, memory)),
+                "notice" => runtime.set_tts_notice(Some("new notice".into())).await,
+                "interrupt" => { runtime.handle_command(CoreCommand::InterruptSpeech).await.unwrap(); },
+                "body" => { runtime.begin_speaking_with_ducking().await; },
+                "playback" => { runtime.tts.claim_playback(runtime.tts.playback_generation()).unwrap(); },
+                _ => unreachable!(),
+            }
+            if change == "lookup" {
+                drop(filler);
+                // Neither finish nor the main lookup waits for detached cold synthesis.
+                tokio::time::timeout(Duration::from_millis(100), guard.finish()).await.unwrap();
+            } else {
+                release_tx.send(()).unwrap();
+                filler.await;
+                guard.finish().await;
+            }
+            if change == "lookup" { release_tx.send(()).unwrap(); }
+            done_rx.await.unwrap();
+            if let Some(mut newer) = newer { newer.finish().await; }
+            assert_eq!(played.load(Ordering::SeqCst), 0, "{change}");
+            assert!(guard.filler_generation.is_none(), "{change}");
+            assert!(runtime.state.read().await.recent_qa.is_empty());
+        }
     }
 
     fn cited_answer() -> VerifiedAnswer {
@@ -1597,6 +1725,7 @@ impl JarvisRuntime {
         }};
         tokio::pin!(lookup);
         let result = tokio::select! {
+            biased;
             result = &mut lookup => result,
             _ = notice.start_filler(allow_filler) => lookup.await,
         };

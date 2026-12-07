@@ -312,6 +312,17 @@ impl TtsHandle {
 
 /// Synthesize (or fetch from persistent cache) audio to disk without blocking current playback.
 pub fn prepare_tts_audio(req: &TtsSpeakRequest, file_id: u64) -> PreparedTtsAudio {
+    prepare_tts_audio_with(req, file_id, tts_persistent_dir, synthesize_fresh)
+}
+
+// Keep cache promotion and provider synthesis on the same path in offline fixtures.
+fn prepare_tts_audio_with(
+    req: &TtsSpeakRequest,
+    file_id: u64,
+    cache_dir: impl FnOnce() -> Result<PathBuf, String>,
+    synthesize: impl FnOnce(&str, &str, &TtsSpeakRequest, u64)
+        -> Result<(PathBuf, bool, String, String, Option<String>), String>,
+) -> PreparedTtsAudio {
     let formatted = format_text_for_tts_backend(&req.text, &req.provider, &req.model);
     let trimmed = formatted.as_str();
     if trimmed.is_empty() {
@@ -345,16 +356,18 @@ pub fn prepare_tts_audio(req: &TtsSpeakRequest, file_id: u64) -> PreparedTtsAudi
 
     let synth_res: Result<(PathBuf, bool, String, String, Option<String>), String> =
         if req.persistent_cache {
-            if let Some((hit_path, is_wav, engine_label, voice_used)) =
-                find_existing_persistent_cache(trimmed, req)
+            let dir = cache_dir().ok();
+            if let Some((hit_path, is_wav, engine_label, voice_used)) = dir.as_ref()
+                .and_then(|dir| find_existing_persistent_cache_in(dir, trimmed, req))
             {
                 info!("TTS persistent cache hit: {}", hit_path.display());
                 Ok((hit_path, is_wav, engine_label, voice_used, None))
             } else {
-                synthesize_fresh(trimmed, &provider, req, file_id).map(
+                synthesize(trimmed, &provider, req, file_id).map(
                     |(tmp_path, is_wav, engine_label, voice_used, fallback_note)| {
-                        let final_path = if fallback_note.is_none() {
+                        let final_path = if let Some(dir) = dir.filter(|_| fallback_note.is_none()) {
                             promote_to_persistent_cache(
+                                &dir,
                                 trimmed,
                                 req,
                                 &tmp_path,
@@ -370,7 +383,7 @@ pub fn prepare_tts_audio(req: &TtsSpeakRequest, file_id: u64) -> PreparedTtsAudi
                 )
             }
         } else {
-            synthesize_fresh(trimmed, &provider, req, file_id)
+            synthesize(trimmed, &provider, req, file_id)
         };
 
     match synth_res {
@@ -1267,13 +1280,13 @@ fn prepare_cached_tts_audio_in(req: &TtsSpeakRequest, dir: &Path) -> Option<Prep
 }
 
 fn promote_to_persistent_cache(
+    dir: &Path,
     cleaned_text: &str,
     req: &TtsSpeakRequest,
     tmp_path: &Path,
     is_wav: bool,
     engine_label: &str,
 ) -> Result<PathBuf, String> {
-    let dir = tts_persistent_dir()?;
     let actual_prov = if engine_label.contains("Fish Audio") {
         "fish-tts"
     } else if engine_label == bailian::LABEL {
@@ -2065,6 +2078,37 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_feedback_cold_synthesis_persists_once_and_next_request_hits_cache() {
+        let dir = std::env::temp_dir().join(format!("gamemate-filler-cold-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        let req = TtsSpeakRequest { text: "正在核对来源。".into(), provider: "openai-tts".into(),
+            voice: "alloy".into(), base_url: "http://127.0.0.1:9".into(), model: "offline-fixture".into(),
+            api_key: None, tone: PersonaTone::PureTool, persistent_cache: true };
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let synthesize = |_: &str, _: &str, _: &TtsSpeakRequest, _: u64| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let path = dir.join("fake-synthesis.wav");
+            fs::write(&path, [0; 300]).unwrap();
+            Ok((path, true, "OpenAI fixture".into(), "alloy".into(), None))
+        };
+        assert!(prepare_cached_tts_audio_in(&req, &dir).is_none());
+        let first = prepare_tts_audio_with(&req, 1, || Ok(dir.clone()), &synthesize);
+        let path = first.path.unwrap();
+        assert!(first.persistent);
+        assert_eq!(path.parent(), Some(dir.as_path()));
+        assert_eq!(fs::read(&path).unwrap(), [0; 300]);
+        assert!(!dir.join("fake-synthesis.wav").exists());
+        let hot = prepare_cached_tts_audio_in(&req, &dir).unwrap();
+        assert_eq!(hot.path.as_ref(), Some(&path));
+        let again = prepare_tts_audio_with(&req, 2, || Ok(dir.clone()), &synthesize);
+        assert_eq!(again.path.as_ref(), Some(&path));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn optional_cached_feedback_handles_cold_hot_truncated_and_missing_files_offline() {
