@@ -5,6 +5,7 @@ export interface MediaControlConfig {
   preferred_player: MediaPlatform;
   allow_deeplink_in_game: boolean;
   musicdl_bridge_enabled: boolean;
+  musicdl_auto_play: boolean;
 }
 export interface MediaStatus {
   available: boolean;
@@ -14,6 +15,7 @@ export interface MediaStatus {
   source_app: string;
   detected_players: { platform: MediaPlatform; installed: boolean }[];
   musicdl_installed: boolean;
+  musicdl_auto_available: boolean;
   musicdl_download_dir?: string | null;
 }
 export type MediaCommand =
@@ -25,10 +27,10 @@ export type MediaCommand =
   | { cmd: 'sync_downloaded_songs' }
   | { cmd: 'open_recommended_plugin_url'; payload: { plugin_id: 'musicdl' | 'musicsquare' | 'musicsquare_demo' } };
 export const DEFAULT_MEDIA_CONFIG: MediaControlConfig = {
-  enabled: true, preferred_player: 'auto', allow_deeplink_in_game: false, musicdl_bridge_enabled: false,
+  enabled: true, preferred_player: 'auto', allow_deeplink_in_game: false, musicdl_bridge_enabled: false, musicdl_auto_play: false,
 };
 export const EMPTY_MEDIA_STATUS: MediaStatus = {
-  available: false, playing: false, title: '', artist: '', source_app: '', detected_players: [], musicdl_installed: false,
+  available: false, playing: false, title: '', artist: '', source_app: '', detected_players: [], musicdl_installed: false, musicdl_auto_available: false,
 };
 export const MEDIA_PLATFORM_NAMES: Record<MediaPlatform, string> = {
   auto: '自动（网易云 → Spotify → QQ 网页）', netease: '网易云音乐', qq_music: 'QQ 音乐（网页）', spotify: 'Spotify',

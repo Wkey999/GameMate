@@ -309,9 +309,20 @@ impl JarvisRuntime {
     }
 
     pub(super) async fn activate_speaking(&self, speech_gen: u64) -> bool {
+        self.activate_speaking_checked(speech_gen, None, |_| true).await
+    }
+
+    async fn activate_speaking_checked(
+        &self, speech_gen: u64, previous: Option<u64>, allowed: impl FnOnce(&SnapshotStatus) -> bool,
+    ) -> bool {
         let (duck_enabled, duck_pct) = {
             let mut guard = self.state.write().await;
-            if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+            if !allowed(&guard) { return false; }
+            if let Some(previous) = previous {
+                if self.speech_generation.compare_exchange(previous, speech_gen, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                    return false;
+                }
+            } else if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
                 return false;
             }
             self.mic_flags
@@ -441,28 +452,70 @@ impl JarvisRuntime {
 
     pub(super) async fn play_local_song_with_ducking(&self, song: ResolvedLocalSong) {
         let speech_gen = self.begin_speaking_with_ducking().await;
-        // Kill any leftover background music so it never stacks with the local song.
+        let runtime = self.clone();
+        tokio::spawn(async move { runtime.start_local_song(song, speech_gen).await; });
+    }
+
+    pub(super) async fn play_local_song_if_current(
+        &self, song: ResolvedLocalSong, generation: u64, allowed: impl FnOnce(&SnapshotStatus) -> bool,
+    ) -> Option<bool> {
+        let next = generation.wrapping_add(1);
+        if !self.activate_speaking_checked(next, Some(generation), allowed).await { return None; }
+        let started = self.start_local_song(song, next).await;
+        (self.speech_generation.load(Ordering::SeqCst) == next).then_some(started)
+    }
+
+    async fn start_local_song(&self, song: ResolvedLocalSong, speech_gen: u64) -> bool {
+        if self.speech_generation.load(Ordering::SeqCst) != speech_gen { return false; }
         self.tts.stop_bgm();
+        let prep = crate::audio::PreparedTtsAudio {
+            path: Some(song.path),
+            is_wav: song.is_wav,
+            engine_label: format!("本地真唱曲库({})", song.title),
+            voice_used: song.id,
+            persistent: true,
+            fallback_est_ms: 45_000,
+            cleaned_text: String::new(),
+            fallback_reason: None,
+        };
+        let Some(outcome) = self.start_prepared_audio(prep, speech_gen).await else { return false };
+        if let Some(reason) = &outcome.fallback_reason {
+            self.set_tts_notice(Some(reason.clone())).await;
+        } else {
+            info!("Local song via {} [{}] ({}ms)", outcome.engine_label, outcome.voice_used, outcome.duration_ms);
+            self.set_tts_notice(None).await;
+        }
+        if outcome.playback_started_at.is_none() {
+            self.finish_speaking_if_current(speech_gen).await;
+            return false;
+        }
         let runtime = self.clone();
         tokio::spawn(async move {
-            let tag = format!("Local song {}", song.id);
-            let prep = crate::audio::PreparedTtsAudio {
-                path: Some(song.path),
-                is_wav: song.is_wav,
-                engine_label: format!("本地真唱曲库({})", song.title),
-                voice_used: song.id,
-                persistent: true,
-                fallback_est_ms: 45_000,
-                cleaned_text: String::new(),
-                fallback_reason: None,
-            };
-            let _ = runtime
-                .play_prepared_audio_and_wait_bounds(
-                    prep, speech_gen, 300, 1_000, 420_000, true, &tag, None,
-                )
-                .await;
+            sleep_unless_cancelled(&runtime.speech_generation, speech_gen,
+                (outcome.duration_ms + 300).clamp(1_000, 420_000)).await;
             runtime.finish_speaking_if_current(speech_gen).await;
         });
+        true
+    }
+
+    pub(super) async fn play_search_notice_text(&self, text: &str, generation: u64, done: &AtomicBool) {
+        let request = self.build_tts_request_for_persona(text, false, None).await;
+        let Ok(prep) = tokio::task::spawn_blocking(move || prepare_tts_audio(&request, generation)).await else { return };
+        let can_start = {
+            let state = self.state.read().await;
+            state.running && matches!(state.voice_phase, VoicePhase::Idle | VoicePhase::Listening)
+                && !matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
+                && !(state.coop_voice_active && state.audio_config.auto_protect_coop_voice)
+                && state.live_telemetry.as_ref().is_none_or(|t| !t.in_combat && t.active_boss_name.is_none())
+                && !self.qa_in_flight.load(Ordering::Acquire) && !self.mic_flags.recording.load(Ordering::Acquire)
+        };
+        if done.load(Ordering::Acquire) || !can_start || !self.activate_speaking(generation).await {
+            if let Some(path) = prep.path.filter(|_| !prep.persistent) { let _ = fs::remove_file(path); }
+            return;
+        }
+        self.play_prepared_audio_and_wait_bounds(prep, generation, 100, 450, 5_000,
+            false, "Music search notice", None).await;
+        self.finish_speaking_if_current(generation).await;
     }
 
     pub(super) fn spawn_streaming_tts_consumer(

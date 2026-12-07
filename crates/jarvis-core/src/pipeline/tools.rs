@@ -310,8 +310,18 @@ impl JarvisRuntime {
             let generation = self.speech_generation.load(Ordering::SeqCst);
             self.agent_gate.lock().await.resolve_musicdl(id, accept, now_epoch_ms())?;
             self.publish_agent_state().await;
-            let result = if !accept { "已取消安装 musicdl。".into() } else { self.launch_musicdl_install(pending.target.as_deref(), pending.expires_at_ms, generation).await };
-            self.push_system_activity(SystemActivityKind::Extension, result, None, None).await;
+            if accept && !self.synthetic {
+                let runtime = self.clone();
+                tokio::spawn(async move {
+                    let result = runtime.launch_musicdl_install(pending.target.as_deref(), pending.expires_at_ms, generation).await;
+                    runtime.push_system_activity(SystemActivityKind::Extension, result, None, None).await;
+                });
+            } else {
+                let result = if accept {
+                    self.launch_musicdl_install(pending.target.as_deref(), pending.expires_at_ms, generation).await
+                } else { "已取消安装 musicdl。".into() };
+                self.push_system_activity(SystemActivityKind::Extension, result, None, None).await;
+            }
             return Ok(());
         }
         if id.starts_with("mcp-tool-") { return self.resolve_mcp_approval(id, accept).await; }

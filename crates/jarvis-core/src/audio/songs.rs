@@ -20,6 +20,7 @@ use crate::audio::masters::persona_to_master_key;
 use crate::protocol::{LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, PersonaTone};
 mod musicdl;
 pub use musicdl::{musicdl_download_dir_in, sync_downloaded_songs_in};
+pub(crate) use musicdl::{MusicdlStaging, import_fetched_song_in, validated_musicdl_audio};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SongCatalog {

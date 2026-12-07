@@ -1,22 +1,24 @@
 use super::*;
 
-struct InstallFixture { python: SyncMutex<Option<std::path::PathBuf>>, launches: std::sync::atomic::AtomicUsize }
+struct InstallFixture { python: SyncMutex<Option<std::path::PathBuf>>, launches: std::sync::atomic::AtomicUsize, fail: bool }
 impl crate::tools::media::MediaBackend for InstallFixture {
     fn snapshot(&self) -> Result<MediaStatus, &'static str> { Ok(MediaStatus::default()) }
     fn control(&self, _: MediaAction) -> Result<(), &'static str> { Ok(()) }
     fn detect_players(&self) -> Vec<crate::tools::media::MediaPlayerDetection> { vec![] }
     fn open_uri(&self, _: &str) -> Result<(), &'static str> { panic!("no native URI") }
     fn detect_python(&self) -> Option<std::path::PathBuf> { self.python.lock().unwrap().clone() }
+    fn musicdl_module_present(&self, _: &std::path::Path) -> bool { !self.fail && self.launches.load(Ordering::Acquire) == 1 }
     fn install_musicdl(&self, python: &std::path::Path) -> Result<(), &'static str> {
         assert_eq!(crate::tools::media::musicdl_install_invocation(python).unwrap().args, ["-m", "pip", "install", "musicdl"]);
-        self.launches.fetch_add(1, Ordering::SeqCst); Ok(())
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        if self.fail { Err("musicdl_install_failed") } else { Ok(()) }
     }
 }
 #[tokio::test]
-async fn media_install_mock_missing_python_reject_expire_path_game_recheck_and_visible_launch_only() {
+async fn media_install_mock_approval_path_recheck_and_completion_refresh() {
     let dir = crate::tools::tests::fixture_dir(); let python = dir.join("python.exe"); std::fs::write(&python, []).unwrap();
-    for scenario in ["missing", "reject", "expired", "path_changed", "game", "disabled", "accept"] {
-        let backend = Arc::new(InstallFixture { python: SyncMutex::new((scenario != "missing").then_some(python.clone())), launches: std::sync::atomic::AtomicUsize::new(0) });
+    for scenario in ["missing", "reject", "expired", "path_changed", "game", "disabled", "accept", "install_failed"] {
+        let backend = Arc::new(InstallFixture { python: SyncMutex::new((scenario != "missing").then_some(python.clone())), launches: std::sync::atomic::AtomicUsize::new(0), fail: scenario == "install_failed" });
         let rt = JarvisRuntime::with_synthetic_media(backend.clone());
         rt.handle_command(CoreCommand::InstallMusicdl).await.unwrap();
         assert_eq!(backend.launches.load(Ordering::SeqCst), 0);
@@ -34,11 +36,15 @@ async fn media_install_mock_missing_python_reject_expire_path_game_recheck_and_v
             assert!(!rt.launch_musicdl_install(Some(python.to_string_lossy().as_ref()), now_epoch_ms() + 120_000, u64::MAX).await.starts_with("已打开"));
             assert_eq!(backend.launches.load(Ordering::SeqCst), 0);
             let _ = rt.resolve_tool_approval(&pending.task_id, scenario != "reject").await;
-            assert_eq!(backend.launches.load(Ordering::SeqCst), usize::from(scenario == "accept"), "{scenario}");
+            assert_eq!(backend.launches.load(Ordering::SeqCst), usize::from(matches!(scenario, "accept" | "install_failed")), "{scenario}");
             let _ = rt.resolve_tool_approval(&pending.task_id, true).await;
-            assert_eq!(backend.launches.load(Ordering::SeqCst), usize::from(scenario == "accept"));
+            assert_eq!(backend.launches.load(Ordering::SeqCst), usize::from(matches!(scenario, "accept" | "install_failed")));
         }
-        assert!(rt.state.read().await.recent_qa.is_empty());
+        let state = rt.state.read().await;
+        assert!(state.recent_qa.is_empty());
+        assert_eq!(state.media_status.musicdl_auto_available, scenario == "accept");
+        if scenario == "accept" { assert!(state.system_activities[0].summary.contains("已安装就绪")); }
+        if scenario == "install_failed" { assert!(state.system_activities[0].summary.contains("安装失败")); }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1155,5 +1161,127 @@ async fn media_musicdl_sync_receipt_and_cancelled_prompt_are_visible_without_rea
     );
     assert!(spoken.lock().unwrap().iter().any(|s| s.contains("已取消")));
     assert!(backend.calls.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[derive(Default)]
+struct AutoplayFixture {
+    fetches: std::sync::atomic::AtomicUsize,
+    calls: SyncMutex<Vec<String>>,
+    mode: &'static str,
+    observed_cancel: AtomicBool,
+}
+
+impl MediaBackend for AutoplayFixture {
+    fn snapshot(&self) -> Result<MediaStatus, &'static str> { Ok(MediaStatus::default()) }
+    fn control(&self, _: MediaAction) -> Result<(), &'static str> { Ok(()) }
+    fn detect_players(&self) -> Vec<MediaPlayerDetection> { Vec::new() }
+    fn open_uri(&self, uri: &str) -> Result<(), &'static str> {
+        self.calls.lock().unwrap().push(uri.into());
+        Ok(())
+    }
+    fn detect_python(&self) -> Option<std::path::PathBuf> { Some("fixture-python.exe".into()) }
+    fn auto_fetch_musicdl(
+        &self, _: &std::path::Path, query: &str, staging: &std::path::Path, timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<crate::tools::media::FetchedMusicdlTrack, &'static str> {
+        assert_eq!(timeout, Duration::from_secs(25));
+        assert_eq!(query, "梨花香");
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        if self.mode == "timeout" { return Err("musicdl_fetch_timeout"); }
+        if self.mode == "wait" {
+            let start = Instant::now();
+            while !cancelled.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.observed_cancel.store(cancelled.load(Ordering::Acquire), Ordering::Release);
+            return Err("media_cancelled");
+        }
+        let path = staging.join(if self.mode == "format" { "test.flac" } else { "test.wav" });
+        if self.mode == "escape" {
+            return Ok(crate::tools::media::FetchedMusicdlTrack {
+                path: staging.join("..").join("escape.wav"), title: "拒绝路径".into(), artist: "".into(),
+            });
+        }
+        let mut bytes = vec![0u8; 512];
+        bytes[..12].copy_from_slice(b"RIFF\0\0\0\0WAVE");
+        std::fs::write(&path, bytes).unwrap();
+        Ok(crate::tools::media::FetchedMusicdlTrack { path, title: "合成的歌曲".into(), artist: "歌手".into() })
+    }
+}
+
+async fn fixture_autoplay(mode: &'static str) -> (JarvisRuntime, Arc<AutoplayFixture>, std::path::PathBuf) {
+    let backend = Arc::new(AutoplayFixture { mode, ..Default::default() });
+    let mut runtime = JarvisRuntime::with_synthetic_media(backend.clone());
+    let dir = crate::tools::tests::fixture_dir();
+    runtime.synthetic_song_dirs = vec![dir.clone()];
+    {
+        let mut state = runtime.state.write().await;
+        let config = &mut state.advanced_settings.media_control;
+        config.musicdl_bridge_enabled = true;
+        config.musicdl_auto_play = true;
+    }
+    (runtime, backend, dir)
+}
+
+async fn request_autoplay(runtime: &JarvisRuntime) {
+    runtime.handle_command(CoreCommand::PlayExternalSong {
+        query: "梨花香".into(), platform: Some(MediaPlatform::QqMusic),
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn media_autoplay_imports_alias_and_second_request_hits_local_during_game() {
+    let (rt, backend, dir) = fixture_autoplay("").await;
+    rt.state.write().await.game_status = attached();
+    request_autoplay(&rt).await;
+    let catalog = std::fs::read_to_string(dir.join("songs.json")).unwrap();
+    let catalog: crate::audio::songs::SongCatalog = serde_json::from_str(&catalog).unwrap();
+    let song = &catalog.songs[0];
+    assert_eq!(song.title, "合成的歌曲");
+    assert_eq!(song.aliases, ["合成的歌曲", "合成的歌曲 - 歌手", "梨花香"]);
+    assert_eq!(song.easter_egg_triggers, song.aliases);
+    assert!(rt.state.read().await.system_activities[0].summary.contains("已加入本地歌单"));
+    request_autoplay(&rt).await;
+    assert_eq!(backend.fetches.load(Ordering::Acquire), 1);
+    assert!(backend.calls.lock().unwrap().is_empty());
+    assert!(rt.state.read().await.system_activities[0].summary.contains("本地歌单"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn media_autoplay_failure_falls_back_only_outside_protected_game() {
+    for (mode, expected) in [("format", "音频检查"), ("escape", "音频检查"), ("timeout", "超时")] {
+        let (rt, backend, dir) = fixture_autoplay(mode).await;
+        request_autoplay(&rt).await;
+        assert_eq!(&*backend.calls.lock().unwrap(), &["https://y.qq.com/n/ryqq/search?w=%E6%A2%A8%E8%8A%B1%E9%A6%99"]);
+        assert!(rt.state.read().await.system_activities.iter().any(|entry| entry.summary.contains(expected)));
+        assert!(!dir.join("songs.json").exists());
+        rt.state.write().await.game_status = attached();
+        request_autoplay(&rt).await;
+        assert_eq!(backend.calls.lock().unwrap().len(), 1);
+        assert!(rt.state.read().await.system_activities[0].summary.contains("游戏内暂不打开"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn media_autoplay_f9_and_pvp_prevent_fetch_completion_or_fallback() {
+    let (rt, backend, dir) = fixture_autoplay("wait").await;
+    let running = rt.clone();
+    let search = tokio::spawn(async move { request_autoplay(&running).await; });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while backend.fetches.load(Ordering::Acquire) == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }).await.unwrap();
+    rt.interrupt_active_speech().await;
+    search.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !backend.observed_cancel.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }).await.unwrap();
+    rt.state.write().await.game_status = GameAttachStatus::PausedForPvp { process_name: "test.exe".into() };
+    request_autoplay(&rt).await;
+    assert_eq!(backend.fetches.load(Ordering::Acquire), 1);
+    assert!(backend.calls.lock().unwrap().is_empty());
+    assert!(!dir.join("songs.json").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }

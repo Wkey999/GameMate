@@ -413,21 +413,30 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       break;
     }
     case 'refresh_media_status':
-      browserPreviewState.media_status = structuredClone(EMPTY_MEDIA_STATUS);
+      browserPreviewState.media_status ??= structuredClone(EMPTY_MEDIA_STATUS);
       break;
     case 'install_musicdl':
       if (browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
       browserPreviewState.pending_tool_approval = { kind: 'musicdl_install', task_id: `musicdl-preview-${now}`, agent: 'orca', expires_at_ms: now + 120000,
-        task_preview: '安装 musicdl · 将打开可见窗口运行 python -m pip install musicdl；窗口启动不代表安装成功。', target: null };
+        task_preview: '安装 musicdl · 确认后在后台运行 Python pip，完成后会刷新检测结果。', target: null };
       browserPreviewState.system_activities.unshift({ id: `install-preview-${now}`, timestamp_ms: now, kind: 'extension', summary: '浏览器预览：安装请求等待审批，未启动进程。' });
       break;
+    case 'play_external_song': {
+      const media = browserPreviewState.media_status ?? EMPTY_MEDIA_STATUS;
+      const config = browserPreviewState.advanced_settings.media_control ?? DEFAULT_MEDIA_CONFIG;
+      const canAuto = config.enabled && config.musicdl_bridge_enabled && config.musicdl_auto_play && media.musicdl_auto_available;
+      browserPreviewState.system_activities.unshift({
+        id: 'song-preview-' + now + '-' + ++previewReceiptSequence, timestamp_ms: now, kind: 'media',
+        summary: canAuto ? '浏览器预览：已模拟后台找歌、加入本地歌单和播放。' : '浏览器预览：已模拟打开正版搜索页。',
+      });
+      browserPreviewState.system_activities = browserPreviewState.system_activities.slice(0, 40);
+      break;
+    }
     case 'media_control':
-    case 'play_external_song':
     case 'launch_musicdl_download':
     case 'sync_downloaded_songs':
     case 'open_recommended_plugin_url':
       // Browser fixture is deliberately disconnected from native SMTC, registry and URI launch.
-      browserPreviewState.media_status = structuredClone(EMPTY_MEDIA_STATUS);
       browserPreviewState.recent_qa.unshift({
         id: `media-receipt-preview-${now}-${++previewReceiptSequence}`, timestamp_ms: now, question: '媒体播控预览',
         answer: '浏览器预览：操作已模拟；未检测本机、访问网络、启动终端、导入音频或控制真实播放器。',
@@ -457,7 +466,8 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       const approval = browserPreviewState.pending_tool_approval;
       if (approval?.kind === 'musicdl_install' && approval.task_id === cmd.payload.task_id) {
         browserPreviewState.pending_tool_approval = null;
-        browserPreviewState.system_activities.unshift({ id: `install-resolved-preview-${now}`, timestamp_ms: now, kind: 'extension', summary: cmd.payload.accept ? '浏览器预览：已模拟打开安装窗口，不代表安装完成；未执行真实进程或安装。' : '浏览器预览：已取消安装。' });
+        if (cmd.payload.accept) browserPreviewState.media_status = { ...EMPTY_MEDIA_STATUS, musicdl_installed: true, musicdl_auto_available: true };
+        browserPreviewState.system_activities.unshift({ id: `install-resolved-preview-${now}`, timestamp_ms: now, kind: 'extension', summary: cmd.payload.accept ? '浏览器预览：已模拟安装完成并刷新检测，可开启自动找歌直放。' : '浏览器预览：已取消安装。' });
         break;
       }
       if (approval?.kind === 'mcp_tool' && approval.task_id === cmd.payload.task_id) {

@@ -121,8 +121,21 @@ fn run(
         Err(_) => return failed(),
     };
     let mut command = Command::new(&invocation.executable);
+    command.args(&invocation.args);
+    run_command(command, &cancelled, timeout)
+}
+
+pub(super) fn run_command(
+    mut command: Command,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> ExecutionResult {
+    if cancelled.load(Ordering::Acquire) {
+        return ExecutionResult { state: TaskState::Cancelled, output: Vec::new() };
+    }
+    let failed = || ExecutionResult { state: TaskState::Failed, output: Vec::new() };
+    let started = Instant::now();
     command
-        .args(&invocation.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -151,7 +164,6 @@ fn run(
     let out = output.clone();
     let stderr = child.stderr.take().unwrap();
     let stderr_reader = std::thread::spawn(move || drain(stderr, out));
-    let started = Instant::now();
     let state = loop {
         if cancelled.load(Ordering::Acquire) {
             break TaskState::Cancelled;

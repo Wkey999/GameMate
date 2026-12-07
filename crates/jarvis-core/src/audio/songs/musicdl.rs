@@ -82,16 +82,82 @@ pub fn sync_downloaded_songs_in(songs: &Path, tone: &PersonaTone) -> Result<Sync
             result.unsupported += 1;
             continue;
         }
-        match import_one(&src, songs, tone, &ext) {
-            Ok(true) => result.imported += 1,
-            Ok(false) => result.skipped += 1,
+        match import_one(&src, songs, tone, &ext, None) {
+            Ok((true, _)) => result.imported += 1,
+            Ok((false, _)) => result.skipped += 1,
             Err(_) => result.failed += 1,
         }
     }
     Ok(result)
 }
 
-fn import_one(src: &Path, songs: &Path, tone: &PersonaTone, ext: &str) -> Result<bool, String> {
+pub(crate) struct MusicdlStaging(PathBuf);
+
+impl MusicdlStaging {
+    pub(crate) fn create() -> std::io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let parent = std::env::temp_dir().canonicalize()?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let path = parent.join(format!(
+            "gamemate-musicdl-{}-{stamp}-{}", std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path { &self.0 }
+}
+
+impl Drop for MusicdlStaging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn validated_musicdl_audio(staging: &Path, path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let staging = staging.canonicalize().ok().filter(|_| plain(staging))?;
+    // Normalize drive prefixes with canonicalize, but examine every original ancestor
+    // before accepting a path whose final name happens to point back into staging.
+    for component in path.components() {
+        match component {
+            Component::Normal(part) if part.to_string_lossy().contains(':') => return None,
+            Component::ParentDir | Component::CurDir => return None,
+            _ => {}
+        }
+    }
+    if !path.is_absolute() || !path.ancestors().all(plain) {
+        return None;
+    }
+    let path = path.canonicalize().ok()?;
+    if !path.starts_with(staging) || !matches!(audio_extension(&path).as_deref(), Some("mp3" | "wav")) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(&path).ok()?;
+    (meta.is_file() && !is_reparse(&meta) && (257..=25 * 1024 * 1024).contains(&meta.len())).then_some(path)
+}
+
+fn audio_extension(path: &Path) -> Option<String> {
+    Some(path.extension()?.to_str()?.to_ascii_lowercase())
+}
+
+pub(crate) fn import_fetched_song_in(
+    src: &Path, songs_dir: &Path, title: &str, artist: &str, query_alias: &str, tone: &PersonaTone,
+) -> Result<ResolvedLocalSong, String> {
+    let _lock = SYNC_LOCK.lock().map_err(|e| e.to_string())?;
+    if !songs_dir.is_absolute() || !songs_dir.ancestors().all(plain) {
+        return Err("曲库目录不可用".into());
+    }
+    let ext = audio_extension(src).filter(|ext| matches!(ext.as_str(), "mp3" | "wav"))
+        .ok_or("音频格式无效")?;
+    let (_, id) = import_one(src, songs_dir, tone, &ext, Some((title, artist, query_alias)))?;
+    resolve_local_song_by_id_in_dirs(&[songs_dir.to_path_buf()], &id, tone).ok_or("曲目无法加入歌单".into())
+}
+
+fn import_one(
+    src: &Path, songs: &Path, tone: &PersonaTone, ext: &str, labels: Option<(&str, &str, &str)>,
+) -> Result<(bool, String), String> {
     let metadata = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
     if !metadata.is_file()
         || is_reparse(&metadata)
@@ -109,6 +175,9 @@ fn import_one(src: &Path, songs: &Path, tone: &PersonaTone, ext: &str) -> Result
     if bytes.len() as u64 != metadata.len() {
         return Err("音频复制期间发生变化".into());
     }
+    if labels.is_some() && !valid_audio_header(&bytes, ext) {
+        return Err("下载文件不是可识别的 MP3/WAV".into());
+    }
     // Reuse the workspace's SHA-256 dependency; identical downloads have one stable catalog ID.
     use sha2::{Digest, Sha256};
     let id = format!("musicdl_{:x}", Sha256::digest(&bytes));
@@ -117,10 +186,21 @@ fn import_one(src: &Path, songs: &Path, tone: &PersonaTone, ext: &str) -> Result
     let catalog = read_song_catalog_for_write(songs)?;
     if let Some(entry) = catalog.songs.iter().find(|s| s.id == id) {
         let registered = songs.join(safe_audio_file_name(&entry.default_file)?);
-        if plain(&registered) && fs::read(registered).map_err(|e| e.to_string())? == bytes {
-            return Ok(false);
+        if !fs::symlink_metadata(&registered).is_ok_and(|m| m.is_file() && !is_reparse(&m) && m.len() == bytes.len() as u64)
+            || fs::read(registered).map_err(|e| e.to_string())? != bytes {
+            return Err("已有曲目标识冲突，未覆盖".into());
         }
-        return Err("已有曲目标识冲突，未覆盖".into());
+        if let Some((title, artist, query)) = labels {
+            let mut catalog = catalog;
+            let entry = catalog.songs.iter_mut().find(|s| s.id == id).unwrap();
+            let before = (entry.aliases.len(), entry.easter_egg_triggers.len());
+            append_labels(&mut entry.aliases, title, artist, query);
+            append_labels(&mut entry.easter_egg_triggers, title, artist, query);
+            if before != (entry.aliases.len(), entry.easter_egg_triggers.len()) {
+                write_song_catalog_atomic(songs, &catalog)?;
+            }
+        }
+        return Ok((false, id));
     }
     match fs::OpenOptions::new()
         .write(true)
@@ -136,26 +216,28 @@ fn import_one(src: &Path, songs: &Path, tone: &PersonaTone, ext: &str) -> Result
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if !plain(&target) || fs::read(&target).map_err(|e| e.to_string())? != bytes {
+            if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file() && !is_reparse(&m) && m.len() == bytes.len() as u64)
+                || fs::read(&target).map_err(|e| e.to_string())? != bytes {
                 return Err("已有文件冲突，未覆盖".into());
             }
         }
         Err(e) => return Err(e.to_string()),
     }
-    let title = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("下载曲目")
-        .to_string();
+    let (title, artist, query) = labels.unwrap_or_else(|| {
+        (src.file_stem().and_then(|s| s.to_str()).unwrap_or("下载曲目"), "", "")
+    });
+    let title = if title.trim().is_empty() { query.trim() } else { title.trim() };
+    let mut aliases = Vec::new();
+    append_labels(&mut aliases, title, artist, query);
     // If registration fails the complete copied file remains; retry reuses it after exact equality.
     upsert_local_song_entry_in_dir(
         LocalSongUpsertRequest {
-            id,
-            title: title.clone(),
-            aliases: vec![title.clone()],
+            id: id.clone(),
+            title: title.into(),
+            aliases: aliases.clone(),
             default_file: name,
             intro_line: String::new(),
-            easter_egg_triggers: vec![title],
+            easter_egg_triggers: aliases,
             game_filter: vec![],
             cooldown_secs: 0,
             passive_death_trigger_at: None,
@@ -164,7 +246,27 @@ fn import_one(src: &Path, songs: &Path, tone: &PersonaTone, ext: &str) -> Result
         tone,
         songs,
     )?;
-    Ok(true)
+    Ok((true, id))
+}
+
+fn append_labels(aliases: &mut Vec<String>, title: &str, artist: &str, query: &str) {
+    let credited = (!artist.trim().is_empty()).then(|| format!("{} - {}", title.trim(), artist.trim()));
+    for item in [Some(title), credited.as_deref(), Some(query)].into_iter().flatten() {
+        let item = item.trim();
+        if !item.is_empty() && !aliases.iter().any(|existing| existing.eq_ignore_ascii_case(item)) {
+            aliases.push(item.to_owned());
+        }
+    }
+}
+
+fn valid_audio_header(bytes: &[u8], ext: &str) -> bool {
+    match ext {
+        "wav" => (bytes.starts_with(b"RIFF") || bytes.starts_with(b"RF64"))
+            && bytes.get(8..12) == Some(b"WAVE"),
+        "mp3" => bytes.starts_with(b"ID3") || bytes.starts_with(&[0xff])
+            && bytes.get(1).is_some_and(|byte| byte & 0xe0 == 0xe0),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +424,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        assert!(validated_musicdl_audio(&dir.0.join("musicdl_downloads"), &link.join("escape.mp3")).is_none());
         let result = sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool).unwrap();
         fs::remove_dir(&link).unwrap();
         assert_eq!((result.imported, result.failed), (0, 0));

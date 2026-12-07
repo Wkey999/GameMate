@@ -1,6 +1,9 @@
 //! Native media bus, fixed public lookup and an opt-in user-provided musicdl bridge.
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, sync::atomic::AtomicBool, time::Duration};
+
+#[cfg(any(windows, test))]
+mod musicdl;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +33,7 @@ pub struct MediaControlConfig {
     pub preferred_player: MediaPlatform,
     pub allow_deeplink_in_game: bool,
     pub musicdl_bridge_enabled: bool,
+    pub musicdl_auto_play: bool,
 }
 impl Default for MediaControlConfig {
     fn default() -> Self {
@@ -38,6 +42,7 @@ impl Default for MediaControlConfig {
             preferred_player: MediaPlatform::Auto,
             allow_deeplink_in_game: false,
             musicdl_bridge_enabled: false,
+            musicdl_auto_play: false,
         }
     }
 }
@@ -58,11 +63,25 @@ pub struct MediaStatus {
     pub source_app: String,
     pub detected_players: Vec<MediaPlayerDetection>,
     pub musicdl_installed: bool,
+    pub musicdl_auto_available: bool,
     pub musicdl_download_dir: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct FetchedMusicdlTrack {
+    pub path: PathBuf,
+    pub title: String,
+    pub artist: String,
 }
 
 pub trait MediaBackend: Send + Sync {
     fn detect_python(&self) -> Option<PathBuf> { None }
+    fn musicdl_module_present(&self, _python: &Path) -> bool { false }
+    fn auto_fetch_musicdl(
+        &self, _python: &Path, _query: &str, _staging_dir: &Path, _timeout: Duration, _cancelled: &AtomicBool,
+    ) -> Result<FetchedMusicdlTrack, &'static str> {
+        Err("musicdl_unavailable")
+    }
     fn install_musicdl(&self, _python: &Path) -> Result<(), &'static str> { Err("musicdl_python_missing") }
     // Host calls these only on a blocking worker. Windows objects never cross that worker.
     fn snapshot(&self) -> Result<MediaStatus, &'static str>;
@@ -150,12 +169,24 @@ pub fn python_from_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
 }
 fn executable_from_path(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
-        .filter(|dir| {
-            local_absolute_dir(dir)
-                && dir.ancestors().all(|parent| std::fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir() && !is_reparse(&m)))
+        .filter(|dir| name != "python.exe" || !dir.components().any(|c| {
+            c.as_os_str().eq_ignore_ascii_case("WindowsApps")
+        }))
+        .filter_map(|dir| trusted_executable(&dir, name))
+        .next()
+}
+fn trusted_executable(dir: &Path, name: &str) -> Option<PathBuf> {
+    if !trusted_directory(dir) { return None; }
+    let file = dir.join(name);
+    std::fs::symlink_metadata(&file)
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && !is_reparse(&m))
+        .then_some(file)
+}
+fn trusted_directory(dir: &Path) -> bool {
+    local_absolute_dir(dir)
+        && dir.ancestors().all(|parent| {
+            std::fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir() && !is_reparse(&m))
         })
-        .map(|dir| dir.join(name))
-        .find(|file| std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && !is_reparse(&m)))
 }
 pub fn musicdl_install_invocation(python: &Path) -> Result<super::Invocation, &'static str> {
     if !python.is_absolute() || python.file_name().is_none_or(|n| n != "python.exe") { return Err("musicdl_python_missing"); }
@@ -465,12 +496,16 @@ mod native {
         fn detect_python(&self) -> Option<PathBuf> {
             python_from_path(&std::env::var_os("PATH").unwrap_or_default())
         }
+        fn musicdl_module_present(&self, python: &Path) -> bool {
+            musicdl::module_present(python, std::env::var_os("APPDATA").as_deref().map(Path::new))
+        }
+        fn auto_fetch_musicdl(
+            &self, python: &Path, query: &str, staging_dir: &Path, timeout: Duration, cancelled: &AtomicBool,
+        ) -> Result<FetchedMusicdlTrack, &'static str> {
+            musicdl::fetch(python, query, staging_dir, timeout, cancelled)
+        }
         fn install_musicdl(&self, python: &Path) -> Result<(), &'static str> {
-            use std::os::windows::process::CommandExt;
-            let invocation = musicdl_install_invocation(python)?;
-            std::process::Command::new(invocation.executable).args(invocation.args)
-                .creation_flags(0x00000010).spawn().map_err(|_| "musicdl_install_failed")?;
-            Ok(())
+            musicdl::install(python)
         }
         fn snapshot(&self) -> Result<MediaStatus, &'static str> {
             let _apartment = Apartment::new()?;
@@ -574,7 +609,10 @@ mod native {
             parse_netease_song_id(&crate::brain::http::winhttp_get_text_capped(&url, 2_500).ok()?)
         }
         fn detect_musicdl(&self) -> Option<PathBuf> {
-            musicdl_from_path(std::env::var_os("PATH").as_deref().unwrap_or_default())
+            musicdl::detect(
+                std::env::var_os("PATH").as_deref().unwrap_or_default(),
+                std::env::var_os("APPDATA").as_deref().map(Path::new),
+            )
         }
         fn launch_musicdl(&self, exe: &Path, query: &str, dir: &Path) -> Result<(), &'static str> {
             use std::os::windows::process::CommandExt;

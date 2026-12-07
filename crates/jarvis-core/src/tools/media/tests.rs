@@ -164,7 +164,7 @@ fn old_config_media_defaults_and_protocol_roundtrips() {
     );
     let partial: MediaControlConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
     assert!(!partial.enabled && !partial.allow_deeplink_in_game);
-    assert!(!partial.musicdl_bridge_enabled);
+    assert!(!partial.musicdl_bridge_enabled && !partial.musicdl_auto_play);
     assert!(
         !serde_json::from_str::<MediaStatus>("{}")
             .unwrap()

@@ -134,6 +134,8 @@ pub struct JarvisRuntime {
     agent_executor: Arc<dyn crate::tools::ToolExecutor>,
     media_backend: Arc<dyn crate::tools::media::MediaBackend>,
     media_gate: Arc<Mutex<()>>,
+    music_search_revision: Arc<AtomicU64>,
+    musicdl_install_gate: Arc<Mutex<()>>,
     media_notices: Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<String>)>>>,
     synthetic_song_dirs: Vec<std::path::PathBuf>,
     agent_tick_started: Arc<AtomicBool>,
@@ -441,6 +443,8 @@ impl JarvisRuntime {
             media_backend: if synthetic { Arc::new(crate::tools::media::UnavailableMediaBackend) }
                 else { Arc::new(crate::tools::media::NativeMediaBackend) },
             media_gate: Arc::new(Mutex::new(())),
+            music_search_revision: Arc::new(AtomicU64::new(0)),
+            musicdl_install_gate: Arc::new(Mutex::new(())),
             media_notices: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             synthetic_song_dirs: Vec::new(),
             agent_tick_started: Arc::new(AtomicBool::new(false)),

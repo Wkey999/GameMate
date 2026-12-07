@@ -491,7 +491,7 @@ impl ActionGate {
     }
     pub(crate) fn register_musicdl_install(&mut self, python: &Path, now: u64) -> Result<String, &'static str> {
         let invocation = media::musicdl_install_invocation(python)?;
-        let id = self.register_musicdl("安装 musicdl · 将打开可见窗口运行 python -m pip install musicdl；窗口启动不代表安装成功。".into(), now)?;
+        let id = self.register_musicdl("安装 musicdl · 确认后在后台运行 Python pip，完成后刷新检测状态。".into(), now)?;
         let pending = self.musicdl_pending.as_mut().unwrap();
         pending.kind = Some("musicdl_install".into());
         pending.target = Some(invocation.executable.to_string_lossy().into_owned());

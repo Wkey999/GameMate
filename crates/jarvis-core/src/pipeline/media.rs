@@ -1,4 +1,6 @@
 use super::*;
+
+mod autoplay;
 use crate::tools::media::{
     MediaAction, MediaBackend, MediaPlatform, MediaStatus, clean_query, search_uri,
 };
@@ -215,7 +217,7 @@ fn error_reply(code: &str) -> &'static str {
             "第三方开源扩展（用户自备）的 musicdl 桥默认关闭，请到扩展与插件开启。"
         }
         "musicdl_not_installed" => {
-            "musicdl_not_installed：未在可信 PATH 找到 musicdl.exe，请查看扩展与插件的上游入口，自行安装后重新检测。"
+            "musicdl_not_installed：未找到本机 musicdl.exe，请查看扩展与插件的上游入口，自行安装后重新检测。"
         }
         "musicdl_invalid_query" => "歌名须为 1–120 字，且不能以前导横线开头。",
         "musicdl_launch_failed" => "未能启动本机 musicdl 终端，请检查自行安装的程序。",
@@ -245,7 +247,7 @@ impl JarvisRuntime {
                 "当前游戏保护或音乐设置不允许打开安装窗口。".into()
             } else {
                 match gate.register_musicdl_install(&python, now_epoch_ms()) {
-                    Ok(_) => "安装 musicdl 需要确认；允许后只打开可见安装窗口，安装结果请查看窗口。".into(),
+                    Ok(_) => "安装 musicdl 需要确认。允许后在后台安装，完成后会更新检测结果。".into(),
                     Err(_) => "还有一项操作等待确认，或 Python 入口不可用。".into(),
                 }
             }
@@ -255,23 +257,38 @@ impl JarvisRuntime {
         self.push_system_activity(SystemActivityKind::Extension, reply, None, None).await;
     }
     pub(super) async fn launch_musicdl_install(&self, expected: Option<&str>, deadline: u64, generation: u64) -> String {
+        let Ok(_install) = self.musicdl_install_gate.try_lock() else {
+            return "musicdl 正在安装，请等本次安装结束。".into();
+        };
         let _serial = self.media_gate.lock().await;
         let backend = self.media_backend.clone();
         let python = tokio::task::spawn_blocking(move || backend.detect_python()).await.ok().flatten();
         let Some(python) = python.filter(|p| Some(p.to_string_lossy().as_ref()) == expected) else {
             return "Python 路径已变化或不可用，请重新请求安装。".into();
         };
-        let state = self.state.read().await;
-        if self.check_media_jump(&state, false).is_err() { return "游戏保护或设置已变化，未启动安装。".into(); }
+        if self.check_media_jump(&*self.state.read().await, false).is_err() { return "游戏保护或设置已变化，未启动安装。".into(); }
         if now_epoch_ms() >= deadline || self.speech_generation.load(Ordering::SeqCst) != generation { return "审批已过期或操作已取消，未启动安装。".into(); }
         let backend = self.media_backend.clone();
         let current_generation = self.speech_generation.clone();
+        drop(_serial);
+        self.push_system_activity(SystemActivityKind::Extension, "正在后台安装 musicdl，完成后会刷新检测。".into(), None, None).await;
         match tokio::task::spawn_blocking(move || {
             if now_epoch_ms() >= deadline || current_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
             backend.install_musicdl(&python)
         }).await {
-            Ok(Ok(())) => "已打开 musicdl 安装窗口；这不代表安装完成，请查看窗口结果后刷新检测。".into(),
-            _ => "安装窗口未能启动，请检查 Python 3。".into(),
+            Ok(Ok(())) => {
+                let status = self.refresh_media().await;
+                if status.musicdl_auto_available {
+                    "musicdl 已安装就绪，可以开启自动找歌直放。".into()
+                } else if status.musicdl_installed {
+                    "已找到 musicdl 终端。当前 Python 未检测到可用于自动找歌的 musicdl。".into()
+                } else {
+                    "安装命令已完成，但暂未检测到 musicdl。请确认 Python 的安装位置后刷新。".into()
+                }
+            }
+            Ok(Err("musicdl_install_timeout")) => "安装超过 120 秒，已停止。请检查网络后重试。".into(),
+            Ok(Err("media_cancelled")) => "审批已过期或操作已取消，未启动安装。".into(),
+            _ => "musicdl 安装失败。请检查 Python 3、pip 和网络后重试。".into(),
         }
     }
     /// Route after Agent approval/delegation and before any QA, capture, memory or cloud work.
@@ -357,8 +374,18 @@ impl JarvisRuntime {
             return false;
         };
         self.run_media_request(request, text).await;
-        self.reset_to_listening().await;
+        self.reset_to_listening_after_media().await;
         true
+    }
+    async fn reset_to_listening_after_media(&self) {
+        let mut state = self.state.write().await;
+        if matches!(state.voice_phase, VoicePhase::Speaking | VoicePhase::PreparingSpeech) {
+            return;
+        }
+        state.voice_phase = if state.running { VoicePhase::Listening } else { VoicePhase::Idle };
+        let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+            phase: state.voice_phase.clone(), mic_level: state.mic_level,
+        });
     }
     async fn publish_media_status(&self, mut status: MediaStatus) {
         let mut state = self.state.write().await;
@@ -375,16 +402,17 @@ impl JarvisRuntime {
             self.publish_media_status(MediaStatus::default()).await;
             return MediaStatus::default();
         }
+        drop(state);
         let backend = self.media_backend.clone();
         let status = tokio::task::spawn_blocking(move || {
             let mut status = backend.snapshot().unwrap_or_default();
             status.detected_players = backend.detect_players();
             status.musicdl_installed = backend.detect_musicdl().is_some();
+            status.musicdl_auto_available = backend.detect_python().is_some_and(|python| backend.musicdl_module_present(&python));
             status
         })
         .await
         .unwrap_or_default();
-        drop(state);
         let mut status = status;
         status.musicdl_download_dir = (if self.synthetic {
             self.synthetic_song_dirs.first().cloned()
@@ -406,10 +434,55 @@ impl JarvisRuntime {
         self.run_media_proposal_fenced(request,question,generation,None).await;
     }
     pub(super) async fn run_media_proposal_fenced(&self, request: MediaRequest, question: &str, generation: u64, fence: Option<&fc::FcFence>) {
+        if matches!(request, MediaRequest::Search { .. }) {
+            let state = self.state.read().await;
+            if fence.is_some_and(|f| !self.fc_state_valid(&state, f))
+                || self.speech_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let revision = self.music_search_revision.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let background = !self.synthetic && autoplay::opted_in(&state);
+            drop(state);
+            if background {
+                let runtime = self.clone();
+                let question = question.to_owned();
+                let fence = fence.cloned();
+                tokio::spawn(async move {
+                    runtime.run_media_search(request, &question, generation, revision, fence.as_ref()).await;
+                });
+            } else {
+                self.run_media_search(request, question, generation, revision, fence).await;
+            }
+            return;
+        }
+        self.run_media_serial(request, question, generation, fence, None).await;
+    }
+
+    async fn run_media_search(
+        &self, request: MediaRequest, question: &str, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
+    ) {
+        let MediaRequest::Search { query, .. } = &request else { return };
+        match self.try_music_search(query, generation, revision, fence).await {
+            Ok(None) => self.run_media_serial(request, question, generation, fence, Some(revision)).await,
+            Ok(Some(answer)) if !answer.is_empty() => {
+                self.push_system_activity(SystemActivityKind::Media, answer, None, None).await;
+            }
+            Err(code) if code != "media_cancelled" && self.speech_generation.load(Ordering::SeqCst) == generation => {
+                self.push_system_activity(SystemActivityKind::Media, error_reply(code).into(), None, None).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn run_media_serial(
+        &self, request: MediaRequest, question: &str, generation: u64, fence: Option<&fc::FcFence>, search_revision: Option<u64>,
+    ) {
         let _serial = self.media_gate.lock().await;
         if let Some(fence) = fence { if !self.fc_fence_valid(fence).await { return; } }
-        if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
-        let result = self.execute_media_request(&request, generation, fence).await;
+        if self.speech_generation.load(Ordering::SeqCst) != generation
+            || search_revision.is_some_and(|r| self.music_search_revision.load(Ordering::SeqCst) != r) { return; }
+        let result = self.execute_media_request(&request, generation, fence, search_revision).await;
+        if matches!(result, Err("media_cancelled")) { return; }
         if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
         // Passive refresh publishes status only, including unavailable/disabled states.
         if matches!(request, MediaRequest::Refresh) { return; }
@@ -436,7 +509,7 @@ impl JarvisRuntime {
             self.start_agent_ticks();
         }
     }
-    async fn execute_media_request(&self, request: &MediaRequest, generation: u64, fence: Option<&fc::FcFence>) -> Result<String, &'static str> {
+    async fn execute_media_request(&self, request: &MediaRequest, generation: u64, fence: Option<&fc::FcFence>, search_revision: Option<u64>) -> Result<String, &'static str> {
         if !self
             .state
             .read()
@@ -507,18 +580,21 @@ impl JarvisRuntime {
                 let state = self.state.read().await;
                 if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
                 self.check_media_jump(&state, false)?;
-                if self.speech_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
+                if matches!(state.game_status, GameAttachStatus::PausedForPvp { .. }) { return Err("media_game_protected"); }
                 let backend = self.media_backend.clone();
                 let current_generation = self.speech_generation.clone();
+                let current_search = self.music_search_revision.clone();
                 // Hold the state read guard through dispatch: attaching a game or disabling media
                 // cannot slip between the final check and the OS call.
                 let direct = id.is_some();
                 let result = tokio::task::spawn_blocking(move || {
-                    if current_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
+                    let cancelled = || current_generation.load(Ordering::SeqCst) != generation
+                        || search_revision.is_some_and(|revision| current_search.load(Ordering::SeqCst) != revision);
+                    if cancelled() { return Err("media_cancelled"); }
                     if backend.open_uri(&uri).is_ok() {
                         Ok(direct)
                     } else if direct {
-                        if current_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
+                        if cancelled() { return Err("media_cancelled"); }
                         backend.open_uri(&fallback).map(|()| false)
                     } else {
                         Err("media_open_failed")
