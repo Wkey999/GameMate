@@ -623,7 +623,7 @@ impl JarvisRuntime {
         &self,
         base_req: TtsSpeakRequest,
         first: String,
-        mut sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
+        sentences: tokio::sync::mpsc::UnboundedReceiver<String>,
         speech_gen: u64,
         timing: Option<&ReplyTiming>,
         has_bgm: bool,
@@ -632,7 +632,7 @@ impl JarvisRuntime {
             self.play_bailian_turn(base_req, first, sentences, speech_gen, timing, has_bgm).await;
             return;
         }
-        use crate::audio::fish_stream::{self, CancelCheck, PcmPackets};
+        use crate::audio::fish_stream::{self, CancelCheck, TurnPlayer};
         use crate::audio::tts::FISH_FIRST_AUDIO_TIMEOUT;
 
         let policy = pcm_playback_policy(
@@ -641,97 +641,55 @@ impl JarvisRuntime {
             cfg!(windows),
             has_bgm,
         );
-        let is_bailian = base_req.provider.eq_ignore_ascii_case(bailian::PROVIDER);
-        let engine = if is_bailian { bailian::LABEL } else { "Fish Audio" };
-        // Start at most one following request while the current sentence is playing.
-        let (segments, mut pending) =
-            tokio::sync::mpsc::channel::<(TtsSpeakRequest, Option<PcmPackets>)>(1);
+        let engine = "Fish Audio";
         let streaming = Arc::new(AtomicBool::new(true));
-        let allow_prefetch = Arc::clone(&streaming);
         let generation = Arc::clone(&self.speech_generation);
         let playback_cancelled: CancelCheck =
             Arc::new(move || generation.load(Ordering::SeqCst) != speech_gen);
-        let producer_cancelled = Arc::clone(&playback_cancelled);
-        let network = Arc::new(tokio::sync::Semaphore::new(1));
-        // Startup diagnostics cover the first request only; following prefetches
-        // must not look like duplicate first-byte/task-started events.
-        let mut trace = timing.map(|timing| timing.trace.provider(&base_req.provider));
-        tokio::spawn(async move {
-            let mut sentence = first;
-            while let Ok(permit) = segments.reserve().await {
-                if producer_cancelled() {
-                    break;
-                }
-                let req = TtsSpeakRequest {
-                    text: sentence,
-                    ..base_req.clone()
-                };
-                let packets = if allow_prefetch.load(Ordering::Acquire) {
-                    let generation_cancelled = Arc::clone(&producer_cancelled);
-                    let still_streaming = Arc::clone(&allow_prefetch);
-                    Some(fish_stream::start(
-                        req.clone(),
-                        Arc::new(move || {
-                            generation_cancelled() || !still_streaming.load(Ordering::Acquire)
-                        }),
-                        Arc::clone(&network),
-                        trace.take(),
-                    ))
-                } else {
-                    None
-                };
-                permit.send((req, packets));
-                let Some(next) = sentences.recv().await else {
-                    break;
-                };
-                sentence = next;
-            }
-        });
+        let trace = timing.map(|timing| timing.trace.provider(&base_req.provider));
+        let mut pending = fish_stream::prefetch(base_req, first, sentences,
+            Arc::clone(&playback_cancelled), Arc::clone(&streaming), trace);
+        let mut player: Option<TurnPlayer> = None;
 
         let mut chunk = 0u64;
         let mut offline_reason: Option<String> = None;
         // Narration already activated ducking before starting the BGM lane.
         let mut activated = has_bgm;
-        while let Some((req, packets)) = pending.recv().await {
+        while let Some(Some(segment)) = fish_stream::unless_cancelled(pending.recv(), &playback_cancelled).await {
+            let fish_stream::FishSegment { request: req, packets, trace } = segment;
+            if let Some(trace) = &trace { trace.record(crate::voice_timing::Stage::SegmentDequeued); }
             if playback_cancelled() {
                 return;
             }
             let mut backup = true;
             if let Some(mut packets) = packets.filter(|_| streaming.load(Ordering::Acquire)) {
-                let first_packet = tokio::time::timeout(FISH_FIRST_AUDIO_TIMEOUT, packets.recv()).await;
+                let Some(first_packet) = fish_stream::unless_cancelled(
+                    tokio::time::timeout(FISH_FIRST_AUDIO_TIMEOUT, packets.recv()), &playback_cancelled).await else { return };
                 if playback_cancelled() {
                     return;
                 }
                 let fault = match first_packet {
                     Ok(Some(Ok(first_audio))) => {
                         if !activated {
+                            if let Some(trace) = &trace { trace.record(crate::voice_timing::Stage::SpeakingActivation); }
                             if !self.activate_speaking(speech_gen).await {
                                 return;
                             }
+                            if let Some(trace) = &trace { trace.record(crate::voice_timing::Stage::SpeakingActivated); }
                             if !policy.skip_stop_all_for_bgm {
                                 self.tts.stop_now();
+                                if let Some(trace) = &trace { trace.record(crate::voice_timing::Stage::PreviousAudioStopSent); }
                             }
                             activated = true;
                         }
-                        let cancelled = Arc::clone(&playback_cancelled);
-                        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-                        let player = tokio::task::spawn_blocking(move || {
-                            fish_stream::play(first_audio, packets, cancelled, |at| {
-                                let _ = started_tx.send(at);
-                            })
-                        });
-                        if let Ok(at) = started_rx.await {
-                            backup = false;
-                            if let Some(timing) = timing {
-                                self.record_qa_playback(timing, at, !is_bailian).await;
+                        let output = player.get_or_insert_with(|| TurnPlayer::new(Arc::clone(&playback_cancelled)));
+                        let (started, fault) = output.play_segment(first_audio, packets, trace.clone(), |at| async move {
+                            if chunk == 0 {
+                                if let Some(timing) = timing { self.record_qa_playback(timing, at, true).await; }
                             }
-                        }
-                        match player.await {
-                            Ok(Ok(())) if !backup => None,
-                            Ok(Ok(())) => Some("PCM 播放没有开始".to_string()),
-                            Ok(Err(reason)) => Some(reason),
-                            Err(err) => Some(err.to_string()),
-                        }
+                        }).await;
+                        backup = !started;
+                        fault
                     }
                     Ok(Some(Err(reason))) => {
                         if !reason.starts_with("Fish Audio 返回了非 PCM 类型")
@@ -756,8 +714,13 @@ impl JarvisRuntime {
                             .record(crate::voice_timing::Stage::StreamFailure);
                     }
                     streaming.store(false, Ordering::Release);
-                    if is_bailian {
-                        offline_reason = Some(fault.clone());
+                    // Closing and draining precedes any fallback, including a
+                    // failure before this sentence starts while the preceding
+                    // sentence is still in the shared output queue.
+                    if let Some(player) = player.take() {
+                        if let Some(trace) = &trace { trace.record(crate::voice_timing::Stage::PlayerDrainStarted); }
+                        let _ = player.finish().await;
+                        if let Some(trace) = &trace { trace.record(crate::voice_timing::Stage::PlayerDrained); }
                     }
                     warn!(%engine, %fault, "TTS PCM stream failed");
                     let notice = if offline_reason.is_some() {
@@ -824,6 +787,12 @@ impl JarvisRuntime {
                 }
             }
             chunk += 1;
+        }
+        if let Some(player) = player {
+            if let Err(error) = player.finish().await {
+                warn!(%error, "Fish PCM output failed at end of turn");
+                self.set_tts_notice(Some("Fish Audio 播放中断，本轮剩余内容请看文字。".into())).await;
+            }
         }
     }
 

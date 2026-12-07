@@ -133,6 +133,7 @@ struct StreamSentenceEmitter {
     emitted_count: usize,
     prefix_checked: bool,
     refused_prefix_stripped: bool,
+    fast_first_sentence: bool,
 }
 
 fn consume_sse_lines(pending: &mut Vec<u8>, chunk: &[u8], mut on_line: impl FnMut(&str)) {
@@ -193,8 +194,16 @@ impl StreamSentenceEmitter {
                 if !ch.is_whitespace() {
                     non_ws_chars += 1;
                 }
+                let minimum = if self.fast_first_sentence
+                    && self.emitted_count == 0
+                    && matches!(ch, '。' | '！' | '？' | '!' | '?')
+                {
+                    4
+                } else {
+                    8
+                };
                 let is_strong = matches!(ch, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '\n')
-                    && non_ws_chars >= 8;
+                    && non_ws_chars >= minimum;
                 let is_fast_first =
                     self.emitted_count == 0 && matches!(ch, '，' | ',') && non_ws_chars >= 12;
                 if is_strong || is_fast_first {
@@ -255,6 +264,7 @@ fn send_chat_request(
     max_tokens: u32,
     disable_thinking: bool,
     reasoning_effort: Option<&str>,
+    fast_first_sentence: bool,
     on_sentence: &mut dyn FnMut(String),
 ) -> Result<(u16, String, u32), String> {
     let user_content = if let Some(image_bytes) = screenshot_png {
@@ -295,7 +305,10 @@ fn send_chat_request(
     let mut first_token_ms: Option<u32> = None;
     let mut sse_buf = Vec::new();
     let mut assembled = String::new();
-    let mut emitter = StreamSentenceEmitter::default();
+    let mut emitter = StreamSentenceEmitter {
+        fast_first_sentence,
+        ..Default::default()
+    };
     let mut emitted_any = false;
 
     let (http_status, full_raw) = winhttp_post_bytes(
@@ -416,6 +429,7 @@ fn send_chat_with_thinking_fallback(
     max_tokens: u32,
     disable_thinking: bool,
     reasoning_effort: Option<&str>,
+    fast_first_sentence: bool,
     on_sentence: &mut dyn FnMut(String),
 ) -> Result<(u16, String, u32), String> {
     let emitted_any = std::sync::atomic::AtomicBool::new(false);
@@ -434,6 +448,7 @@ fn send_chat_with_thinking_fallback(
         max_tokens,
         disable_thinking,
         reasoning_effort,
+        fast_first_sentence,
         &mut track_emit,
     )?;
     if !emitted_any.load(std::sync::atomic::Ordering::Relaxed) && matches!(res.0, 503 | 429) {
@@ -449,6 +464,7 @@ fn send_chat_with_thinking_fallback(
             max_tokens,
             disable_thinking,
             reasoning_effort,
+            fast_first_sentence,
             &mut track_emit,
         )?;
     }
@@ -467,6 +483,7 @@ fn send_chat_with_thinking_fallback(
             max_tokens.max(1536),
             false,
             None,
+            fast_first_sentence,
             &mut track_emit,
         );
     }
@@ -516,6 +533,7 @@ fn read_image_with_prompt(
         max_tokens,
         should_disable_thinking(&config.base_url, model),
         None,
+        false,
         &mut |_| {},
     )?;
     if !(200..300).contains(&status) {
@@ -578,6 +596,7 @@ pub(crate) fn answer_preparation_question(
         1024,
         should_disable_thinking(&config.base_url, model),
         None,
+        false,
         &mut |_| {},
     )?;
     if !(200..300).contains(&status) {
@@ -608,6 +627,24 @@ fn resolve_combat_and_max_tokens(
         512
     };
     (effective_boss_combat, max_tokens)
+}
+
+fn fish_short_first_sentence(
+    api: &crate::protocol::ApiProviderConfig,
+    persona: &crate::protocol::PersonaConfig,
+) -> bool {
+    use crate::protocol::{CompanionVoiceProvider, PersonaTone};
+    if persona.tone == PersonaTone::Custom && persona.custom_companion.is_some() {
+        return true;
+    }
+    if persona.tone != PersonaTone::Custom {
+        match api.character_voice_providers.get(persona.tone.as_id()) {
+            Some(CompanionVoiceProvider::Fish) => return true,
+            Some(CompanionVoiceProvider::Bailian) => return false,
+            _ => {}
+        }
+    }
+    api.tts_provider.trim().eq_ignore_ascii_case("fish-tts")
 }
 
 pub fn run_multimodal_qa_streaming<F>(
@@ -645,6 +682,10 @@ where
 
     let text_only = model_likely_text_only(&status.advanced_settings.api.base_url, model);
     let no_game = status.game_status == GameAttachStatus::NoGame;
+    // Only Fish's first complete short sentence is expedited. Commas still
+    // require 12 characters, and subsequent sentences retain the 8-char rule.
+    let fast_first_sentence =
+        fish_short_first_sentence(&status.advanced_settings.api, &status.persona_config);
     let (http_status, body, first_token_ms) = if screenshot_png.is_some() && !text_only {
         let first_attempt = send_chat_with_thinking_fallback(
             &endpoint,
@@ -657,6 +698,7 @@ where
             max_tokens,
             disable_thinking,
             reasoning_effort,
+            fast_first_sentence,
             &mut on_sentence,
         );
         match first_attempt? {
@@ -674,6 +716,7 @@ where
                     max_tokens,
                     disable_thinking,
                     reasoning_effort,
+                    fast_first_sentence,
                     &mut on_sentence,
                 )?
             }
@@ -691,6 +734,7 @@ where
             max_tokens,
             disable_thinking,
             reasoning_effort,
+            fast_first_sentence,
             &mut on_sentence,
         )?
     } else {
@@ -705,6 +749,7 @@ where
             max_tokens,
             disable_thinking,
             reasoning_effort,
+            fast_first_sentence,
             &mut on_sentence,
         )?
     };
@@ -916,6 +961,59 @@ mod tests {
     }
 
     #[test]
+    fn fish_short_complete_first_sentence_flushes_without_fragmenting_clauses() {
+        for fast in [false, true] {
+            let mut emitter = StreamSentenceEmitter { fast_first_sentence: fast, ..Default::default() };
+            let mut emitted = Vec::new();
+            emitter.push_delta("忙完啦", &mut |s| emitted.push(s));
+            assert!(emitted.is_empty(), "never emit a half sentence");
+            emitter.push_delta("？", &mut |s| emitted.push(s));
+            assert_eq!(emitted.len(), usize::from(fast));
+            emitter.push_delta("来，姐姐陪你聊聊。", &mut |s| emitted.push(s));
+            emitter.push_delta("好呀。", &mut |s| emitted.push(s));
+            assert!(!emitted.last().unwrap().ends_with("好呀。"), "only the first sentence has a lower threshold");
+            emitter.finish(&mut |s| emitted.push(s));
+            assert_eq!(emitted.concat(), "忙完啦？来，姐姐陪你聊聊。好呀。");
+        }
+        let mut emitter = StreamSentenceEmitter { fast_first_sentence: true, ..Default::default() };
+        let mut emitted = Vec::new();
+        for delta in ["[REF", "USED] ", "我在这里，"] { emitter.push_delta(delta, &mut |s| emitted.push(s)); }
+        assert!(emitted.is_empty(), "a short comma clause still waits");
+        emitter.push_delta("现在可以开始。", &mut |s| emitted.push(s));
+        emitter.finish(&mut |s| emitted.push(s));
+        assert_eq!(emitted, ["我在这里，现在可以开始。"]);
+
+        for separator in ["；", ";", "\n"] {
+            let mut emitter = StreamSentenceEmitter { fast_first_sentence: true, ..Default::default() };
+            let mut emitted = Vec::new();
+            let clause = format!("如果你{separator}");
+            emitter.push_delta(&clause, &mut |s| emitted.push(s));
+            assert!(emitted.is_empty(), "short semicolons/newlines keep the original threshold");
+            emitter.push_delta("想聊天就来找我。", &mut |s| emitted.push(s));
+            emitter.finish(&mut |s| emitted.push(s));
+            assert_eq!(emitted.concat(), format!("{clause}想聊天就来找我。"));
+        }
+    }
+
+    #[test]
+    fn short_first_sentence_policy_follows_selected_companion_provider() {
+        use crate::protocol::{CompanionVoiceProvider, PersonaTone};
+        let mut api = crate::protocol::ApiProviderConfig::default();
+        let persona = crate::protocol::PersonaConfig { tone: PersonaTone::GentleBuddy, ..Default::default() };
+        api.tts_provider = "fish-tts".into();
+        let id = persona.tone.as_id().to_owned();
+        api.character_voice_providers.clear();
+        assert!(fish_short_first_sentence(&api, &persona));
+        api.character_voice_providers.insert(id.clone(), CompanionVoiceProvider::Bailian);
+        assert!(!fish_short_first_sentence(&api, &persona));
+        api.tts_provider = "local-sapi".into();
+        api.character_voice_providers.insert(id, CompanionVoiceProvider::Fish);
+        assert!(fish_short_first_sentence(&api, &persona));
+        api.character_voice_providers.clear();
+        assert!(!fish_short_first_sentence(&api, &persona));
+    }
+
+    #[test]
     fn scheduled_openers_separate_first_token_from_first_speakable_segment() {
         // Synthetic clocks, not service measurements. Match the two observed
         // boundary lengths without replaying or logging the private replies.
@@ -992,7 +1090,7 @@ mod tests {
         let mut emitted = Vec::new();
         let result = trace.scope(|| send_chat_request(
             &format!("http://127.0.0.1:{port}/chat/completions"), "loopback-only", "fixture",
-            "fixture", &[], "fixture", None, 128, false, None, &mut |sentence| {
+            "fixture", &[], "fixture", None, 128, false, None, false, &mut |sentence| {
                 let _ = sent.send(());
                 emitted.push(sentence);
             },

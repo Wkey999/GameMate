@@ -165,6 +165,7 @@ pub(crate) fn post_stream(
         let body_ptr = (*buffers).body.as_ptr();
         let read_ptr = (*buffers).read.as_mut_ptr();
         let read_len = (&(*buffers).read).len() as u32;
+        crate::voice_timing::mark(crate::voice_timing::Stage::HttpSendStarted);
         WinHttpSendRequest(
             request.0,
             Some(&(*buffers).headers),
@@ -182,6 +183,7 @@ pub(crate) fn post_stream(
         if !matches!(wait_for(&receiver, &cancelled)?, Completion::Headers) {
             return Err("unexpected WinHTTP headers completion".to_string());
         }
+        crate::voice_timing::mark(crate::voice_timing::Stage::HttpHeadersReceived);
 
         let mut code = 0u32;
         let mut len = std::mem::size_of::<u32>() as u32;

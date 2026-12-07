@@ -23,8 +23,17 @@ pub(crate) enum Stage {
     LlmFirstSegment,
     LlmFinished,
     TtsSegmentReady,
+    SegmentDequeued,
+    SpeakingActivation,
+    SpeakingActivated,
+    PreviousAudioStopSent,
+    HttpSendStarted,
+    HttpHeadersReceived,
+    PlayerDrainStarted,
+    PlayerDrained,
     NetworkQueued,
     NetworkAcquired,
+    DownloadWorkerStarted,
     TtsRequest,
     SocketConnecting,
     SocketReady,
@@ -46,6 +55,7 @@ pub(crate) struct VoiceTrace {
     origin: Instant,
     input_id: i128,
     provider: &'static str,
+    segment: Option<u64>,
     sink: Option<Sink>,
 }
 
@@ -65,6 +75,7 @@ impl VoiceTrace {
                 -(epoch.duration_since(origin).as_nanos() as i128)
             },
             provider: "pipeline",
+            segment: None,
             sink: default_sink(),
         }
     }
@@ -84,6 +95,13 @@ impl VoiceTrace {
         self.record_at(stage, Instant::now());
     }
 
+    pub(crate) fn segment(&self, segment: u64) -> Self {
+        Self {
+            segment: Some(segment),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn record_at(&self, stage: Stage, at: Instant) {
         let Some(sink) = &self.sink else { return };
         if let Ok(mut file) = sink.lock() {
@@ -92,8 +110,12 @@ impl VoiceTrace {
     }
 
     fn line(&self, stage: Stage, at: Instant) -> String {
+        let segment = self
+            .segment
+            .map(|id| format!(",\"segment\":{id}"))
+            .unwrap_or_default();
         format!(
-            "{{\"pid\":{},\"input_id\":{},\"provider\":\"{}\",\"stage\":\"{stage:?}\",\"elapsed_ms\":{}}}",
+            "{{\"pid\":{},\"input_id\":{},\"provider\":\"{}\",\"stage\":\"{stage:?}\",\"elapsed_ms\":{}{segment}}}",
             std::process::id(),
             self.input_id,
             self.provider,
@@ -189,6 +211,15 @@ mod tests {
             trace.sink.is_none(),
             "unit tests must not open the user's diagnostic file"
         );
+        let value: serde_json::Value =
+            serde_json::from_str(&trace.provider("fish-tts").segment(2).line(
+                Stage::PlaybackSubmitted,
+                origin + Duration::from_millis(400),
+            ))
+            .unwrap();
+        assert_eq!(value.as_object().unwrap().len(), 6);
+        assert_eq!(value["segment"], 2);
+        assert_eq!(value["provider"], "fish");
     }
 
     #[test]
