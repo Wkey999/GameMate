@@ -163,5 +163,71 @@ class MusicdlRankingTests(unittest.TestCase):
         ])
 
 
+class MusicdlLyricFallbackTests(unittest.TestCase):
+    def run_helper(self, staging_root, env_extra):
+        module = staging_root / "fixtures" / "musicdl"
+        module.mkdir(parents=True, exist_ok=True)
+        (module / "__init__.py").touch()
+        (module / "musicdl.py").write_text(FAKE_MUSICDL, encoding="utf-8")
+        staging = Path(tempfile.mkdtemp(dir=staging_root))
+        completed = subprocess.run(
+            [sys.executable, "-B", "-s", "-c", HELPER.read_text(encoding="utf-8"),
+             "测试曲目", str(staging)],
+            env={**os.environ, "PYTHONPATH": str(module.parent), "PYTHONUTF8": "1",
+                 "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
+                 "GAMEMATE_LYRIC_FALLBACK": "0", **env_extra},
+            cwd=staging, capture_output=True, encoding="utf-8", timeout=20, check=True,
+        )
+        self.assertEqual(completed.stderr, "")
+        lines = completed.stdout.splitlines()
+        return json.loads(lines[-1].removeprefix("GAMEMATE_JSON:"))
+
+    def test_missing_lyric_uses_public_endpoint_when_host_enables_it(self):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/api/search/get/web"):
+                    payload = {"result": {"songs": [
+                        {"id": 42, "name": "测试曲目", "artists": [{"name": "Fixture"}]},
+                        {"id": 43, "name": "别的歌", "artists": [{"name": "别人"}]},
+                    ]}}
+                elif self.path.startswith("/api/song/lyric"):
+                    payload = {"lrc": {"lyric": "[00:01.00]测试歌词\n[00:05.00]第二句"}}
+                else:
+                    self.send_error(404)
+                    return
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="gamemate-lyric-test-") as temp:
+                result = self.run_helper(Path(temp), {
+                    "GAMEMATE_LYRIC_FALLBACK": "1",
+                    "GAMEMATE_LYRIC_API": f"http://127.0.0.1:{server.server_address[1]}",
+                })
+                self.assertTrue(result["ok"], result)
+                self.assertIn("测试歌词", result["lyric"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_missing_lyric_stays_empty_without_the_host_opt_in(self):
+        with tempfile.TemporaryDirectory(prefix="gamemate-lyric-off-") as temp:
+            result = self.run_helper(Path(temp), {})
+            self.assertTrue(result["ok"], result)
+            self.assertIsNone(result["lyric"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 import unicodedata
 
 def local_drive_path(path):
@@ -20,6 +21,15 @@ query, destination = sys.argv[1:3]
 artist = sys.argv[3] if len(sys.argv) > 3 else ""
 root = Path(local_drive_path(str(Path(local_drive_path(destination)).resolve(strict=True))))
 AUDIO_FORMATS = ('mp3', 'wav', 'flac', 'ogg')
+# Optional best-effort lyric fallback for sources whose search result has no lyric field.
+# The host enables it explicitly, so offline regression runs never touch the network.
+LYRIC_FALLBACK_ENABLED = os.environ.get('GAMEMATE_LYRIC_FALLBACK') == '1'
+LYRIC_API_BASE = (os.environ.get('GAMEMATE_LYRIC_API') or 'https://music.163.com').rstrip('/')
+LYRIC_TIMEOUT_S = 2.0
+# Never spend the host's remaining download budget on lyrics.
+LYRIC_FALLBACK_AFTER_S = 15.0
+SCRIPT_START = time.monotonic()
+lyric_fallback_state = {'attempted': False}
 LATIN_NOISE = ('dj', 'rmx', 'remix', 'electro', 'inst', 'instrumental', 'bootleg',
                'cover', 'karaoke', '0.8x', 'live', 'solo ver')
 CJK_NOISE = ('电音', '舞曲', '伴奏', '翻唱', '铃声', '片段', '试听', '加速', '降调', '变速',
@@ -154,14 +164,65 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
                 continue
         return candidates
 
-    def extract_lyric(chosen):
-        try:
-            raw = getattr(chosen, 'lyric', None)
-            if isinstance(raw, str) and '[' in raw and raw.strip():
-                return raw.strip()[:262144]
-        except Exception:
-            pass
+    def usable_lyric(raw):
+        return raw.strip()[:262144] if isinstance(raw, str) and '[' in raw and raw.strip() else None
+
+    def http_json(url):
+        import urllib.request
+        request = urllib.request.Request(url, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Referer': LYRIC_API_BASE + '/',
+            'Accept': 'application/json',
+        })
+        with urllib.request.urlopen(request, timeout=LYRIC_TIMEOUT_S) as response:
+            return json.loads(response.read(262144).decode('utf-8', 'ignore'))
+
+    def fallback_lyric(chosen):
+        if not LYRIC_FALLBACK_ENABLED or lyric_fallback_state['attempted']:
+            return None
+        if time.monotonic() - SCRIPT_START > LYRIC_FALLBACK_AFTER_S:
+            return None
+        lyric_fallback_state['attempted'] = True
+        import urllib.parse
+        song_name = str(getattr(chosen, 'song_name', '') or '')
+        performer = credit(chosen)
+        wanted_title = compact(song_name)
+        wanted_artist = compact(performer)
+        if not wanted_title:
+            return None
+        keyword = urllib.parse.quote(f'{song_name} {performer}'.strip())
+        found = http_json(f'{LYRIC_API_BASE}/api/search/get/web?csrf_token=&s={keyword}&type=1&offset=0&limit=5')
+        songs = ((found or {}).get('result') or {}).get('songs') or []
+        for song in songs:
+            if not isinstance(song, dict) or not song.get('id'):
+                continue
+            name = compact(song.get('name') or '')
+            if name != wanted_title and wanted_title not in name:
+                continue
+            artists = compact(' '.join(
+                str(entry.get('name') or '') for entry in (song.get('artists') or []) if isinstance(entry, dict)))
+            if wanted_artist and wanted_artist not in artists:
+                continue
+            detail = http_json(f'{LYRIC_API_BASE}/api/song/lyric?id={int(song["id"])}&lv=1&kv=1&tv=-1')
+            raw = usable_lyric(((detail or {}).get('lrc') or {}).get('lyric'))
+            if raw:
+                return raw
         return None
+
+    def extract_lyric(chosen):
+        for attribute in ('lyric', 'lrc', 'lyrics'):
+            try:
+                raw = getattr(chosen, attribute, None)
+                if isinstance(raw, str):
+                    found = usable_lyric(raw)
+                    if found:
+                        return found
+            except Exception:
+                pass
+        try:
+            return fallback_lyric(chosen)
+        except Exception:
+            return None
 
     def download_candidate(candidate):
         high_quality, _, client, chosen, approved_path = candidate

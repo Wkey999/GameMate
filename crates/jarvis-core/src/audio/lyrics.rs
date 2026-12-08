@@ -184,39 +184,134 @@ fn url_encode_component(input: &str) -> String {
     url::form_urlencoded::byte_serialize(input.trim().as_bytes()).collect()
 }
 
+/// Drop trailing bracketed subtitles such as `晴天 (Live)` / `晴天【电影版】` / `晴天 [feat. X]`.
+fn strip_trailing_subtitle(title: &str) -> String {
+    let mut current = title.trim().to_string();
+    loop {
+        let trimmed = current.trim_end();
+        let (open, close) = match trimmed.chars().last() {
+            Some(')') => ('(', ')'),
+            Some('）') => ('（', '）'),
+            Some(']') => ('[', ']'),
+            Some('】') => ('【', '】'),
+            _ => break,
+        };
+        let head = &trimmed[..trimmed.len() - close.len_utf8()];
+        let Some(start) = head.rfind(open) else { break };
+        let kept = head[..start].trim_end();
+        if kept.is_empty() {
+            break;
+        }
+        current = kept.to_string();
+    }
+    current
+}
+
+/// Map between simplified and traditional Chinese with the Windows NLS API (no table to ship).
+#[cfg(windows)]
+fn chinese_variant(text: &str, traditional: bool) -> Option<String> {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::Globalization::{
+        LCMAP_SIMPLIFIED_CHINESE, LCMAP_TRADITIONAL_CHINESE, LCMapStringEx,
+    };
+    use windows::core::w;
+
+    let source: Vec<u16> = text.encode_utf16().collect();
+    if source.is_empty() {
+        return None;
+    }
+    let flags = if traditional { LCMAP_TRADITIONAL_CHINESE } else { LCMAP_SIMPLIFIED_CHINESE };
+    unsafe {
+        let needed = LCMapStringEx(w!("zh-CN"), flags, &source, None, None, None, LPARAM(0));
+        if needed <= 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; needed as usize + 1];
+        let written = LCMapStringEx(w!("zh-CN"), flags, &source, Some(&mut buffer), None, None, LPARAM(0));
+        if written <= 0 {
+            return None;
+        }
+        buffer.truncate(written as usize);
+        while buffer.last() == Some(&0) {
+            buffer.pop();
+        }
+        String::from_utf16(&buffer).ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn chinese_variant(_text: &str, _traditional: bool) -> Option<String> {
+    None
+}
+
+/// Title spellings to try against lrclib: original, subtitle-stripped, and both Chinese scripts.
+fn title_variants(title: &str) -> Vec<String> {
+    let mut variants: Vec<String> = Vec::new();
+    let mut push = |value: String| {
+        let value = value.trim().to_string();
+        if !value.is_empty() && !variants.contains(&value) {
+            variants.push(value);
+        }
+    };
+    push(title.to_string());
+    let stripped = strip_trailing_subtitle(title);
+    push(stripped.clone());
+    push(chinese_variant(&stripped, false).unwrap_or_default());
+    push(chinese_variant(&stripped, true).unwrap_or_default());
+    variants
+}
+
+fn synced_from_value(value: &serde_json::Value) -> Option<String> {
+    let synced = value.get("syncedLyrics")?.as_str()?;
+    (synced.contains('[') && !ParsedLyrics::parse(synced).is_empty()).then(|| synced.to_string())
+}
+
+fn lrclib_get(title: &str, artist: &str) -> Option<String> {
+    let url = format!(
+        "https://lrclib.net/api/get?track_name={}&artist_name={}",
+        url_encode_component(title),
+        url_encode_component(artist)
+    );
+    let body = crate::brain::http::winhttp_get_text_capped(&url, 4_000).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&body).ok()?;
+    synced_from_value(&value)
+}
+
+fn lrclib_search(url: &str) -> Option<String> {
+    let body = crate::brain::http::winhttp_get_text_capped(url, 4_000).ok()?;
+    let list = serde_json::from_str::<serde_json::Value>(&body).ok()?;
+    list.as_array()?.iter().find_map(synced_from_value)
+}
+
 pub fn fetch_lrclib_lyrics(title: &str, artist: &str) -> Option<String> {
     let title = title.trim();
     if title.is_empty() {
         return None;
     }
     let artist = artist.trim();
-    let get_url = format!(
-        "https://lrclib.net/api/get?track_name={}&artist_name={}",
-        url_encode_component(title),
-        url_encode_component(artist)
-    );
-    if let Ok(body) = crate::brain::http::winhttp_get_text_capped(&get_url, 4_000) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-            if let Some(synced) = val.get("syncedLyrics").and_then(|v| v.as_str()) {
-                if synced.contains('[') && !ParsedLyrics::parse(synced).is_empty() {
-                    return Some(synced.to_string());
-                }
+    let variants = title_variants(title);
+    for variant in &variants {
+        if let Some(found) = lrclib_get(variant, artist) {
+            return Some(found);
+        }
+    }
+    if !artist.is_empty() {
+        for variant in &variants {
+            let url = format!(
+                "https://lrclib.net/api/search?track_name={}&artist_name={}",
+                url_encode_component(variant),
+                url_encode_component(artist)
+            );
+            if let Some(found) = lrclib_search(&url) {
+                return Some(found);
             }
         }
     }
-    let q = if artist.is_empty() {
-        title.to_string()
-    } else {
-        format!("{title} {artist}")
-    };
-    let search_url = format!("https://lrclib.net/api/search?q={}", url_encode_component(&q));
-    let body = crate::brain::http::winhttp_get_text_capped(&search_url, 4_000).ok()?;
-    let list = serde_json::from_str::<serde_json::Value>(&body).ok()?;
-    for item in list.as_array()? {
-        if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
-            if synced.contains('[') && !ParsedLyrics::parse(synced).is_empty() {
-                return Some(synced.to_string());
-            }
+    for variant in &variants {
+        let query = if artist.is_empty() { variant.clone() } else { format!("{variant} {artist}") };
+        let url = format!("https://lrclib.net/api/search?q={}", url_encode_component(&query));
+        if let Some(found) = lrclib_search(&url) {
+            return Some(found);
         }
     }
     None
@@ -265,5 +360,33 @@ mod tests {
         remove_sidecar_lrc(&audio);
         assert!(load_sidecar_lrc(&audio).is_none());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn title_variants_strip_subtitles_without_duplicates() {
+        assert_eq!(strip_trailing_subtitle("晴天 (Live)"), "晴天");
+        assert_eq!(strip_trailing_subtitle("晴天【电影版】(Live)"), "晴天");
+        assert_eq!(strip_trailing_subtitle("晴天 [feat. 别人]"), "晴天");
+        assert_eq!(strip_trailing_subtitle("晴天"), "晴天");
+        assert_eq!(strip_trailing_subtitle("(Live)"), "(Live)");
+
+        let variants = title_variants("晴天 (Live)");
+        assert_eq!(variants[0], "晴天 (Live)");
+        assert!(variants.contains(&"晴天".to_string()));
+        let mut unique = variants.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), variants.len());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chinese_variant_converts_between_simplified_and_traditional() {
+        let simplified = chinese_variant("爱在西元前", false).unwrap();
+        let traditional = chinese_variant("爱在西元前", true).unwrap();
+        assert_eq!(simplified, "爱在西元前");
+        assert_ne!(traditional, simplified);
+        assert!(traditional.contains('愛'));
+        assert_eq!(chinese_variant("", false), None);
     }
 }

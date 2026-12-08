@@ -136,6 +136,7 @@ pub(super) fn fetch(
         .current_dir(staging_dir)
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
+        .env("GAMEMATE_LYRIC_FALLBACK", "1")
         .env_remove("PYTHONPATH")
         .env_remove("PYTHONHOME");
     let result = run_command(command, cancelled, timeout.min(Duration::from_secs(25)));
