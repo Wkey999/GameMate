@@ -136,7 +136,7 @@ mod tests {
             let (rt, fake, fence, specs) = fixture().await;
             assert_eq!(
                 rt.handle_fc_calls(&[proposal], &specs, original, &fence).await,
-                FcDispatch::Handled,
+                FcDispatch::MediaReceipt,
                 "{original}"
             );
             assert_eq!(*fake.calls.lock().unwrap(), [expected], "{original}");
@@ -166,7 +166,7 @@ mod tests {
         assert!(rt.agent_gate.lock().await.tasks().is_empty());
     }
     #[tokio::test]
-    async fn fc_tool_only_native_receipt_invalid_feedback_and_compatible_text() {
+    async fn fc_media_receipt_replaces_model_acknowledgement_and_invalid_calls_still_get_feedback() {
         for answer in ["", "可以，这就检查当前播放器。"] {
             let (rt, fake, fence, specs) = fixture().await;
             let mut outcome = crate::brain::QaOutcome {
@@ -181,16 +181,14 @@ mod tests {
                 .await;
             assert_eq!(
                 disposition,
-                if answer.is_empty() {
-                    FcReply::NativeReceipt
-                } else {
-                    FcReply::Text
-                }
+                FcReply::NativeReceipt
             );
             assert_eq!(outcome.answer, answer);
             assert_eq!(*fake.calls.lock().unwrap(), ["Pause"]);
             let state = rt.state.read().await;
-            assert!(state.recent_qa.is_empty());
+            assert_eq!(state.recent_qa.len(), 1);
+            assert_eq!(state.recent_qa[0].question, "让音乐歇歇");
+            assert_eq!(state.recent_qa[0].answer, "已发送暂停。");
             assert_eq!(state.system_activities.len(), 1);
             assert!(!state.system_activities[0].summary.is_empty());
         }
@@ -299,12 +297,13 @@ mod tests {
         assert_eq!(
             rt.handle_fc_calls(&calls, &specs, "让音乐歇歇", &fence)
                 .await,
-            FcDispatch::Handled
+            FcDispatch::MediaReceipt
         );
         assert_eq!(*fake.calls.lock().unwrap(), ["Pause"]);
         let state = rt.state.read().await;
-        assert!(state.recent_qa.is_empty());
-            assert_eq!(state.system_activities.len(), 1);
+        assert_eq!(state.recent_qa.len(), 1);
+        assert_eq!(state.recent_qa[0].answer, "已发送暂停。");
+        assert_eq!(state.system_activities.len(), 1);
         assert_eq!(state.system_activities[0].summary, "已发送暂停。");
         assert!(!state.system_activities[0].summary.contains("action"));
     }
@@ -528,6 +527,7 @@ impl FcFence {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FcDispatch {
     Handled,
+    MediaReceipt,
     Invalid,
     Cancelled,
 }
@@ -556,6 +556,7 @@ impl JarvisRuntime {
                 .await
             {
                 FcDispatch::Cancelled => return FcReply::Cancelled,
+                FcDispatch::MediaReceipt => return FcReply::NativeReceipt,
                 FcDispatch::Handled if outcome.answer.trim().is_empty() => {
                     return FcReply::NativeReceipt;
                 }
@@ -616,12 +617,12 @@ impl JarvisRuntime {
         {
             return FcDispatch::Invalid;
         }
+        let media_receipt = matches!(&call, BuiltinCall::Control(_) | BuiltinCall::Play { .. });
         match call {
             BuiltinCall::Control(action) => {
-                self.run_media_proposal_fenced(
+                self.run_conversational_media(
                     media::MediaRequest::Control(action),
                     original,
-                    fence.generation,
                     Some(fence),
                 )
                 .await
@@ -631,25 +632,19 @@ impl JarvisRuntime {
                 if crate::tools::desktop_intent(original) {
                     return FcDispatch::Invalid;
                 }
-                self.run_media_proposal_fenced(
+                self.run_conversational_media(
                     media::MediaRequest::Search {
                         query,
                         platform: (platform != crate::tools::media::MediaPlatform::Auto)
                             .then_some(platform),
                     },
                     original,
-                    fence.generation,
                     Some(fence),
                 )
                 .await;
             }
             BuiltinCall::Download(query) => {
-                self.run_media_proposal_fenced(
-                    media::MediaRequest::Download(query),
-                    original,
-                    fence.generation,
-                    Some(fence),
-                )
+                self.run_conversational_media(media::MediaRequest::Download(query), original, Some(fence))
                 .await
             }
             BuiltinCall::SaveLast => {
@@ -697,10 +692,12 @@ impl JarvisRuntime {
                 }
             }
         }
-        if self.fc_fence_valid(fence).await {
-            FcDispatch::Handled
-        } else {
+        if !self.fc_fence_valid(fence).await {
             FcDispatch::Cancelled
+        } else if media_receipt {
+            FcDispatch::MediaReceipt
+        } else {
+            FcDispatch::Handled
         }
     }
 }

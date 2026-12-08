@@ -495,5 +495,6 @@ export type CoreEvent =
       };
     }
   | { event: 'qa_completed'; payload: QaEvidenceRecord }
+  | { event: 'media_chat_updated'; payload: QaEvidenceRecord }
   | { event: 'qa_playback_started'; payload: { id: string; playback_start_ms: number; fish_streaming?: boolean } };
 import type { AgentCommand, AgentDetection, AgentTask, ExternalAgentsConfig, PendingToolApproval } from './agents';

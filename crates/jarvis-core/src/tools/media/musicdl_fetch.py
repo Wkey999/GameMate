@@ -5,8 +5,16 @@ from pathlib import Path
 import stat
 import sys
 
+def local_drive_path(path):
+    if (sys.platform == 'win32' and path.startswith('\\\\?\\') and len(path) >= 7
+            and path[4] in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+            and path[5] == ':' and path[6] in '\\/'):
+        return path[4:]
+    return path
+
+
 query, destination = sys.argv[1:3]
-root = Path(destination).resolve(strict=True)
+root = Path(local_drive_path(str(Path(local_drive_path(destination)).resolve(strict=True))))
 # Preserve user site-packages but exclude the staging CWD from imports.
 if sys.path and not sys.path[0]:
     sys.path.pop(0)
@@ -18,7 +26,7 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
         os.dup2(quiet.fileno(), sys.stderr.fileno())
 
     def check_path(path):
-        path = Path(path)
+        path = Path(local_drive_path(os.fspath(path)))
         if not path.is_absolute():
             path = root / path
         relative = path.relative_to(root)
@@ -33,7 +41,7 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
                 info = part.lstat()
                 if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
                     raise ValueError()
-        if not path.resolve().is_relative_to(root):
+        if not Path(local_drive_path(str(path.resolve()))).is_relative_to(root):
             raise ValueError()
         return path
 
@@ -104,7 +112,7 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
                 client = MusicClient(
                     music_sources=[source],
                     init_music_clients_cfg={source: {
-                        'work_dir': str(root), 'search_size_per_source': 3, 'disable_print': True,
+                        'work_dir': local_drive_path(str(root)), 'search_size_per_source': 3, 'disable_print': True,
                     }},
                     requests_overrides={source: {'timeout': 6}},
                 )

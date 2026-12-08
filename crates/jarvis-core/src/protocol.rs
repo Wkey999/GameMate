@@ -896,6 +896,7 @@ pub enum CoreEvent {
         prewarm_total_count: usize,
     },
     QaCompleted(QaEvidenceRecord),
+    MediaChatUpdated(QaEvidenceRecord),
 }
 
 #[cfg(test)]

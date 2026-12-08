@@ -20,6 +20,12 @@ pub(super) enum MediaRequest {
     Plugin(String),
 }
 
+struct MediaChat {
+    record: QaEvidenceRecord,
+    conversation_revision: u64,
+    pending: bool,
+}
+
 fn music_discussion(text: &str) -> bool {
     crate::tools::intent::discussion(text) || text.chars().any(|c| {
         c.is_control()
@@ -373,11 +379,11 @@ impl JarvisRuntime {
         let Some(request) = media_intent(text) else {
             return false;
         };
-        self.run_media_request(request, text).await;
+        self.run_conversational_media(request, text, None).await;
         self.reset_to_listening_after_media().await;
         true
     }
-    async fn reset_to_listening_after_media(&self) {
+    pub(super) async fn reset_to_listening_after_media(&self) {
         let mut state = self.state.write().await;
         if matches!(state.voice_phase, VoicePhase::Speaking | VoicePhase::PreparingSpeech) {
             return;
@@ -428,64 +434,139 @@ impl JarvisRuntime {
         status
     }
     pub(super) async fn run_media_request(&self, request: MediaRequest, question: &str) {
-        self.run_media_proposal(request, question, self.speech_generation.load(Ordering::SeqCst)).await;
+        self.run_media_proposal_fenced(request, question, None, false).await;
     }
-    pub(super) async fn run_media_proposal(&self, request: MediaRequest, question: &str, generation: u64) {
-        self.run_media_proposal_fenced(request,question,generation,None).await;
+
+    pub(super) async fn run_conversational_media(&self, request: MediaRequest, question: &str, fence: Option<&fc::FcFence>) {
+        let show_chat = matches!(request, MediaRequest::Search { .. } | MediaRequest::Control(_));
+        self.run_media_proposal_fenced(request, question, fence, show_chat).await;
     }
-    pub(super) async fn run_media_proposal_fenced(&self, request: MediaRequest, question: &str, generation: u64, fence: Option<&fc::FcFence>) {
-        if matches!(request, MediaRequest::Search { .. }) {
-            let state = self.state.read().await;
+
+    async fn run_media_proposal_fenced(&self, request: MediaRequest, question: &str, fence: Option<&fc::FcFence>, show_chat: bool) {
+        let generation = fence.map_or_else(|| self.speech_generation.load(Ordering::SeqCst), |f| f.generation);
+        let (chat, auto, search_revision) = {
+            let mut state = self.state.write().await;
             if fence.is_some_and(|f| !self.fc_state_valid(&state, f))
                 || self.speech_generation.load(Ordering::SeqCst) != generation {
                 return;
             }
-            let revision = self.music_search_revision.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-            let background = !self.synthetic && autoplay::opted_in(&state);
-            drop(state);
-            if background {
+            let auto = autoplay::opted_in(&state);
+            let chat = show_chat.then(|| {
+                let progress = match &request {
+                    MediaRequest::Search { query, .. } if auto => clean_query(query).ok()
+                        .map(|query| format!("正在帮你找《{query}》，稍等几秒…")),
+                    _ => None,
+                };
+                self.begin_media_chat(&mut state, question, progress)
+            });
+            let search_revision = matches!(request, MediaRequest::Search { .. }).then(|| {
+                self.music_search_revision.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+            });
+            (chat, auto, search_revision)
+        };
+
+        if let Some(revision) = search_revision {
+            if !self.synthetic && auto {
                 let runtime = self.clone();
                 let question = question.to_owned();
                 let fence = fence.cloned();
                 tokio::spawn(async move {
-                    runtime.run_media_search(request, &question, generation, revision, fence.as_ref()).await;
+                    runtime.run_media_search(request, &question, generation, revision, fence.as_ref(), chat).await;
                 });
             } else {
-                self.run_media_search(request, question, generation, revision, fence).await;
+                self.run_media_search(request, question, generation, revision, fence, chat).await;
             }
             return;
         }
-        self.run_media_serial(request, question, generation, fence, None).await;
+        let answer = self.run_media_serial(request, question, generation, fence, None).await;
+        self.finish_media_chat(chat, answer).await;
+    }
+
+    fn begin_media_chat(&self, state: &mut SnapshotStatus, question: &str, progress: Option<String>) -> MediaChat {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let pending = progress.is_some();
+        let record = QaEvidenceRecord {
+            id: format!("media-chat-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            timestamp_ms: now_epoch_ms(),
+            question: question.to_owned(),
+            answer: progress.unwrap_or_default(),
+            screenshot_thumb_path: None,
+            evidence_sources: vec![],
+            first_token_ms: 0,
+            refused: false,
+            failure: None,
+            news_references: vec![],
+            persona_tone: Some(state.persona_config.tone.clone()),
+            latency: None,
+        };
+        if pending {
+            self.insert_media_chat(state, record.clone());
+        }
+        MediaChat { record, conversation_revision: state.conversation_revision, pending }
+    }
+
+    fn insert_media_chat(&self, state: &mut SnapshotStatus, record: QaEvidenceRecord) {
+        state.recent_qa.insert(0, record.clone());
+        state.recent_qa.truncate(20);
+        let _ = self.events_tx.send(CoreEvent::MediaChatUpdated(record));
+    }
+
+    async fn finish_media_chat(&self, chat: Option<MediaChat>, answer: Option<String>) {
+        let Some(mut chat) = chat else { return };
+        let mut state = self.state.write().await;
+        if state.conversation_revision != chat.conversation_revision {
+            return;
+        }
+        if chat.pending {
+            if let Some(existing) = state.recent_qa.iter_mut().find(|record| record.id == chat.record.id) {
+                existing.answer = answer.unwrap_or_else(|| "已取消点歌。".to_owned());
+                let _ = self.events_tx.send(CoreEvent::MediaChatUpdated(existing.clone()));
+            }
+        } else if let Some(answer) = answer {
+            chat.record.answer = answer;
+            self.insert_media_chat(&mut state, chat.record);
+        }
     }
 
     async fn run_media_search(
-        &self, request: MediaRequest, question: &str, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
+        &self, request: MediaRequest, question: &str, generation: u64, revision: u64,
+        fence: Option<&fc::FcFence>, chat: Option<MediaChat>,
     ) {
         let MediaRequest::Search { query, .. } = &request else { return };
-        match self.try_music_search(query, generation, revision, fence).await {
-            Ok(None) => self.run_media_serial(request, question, generation, fence, Some(revision)).await,
-            Ok(Some(answer)) if !answer.is_empty() => {
-                self.push_system_activity(SystemActivityKind::Media, answer, None, None).await;
+        let answer = match self.try_music_search(query, generation, revision, fence).await {
+            Ok(autoplay::MusicSearchOutcome::PlaybackReceipt(answer)) => {
+                self.push_system_activity(SystemActivityKind::Media, answer.clone(), None, None).await;
+                Some(answer)
+            }
+            Ok(autoplay::MusicSearchOutcome::Fallback(cause)) => {
+                self.run_media_serial(request, question, generation, fence, Some(revision)).await
+                    .map(|answer| match cause {
+                        Some(cause) => format!("{cause}。{answer}"),
+                        None => answer,
+                    })
             }
             Err(code) if code != "media_cancelled" && self.speech_generation.load(Ordering::SeqCst) == generation => {
-                self.push_system_activity(SystemActivityKind::Media, error_reply(code).into(), None, None).await;
+                let answer = error_reply(code).to_owned();
+                self.push_system_activity(SystemActivityKind::Media, answer.clone(), None, None).await;
+                Some(answer)
             }
-            _ => {}
-        }
+            Err(_) => None,
+        };
+        self.finish_media_chat(chat, answer).await;
     }
 
     async fn run_media_serial(
         &self, request: MediaRequest, question: &str, generation: u64, fence: Option<&fc::FcFence>, search_revision: Option<u64>,
-    ) {
+    ) -> Option<String> {
         let _serial = self.media_gate.lock().await;
-        if let Some(fence) = fence { if !self.fc_fence_valid(fence).await { return; } }
+        if let Some(fence) = fence { if !self.fc_fence_valid(fence).await { return None; } }
         if self.speech_generation.load(Ordering::SeqCst) != generation
-            || search_revision.is_some_and(|r| self.music_search_revision.load(Ordering::SeqCst) != r) { return; }
+            || search_revision.is_some_and(|r| self.music_search_revision.load(Ordering::SeqCst) != r) { return None; }
         let result = self.execute_media_request(&request, generation, fence, search_revision).await;
-        if matches!(result, Err("media_cancelled")) { return; }
-        if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
+        if matches!(result, Err("media_cancelled")) { return None; }
+        if self.speech_generation.load(Ordering::SeqCst) != generation { return None; }
         // Passive refresh publishes status only, including unavailable/disabled states.
-        if matches!(request, MediaRequest::Refresh) { return; }
+        if matches!(request, MediaRequest::Refresh) { return None; }
         let answer = result.unwrap_or_else(|code| error_reply(code).to_string());
         let kind = if matches!(request, MediaRequest::Download(_) | MediaRequest::ApprovedDownload(_) | MediaRequest::CancelledDownload | MediaRequest::Sync | MediaRequest::Plugin(_)) { SystemActivityKind::Extension } else { SystemActivityKind::Media };
         self.push_system_activity(kind, answer.lines().next().unwrap_or_default().chars().take(180).collect(), Some(format!("{question}\n{answer}")), None).await;
@@ -508,6 +589,7 @@ impl JarvisRuntime {
         if !self.synthetic {
             self.start_agent_ticks();
         }
+        Some(answer)
     }
     async fn execute_media_request(&self, request: &MediaRequest, generation: u64, fence: Option<&fc::FcFence>, search_revision: Option<u64>) -> Result<String, &'static str> {
         if !self

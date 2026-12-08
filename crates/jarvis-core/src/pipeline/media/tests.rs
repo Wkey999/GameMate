@@ -471,7 +471,11 @@ async fn media_full_qa_route_controls_work_before_memory_or_model_and_preserve_w
             Instant::now(),
         )
         .await;
-        assert_eq!(rt.state.read().await.system_activities.len(), i + 1, "{text}");
+        let state = rt.state.read().await;
+        assert_eq!(state.system_activities.len(), i + 1, "{text}");
+        assert_eq!(state.recent_qa.len(), i + 1, "{text}");
+        assert_eq!(state.recent_qa[0].question, text);
+        assert!(!state.recent_qa[0].answer.is_empty());
     }
     assert!(!rt.memory_loaded.load(Ordering::SeqCst));
     assert!(fake.calls.lock().unwrap().iter().any(|c| c == "Pause"));
@@ -1170,6 +1174,7 @@ struct AutoplayFixture {
     calls: SyncMutex<Vec<String>>,
     mode: &'static str,
     observed_cancel: AtomicBool,
+    release: AtomicBool,
 }
 
 impl MediaBackend for AutoplayFixture {
@@ -1189,6 +1194,13 @@ impl MediaBackend for AutoplayFixture {
         assert_eq!(query, "梨花香");
         self.fetches.fetch_add(1, Ordering::SeqCst);
         if self.mode == "timeout" { return Err("musicdl_fetch_timeout"); }
+        if self.mode == "hold" {
+            let start = Instant::now();
+            while !self.release.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(self.release.load(Ordering::Acquire));
+        }
         if self.mode == "wait" {
             let start = Instant::now();
             while !cancelled.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(3) {
@@ -1246,6 +1258,7 @@ async fn media_autoplay_imports_alias_and_second_request_hits_local_during_game(
     assert_eq!(backend.fetches.load(Ordering::Acquire), 1);
     assert!(backend.calls.lock().unwrap().is_empty());
     assert!(rt.state.read().await.system_activities[0].summary.contains("本地歌单"));
+    assert!(rt.state.read().await.recent_qa.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1284,4 +1297,71 @@ async fn media_autoplay_f9_and_pvp_prevent_fetch_completion_or_fallback() {
     assert!(backend.calls.lock().unwrap().is_empty());
     assert!(!dir.join("songs.json").exists());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn media_chat_autoplay_updates_the_progress_bubble_without_speaking_over_music() {
+    let (rt, backend, dir) = fixture_autoplay("hold").await;
+    let mut events = rt.subscribe();
+    let running = rt.clone();
+    let search = tokio::spawn(async move {
+        running.execute_qa_pipeline("放一首梨花香".into(), false, None, None, Instant::now()).await;
+    });
+    let pending = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::MediaChatUpdated(record) = events.recv().await.unwrap() { break record; }
+        }
+    }).await.unwrap();
+    assert_eq!(pending.question, "放一首梨花香");
+    assert!(pending.answer.contains("正在帮你找"));
+    assert_eq!(rt.state.read().await.recent_qa.len(), 1);
+    backend.release.store(true, Ordering::Release);
+    search.await.unwrap();
+
+    let completed = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CoreEvent::MediaChatUpdated(record) = events.recv().await.unwrap() { break record; }
+        }
+    }).await.unwrap();
+    assert_eq!(completed.id, pending.id);
+    assert_eq!(completed.timestamp_ms, pending.timestamp_ms);
+    assert!(completed.answer.contains("已找到并开始播放《合成的歌曲》"));
+    let state = rt.state.read().await;
+    assert_eq!(state.recent_qa.len(), 1);
+    assert_eq!(state.recent_qa[0].answer, completed.answer);
+    assert!(rt.media_notices.lock().unwrap().is_empty());
+    assert!(backend.calls.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn media_chat_autoplay_reports_fallback_and_cancel_without_duplicates() {
+    for mode in ["timeout", "wait"] {
+        let (rt, backend, dir) = fixture_autoplay(mode).await;
+        let mut events = rt.subscribe();
+        let running = rt.clone();
+        let search = tokio::spawn(async move {
+            running.execute_qa_pipeline("放一首梨花香".into(), false, None, None, Instant::now()).await;
+        });
+        let pending = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let CoreEvent::MediaChatUpdated(record) = events.recv().await.unwrap() { break record; }
+            }
+        }).await.unwrap();
+        if mode == "wait" {
+            rt.interrupt_active_speech().await;
+        }
+        search.await.unwrap();
+        let state = rt.state.read().await;
+        assert_eq!(state.recent_qa.len(), 1);
+        assert_eq!(state.recent_qa[0].id, pending.id);
+        let answer = &state.recent_qa[0].answer;
+        if mode == "timeout" {
+            assert!(answer.contains("超时") && answer.contains("已打开"));
+        } else {
+            assert_eq!(answer, "已取消点歌。");
+            assert!(backend.calls.lock().unwrap().is_empty());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

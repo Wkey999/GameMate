@@ -91,19 +91,44 @@ pub fn sync_downloaded_songs_in(songs: &Path, tone: &PersonaTone) -> Result<Sync
     Ok(result)
 }
 
+fn musicdl_local_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::path::{Component, Prefix};
+
+        if path.has_root()
+            && matches!(path.components().next(), Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::VerbatimDisk(_)))
+        {
+            let drive_path: Vec<_> = path.as_os_str().encode_wide().skip(4).collect();
+            return PathBuf::from(OsString::from_wide(&drive_path));
+        }
+    }
+    path
+}
+
 pub(crate) struct MusicdlStaging(PathBuf);
 
 impl MusicdlStaging {
     pub(crate) fn create() -> std::io::Result<Self> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let parent = std::env::temp_dir().canonicalize()?;
+        let parent = musicdl_local_path(std::env::temp_dir().canonicalize()?);
+        if !parent.ancestors().all(plain) {
+            return Err(std::io::Error::other("musicdl temp directory is a reparse point"));
+        }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let path = parent.join(format!(
             "gamemate-musicdl-{}-{stamp}-{}", std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
         fs::create_dir(&path)?;
-        Ok(Self(path))
+        let staging = Self(path);
+        if !plain(staging.path()) {
+            return Err(std::io::Error::other("musicdl staging directory is a reparse point"));
+        }
+        Ok(staging)
     }
 
     pub(crate) fn path(&self) -> &Path { &self.0 }
@@ -297,6 +322,25 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn songs_musicdl_staging_uses_local_drive_paths_and_preserves_unc() {
+        let unc = PathBuf::from(r"\\?\UNC\server\share\temp");
+        assert_eq!(musicdl_local_path(unc.clone()), unc);
+        assert_eq!(
+            musicdl_local_path(PathBuf::from(r"\\?\D:\测试\音频")),
+            PathBuf::from(r"D:\测试\音频")
+        );
+
+        let staging = MusicdlStaging::create().unwrap();
+        assert!(!staging.path().as_os_str().to_string_lossy().starts_with(r"\\?\"));
+        let track = staging.path().join("测试.wav");
+        fs::write(&track, [0; 512]).unwrap();
+        let canonical_track = track.canonicalize().unwrap();
+        assert_eq!(validated_musicdl_audio(staging.path(), &track).as_ref(), Some(&canonical_track));
+        assert_eq!(validated_musicdl_audio(staging.path(), &canonical_track).as_ref(), Some(&canonical_track));
+    }
+
     #[test]
     fn songs_musicdl_sync_depth_formats_dedup_and_titles() {
         let dir = Temp::new();

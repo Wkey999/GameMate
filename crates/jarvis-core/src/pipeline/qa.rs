@@ -3635,7 +3635,7 @@ impl JarvisRuntime {
                 match self.resolve_fc_outcome(&mut outcome,&fc_specs,&cleaned_question,&fc_fence).await {
                     fc::FcReply::Cancelled => return,
                     fc::FcReply::NativeReceipt => {
-                        self.reset_to_listening().await;
+                        self.reset_to_listening_after_media().await;
                         return;
                     }
                     fc::FcReply::Text => {}

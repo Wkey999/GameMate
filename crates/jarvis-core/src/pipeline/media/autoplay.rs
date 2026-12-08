@@ -1,6 +1,11 @@
 use super::*;
 use crate::audio::songs::{MusicdlStaging, import_fetched_song_in, validated_musicdl_audio};
 
+pub(super) enum MusicSearchOutcome {
+    PlaybackReceipt(String),
+    Fallback(Option<&'static str>),
+}
+
 fn enabled(state: &SnapshotStatus) -> bool {
     let config = &state.advanced_settings.media_control;
     config.enabled && config.musicdl_bridge_enabled && config.musicdl_auto_play
@@ -13,7 +18,7 @@ pub(super) fn opted_in(state: &SnapshotStatus) -> bool {
 impl JarvisRuntime {
     pub(super) async fn try_music_search(
         &self, query: &str, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<MusicSearchOutcome, &'static str> {
         let query = clean_query(query)?;
         let (tone, game, search_online) = {
             let state = self.state.read().await;
@@ -57,7 +62,7 @@ impl JarvisRuntime {
             let title = song.title.clone();
             return self.play_search_song(song, generation, revision, fence, false, format!("已开始播放本地歌单里的《{title}》。")).await;
         }
-        if !search_online { return Ok(None); }
+        if !search_online { return Ok(MusicSearchOutcome::Fallback(None)); }
 
         let result = self.fetch_musicdl_song(&query, tone, generation, revision, fence).await;
         match result {
@@ -88,7 +93,7 @@ impl JarvisRuntime {
                 };
                 let next = if protected { "游戏中暂不切出。" } else { "接下来尝试正版通道。" };
                 self.push_system_activity(SystemActivityKind::Media, format!("{cause}，{next}"), None, None).await;
-                Ok(None)
+                Ok(MusicSearchOutcome::Fallback(Some(cause)))
             }
         }
     }
@@ -175,7 +180,7 @@ impl JarvisRuntime {
     async fn play_search_song(
         &self, song: ResolvedLocalSong, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
         fetched: bool, mut receipt: String,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<MusicSearchOutcome, &'static str> {
         let allowed = |state: &SnapshotStatus| {
             self.validate_music_search(state, generation, revision, fence).is_ok()
                 && state.advanced_settings.media_control.enabled
@@ -184,7 +189,7 @@ impl JarvisRuntime {
         };
         if self.synthetic {
             if !allowed(&*self.state.read().await) { return Err("media_cancelled"); }
-            return Ok(Some(receipt));
+            return Ok(MusicSearchOutcome::PlaybackReceipt(receipt));
         }
         let title = song.title.clone();
         match self.play_local_song_if_current(song, generation, allowed).await {
@@ -192,9 +197,7 @@ impl JarvisRuntime {
             Some(true) => {}
             Some(false) => receipt = format!("已找到本地歌单里的《{title}》，但播放未能启动。"),
         }
-        // This reply goes to activity only, so the voice never speaks over the song.
-        self.push_system_activity(SystemActivityKind::Media, receipt, None, None).await;
-        Ok(Some(String::new()))
+        Ok(MusicSearchOutcome::PlaybackReceipt(receipt))
     }
 
     async fn speak_music_search_notice(&self, text: String, generation: u64, done: Arc<AtomicBool>) {

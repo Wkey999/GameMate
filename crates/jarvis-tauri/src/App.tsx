@@ -155,6 +155,16 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
         ...prev,
         recent_qa: [ev.payload, ...prev.recent_qa].slice(0, 20),
       };
+    case 'media_chat_updated': {
+      const receipt = ev.payload;
+      const inChat = prev.recent_qa.some((item) => item.id === receipt.id);
+      return {
+        ...prev,
+        recent_qa: inChat
+          ? prev.recent_qa.map((item) => item.id === receipt.id ? receipt : item)
+          : [receipt, ...prev.recent_qa].slice(0, 20),
+      };
+    }
     case 'qa_playback_started':
       return {
         ...prev,
