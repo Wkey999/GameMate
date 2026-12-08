@@ -40,42 +40,83 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
     def usable(path):
         try:
             path = check_path(path)
-            return path if path.is_file() and 256 < path.stat().st_size <= 25 * 1024 * 1024 else None
+            if not path.is_file() or not 256 < path.stat().st_size <= 25 * 1024 * 1024:
+                return None
+            with path.open('rb') as audio:
+                header = audio.read(12)
+            if path.suffix.lower() == '.wav':
+                valid = header[:4] in (b'RIFF', b'RF64') and header[8:12] == b'WAVE'
+            else:
+                valid = header.startswith(b'ID3') or (
+                    len(header) >= 2 and header[0] == 0xff and header[1] & 0xe0 == 0xe0
+                )
+            return path if valid else None
         except (TypeError, ValueError, OSError):
             return None
 
-    def fetch():
-        from musicdl.musicdl import MusicClient
-        sources = ['MiguMusicClient', 'NeteaseMusicClient', 'QQMusicClient',
-                   'KuwoMusicClient', 'QianqianMusicClient']
-        config = {source: {'work_dir': str(root), 'search_size_per_source': 3,
-                           'disable_print': True} for source in sources}
-        client = MusicClient(music_sources=sources, init_music_clients_cfg=config)
+    def staged_audio():
+        return {path for path in map(usable, root.rglob('*')) if path is not None}
+
+    def fetch_from_source(client, source):
         results = client.search(keyword=query)
         candidates = []
-        for source in sources:
-            for item in results.get(source, ()):
-                size = item.file_size_bytes
-                if ((item.ext or '').lower().lstrip('.') in ('mp3', 'wav')
-                        and item.with_valid_download_url
-                        and (size is None or 0 < size <= 25 * 1024 * 1024)):
-                    try:
-                        candidates.append((item, check_path(item.save_path)))
-                    except (TypeError, ValueError, OSError):
+        for item in results.get(source, ()):
+            size = item.file_size_bytes
+            if ((item.ext or '').lower().lstrip('.') in ('mp3', 'wav')
+                    and item.with_valid_download_url
+                    and (size is None or 0 < size <= 25 * 1024 * 1024)):
+                try:
+                    candidates.append((item, check_path(item.save_path)))
+                except (TypeError, ValueError, OSError):
+                    continue
+
+        keyword = query.casefold()
+        def title_rank(candidate):
+            title = (candidate[0].song_name or '').casefold()
+            return (title != keyword, keyword not in title)
+
+        candidates.sort(key=title_rank)
+        for chosen, approved_path in candidates:
+            try:
+                before = staged_audio()
+                client.download([chosen])
+                downloaded = usable(approved_path)
+                if downloaded is None or downloaded in before:
+                    new_files = staged_audio() - before
+                    if len(new_files) != 1:
                         continue
-        candidates.sort(key=lambda pair: query.casefold() not in (pair[0].song_name or '').casefold())
-        if not candidates:
-            return {'ok': False, 'reason': 'no_track'}
-        chosen, approved_path = candidates[0]
-        client.download([chosen])
-        downloaded = usable(approved_path)
-        if downloaded is None:
-            files = [path for path in map(usable, root.rglob('*')) if path is not None]
-            if len(files) != 1:
-                return {'ok': False, 'reason': 'no_track'}
-            downloaded = files[0]
-        return {'ok': True, 'path': str(downloaded), 'title': (chosen.song_name or '')[:120],
-                'artist': str(chosen.singers or '')[:120]}
+                    downloaded = new_files.pop()
+                return {'ok': True, 'path': str(downloaded), 'title': (chosen.song_name or '')[:120],
+                        'artist': str(chosen.singers or '')[:120]}
+            except ModuleNotFoundError as error:
+                if error.name == 'musicdl':
+                    raise
+            except Exception:
+                continue
+        return None
+
+    def fetch():
+        from musicdl.musicdl import MusicClient
+        sources = ['MiguMusicClient', 'KuwoMusicClient', 'NeteaseMusicClient',
+                   'QianqianMusicClient', 'QQMusicClient']
+        for source in sources:
+            try:
+                client = MusicClient(
+                    music_sources=[source],
+                    init_music_clients_cfg={source: {
+                        'work_dir': str(root), 'search_size_per_source': 3, 'disable_print': True,
+                    }},
+                    requests_overrides={source: {'timeout': 6}},
+                )
+                track = fetch_from_source(client, source)
+                if track is not None:
+                    return track
+            except ModuleNotFoundError as error:
+                if error.name == 'musicdl':
+                    raise
+            except Exception:
+                continue
+        return {'ok': False, 'reason': 'no_track'}
 
     try:
         result = fetch()
