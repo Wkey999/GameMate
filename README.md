@@ -1,6 +1,6 @@
 # GameMate
 
-GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊天、多搭档与音色选择、实时语音问答、F9 打断、截图提问、显式联网查证以及本地歌单彩蛋。程序可识别运行中的指定游戏，并按当前场景切换伴随与资料查证能力。
+GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊天、多搭档与音色选择、实时语音问答、F8 按键说话与 F9 打断、截图提问、显式联网查证、外部 AI 帮手（含豆包 CLI、CodeBuddy、Antigravity、Codex、Orca 等）与标准 MCP 接入、内置独立音轨电台与音乐控制以及桌面 Markdown 导出。程序可识别运行中的指定游戏，并按当前场景切换伴随与资料查证能力。
 
 《艾尔登法环》提供离线专精模式。安装配套遥测 Mod 后，可在离线单机中读取实时游戏状态。法环 Mod 是独立 Rust 工程，源码在 [`mod/`](mod/)，说明见 [ELDEN_RING_QUICK_START.md](ELDEN_RING_QUICK_START.md)。
 
@@ -8,10 +8,18 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
 
-- 当前版本为 **1.6.8**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v1.6.8/GameMate-Setup-1.6.8.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v1.6.8/SHA256SUMS.txt)
+- 当前版本为 **2.0.0**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v2.0.0/GameMate-Setup-2.0.0.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.0.0/SHA256SUMS.txt)
 - 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
 
 本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+
+## 2.0.0 更新
+
+- **原生 Function Calling 与标准 MCP 接入。** 全面采用模型原生结构化工具调用与官方 `rmcp` MCP 客户端（stdio / HTTP），支持在「扩展与插件」粘贴配置导入、逐服务连接与按工具细粒度授权。
+- **8 家外部 AI 帮手联动与可用性体验升级。** 接入豆包 CLI（含模型预设下拉与 `session` 元数据行自动滤除）、CodeBuddy（预设模型下拉 + 自定义 ID）、Antigravity（修复 Windows `PATH` 环境变量未展开与用户安装目录兜底检测）、Codex、Orca、Goose、OpenCode、OpenClaw；支持只读/动手两档权限、文档交付请求自动顺位路由可用帮手，并将审批超时（120 秒）与执行超时（300 秒）清晰拆分。
+- **内置独立第三音轨电台与智能连播。** 基于纯 Rust `rodio` 独立音轨播放本地与 `musicdl` 曲目：边听歌边聊天自动压低音乐音量、F9 优先打断人声不关歌；自然播完彻底隔离内置彩蛋，支持结合近期已播列表智能推荐续播新歌并平滑回退本地缓存；补齐口语点歌、上一首/下一首歌、停止优先关音乐及缓存歌曲管理。
+- **写作文档默认桌面导出与一键补存。** 明确写作/早报/总结类帮手任务默认开启受控桌面 Markdown 导出（L1 审批、非覆盖防 reparse/ADS 校验），并在系统动态提供「保存到桌面 → 打开文件」一键闭环。
+- **语音助手内置使用指南与设置页精简。** 语音助手按需响应本软件用法与快捷键咨询（零闲聊/Boss 战额外开销）；精简「扩展与插件」外部帮手卡片，外层直出就绪摘要、首选帮手与当前生效模型。
 
 ## 1.6.8 更新
 
@@ -83,8 +91,8 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 1. 首次打开会进入「启动准备」。点「配置对话 Key」可直达对话服务设置。系统状态和法环离线遥测可在「查看报告」里按需配置。配置未完成时也能进入主台。
 2. 在「模型与语音」里选择 DeepSeek 官方或硅基流动作为后台大模型，填所选服务商的 API Key。语音播报可在「语音」标签切换，支持阿里云百炼、小米 MiMo、Fish Audio、Edge、MiniMax、OpenAI 兼容服务和 Windows 离线语音。
-3. 选择搭档并启动语音伴随，再从 Steam 启动游戏；也可在主台的「游戏启动台」启动法环。
-4. 使用文字或语音提问，支持口语闲聊与声控接话，按 F9 可随时一键打断播报与背景音乐。
+3. 选择搭档并启动语音伴随，再从 Steam 启动游戏；也可在主台的「游戏启动台」启动法环。按需可在「扩展与插件」开启音乐电台、外部 AI 帮手（豆包 CLI / CodeBuddy 等）与 MCP 工具。
+4. 使用文字或语音提问，支持口语闲聊、F8 按键说话、口语听歌切歌、文档写完存桌面与 F9 一键打断（听歌时优先打断人声不关歌）。
 
 后台模型的 Key 按服务商分别保存在本机（Windows DPAPI 加密）。硅基流动账户已领取的 16 元通用代金券会自动优先抵扣符合条件的用量，可在该平台的「费用明细」查看。DeepSeek 官方模型和通用联网查证使用官方账户单独结算。[硅基流动代金券规则](https://www.siliconflow.cn/news/rtlosvhg5hy6p112rlrigoo7)
 

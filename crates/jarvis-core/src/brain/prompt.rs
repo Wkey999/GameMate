@@ -256,9 +256,14 @@ pub fn build_system_prompt(
         "音乐播控已开启：可说‘你去QQ音乐给我放首梨花香’或‘下一首、暂停音乐’，本地歌单优先，外部播放器可用性与游戏保护由本机检查。"
     } else { "音乐播控已关闭，需先在设置启用后才能播放或切歌。" };
     let agent_capability = if status.advanced_settings.external_agents.enabled {
-        "外部 Agent 委派已开启。仅当玩家本轮明确点名外部帮手（如 CodeBuddy、Codex、反重力、Orca、Goose）、明确要求派外部助手干活，或要求撰写/整理文档早报总结并交付时调用（未点名时由本机自动顺位选择可用帮手并审批）。普通闲聊、问答和旧话题不得触发委派。"
+        "外部 Agent 委派已开启。仅当玩家本轮明确点名外部帮手（如 豆包 CLI、CodeBuddy、Codex、反重力、Orca、Goose）、明确要求派外部助手干活，或要求撰写/整理文档早报总结并交付时调用（未点名时由本机自动顺位选择可用帮手并审批）。普通闲聊、问答和旧话题不得触发委派。"
     } else { "外部 Agent 委派已关闭，不能声称已派发任务。" };
-    let persona_block = format!("{persona_block}\n{media_capability}\n{agent_capability}\n桌面保存：可说‘把刚才回答保存到桌面’，本机会预览原 Markdown，120 秒内确认或取消；新写文档可委派可用首选 Agent 并审批。只有收到实际成功文件路径才说已保存，不得声称尚未执行的播控、委派或写盘已完成。\n记忆写入和撤销由本机系统执行，你无法确认操作结果，不要声称已记住、已保存或已删除。");
+    let usage_guide_block = if !effective_boss_combat && is_app_usage_question(question) {
+        format!("\n{GAMEMATE_USAGE_GUIDE}")
+    } else {
+        String::new()
+    };
+    let persona_block = format!("{persona_block}\n{media_capability}\n{agent_capability}\n桌面保存：可说‘把刚才回答保存到桌面’，本机会预览原 Markdown，120 秒内确认或取消；新写文档可委派可用首选 Agent 并审批。只有收到实际成功文件路径才说已保存，不得声称尚未执行的播控、委派或写盘已完成。\n记忆写入和撤销由本机系统执行，你无法确认操作结果，不要声称已记住、已保存或已删除。{usage_guide_block}");
     let legacy_items;
     let memory_items = if status.memories_migrated || !status.memories.is_empty() {
         &status.memories
@@ -1299,6 +1304,44 @@ mod tests {
         assert!(prompt.contains("严禁纠正字眼或吐槽玩家"));
         assert!(prompt.contains("洛德符节"));
     }
+
+    #[test]
+    fn injects_gamemate_usage_guide_only_for_usage_questions_outside_boss_combat() {
+        let mut status = status_with_stale_region_save();
+        let guide_prompt = build_system_prompt(&status, &[], &[], false, "GameMate 怎么用，F9 是干嘛的？");
+        for needle in ["F8", "F9", "豆包 CLI", "300 秒", "MCP", "PvP"] {
+            assert!(guide_prompt.contains(needle), "missing {needle} in usage guide prompt");
+        }
+        let chat_prompt = build_system_prompt(&status, &[], &[], false, "今晚吃什么好");
+        assert!(!chat_prompt.contains("【GameMate v2.0 使用指南】"));
+
+        if let Some(ref mut t) = status.live_telemetry {
+            t.in_combat = true;
+            t.active_boss_name = Some("玛莲妮亚".into());
+        }
+        let boss_prompt = build_system_prompt(&status, &[], &[], true, "GameMate 怎么用，F9 是干嘛的？");
+        assert!(!boss_prompt.contains("【GameMate v2.0 使用指南】"));
+    }
+}
+
+const GAMEMATE_USAGE_GUIDE: &str = "【GameMate v2.0 使用指南】
+1. 语音与快捷键：支持文字聊天、自动语音唤醒、F8 按键说话、F9 打断播报（听歌时优先打断人声不关歌，空闲时按 F9 停歌）。
+2. 听歌与电台：「扩展与插件」可切换正版音乐平台（QQ 音乐 / 网易云 / B 站 + Windows 媒体控制）或第三方 musicdl 内置独立音轨；内置播歌时可边听歌边聊天（说话自动压低音乐），自然播完自动隔离彩蛋并智能连播，支持口语「放歌 / 下一首歌 / 上一首歌 / 暂停 / 停止 / 正在放什么歌」及缓存歌曲管理。
+3. 外部 AI 帮手与桌面保存：「扩展与插件」支持豆包 CLI、CodeBuddy、Antigravity、Codex、Orca、Goose、OpenCode、OpenClaw，可选只读看看或允许动手并配置模型；点名帮手或要求撰写、整理文档总结时自动派发并走 L1 审批（审批 120 秒、执行超时 300 秒），文档交付默认存为桌面 Markdown，也可在系统动态一键补存或安全打开文件，或口头要求把刚才回答存到桌面。
+4. MCP 与长期记忆：「扩展与插件」支持粘贴配置接入本机 stdio / HTTP MCP 工具（默认 L1 审批，显式信任后 L0 直通）；长期记忆默认静默自动记录，可在「模型与语音」查看与逐条增删。
+5. 模型配置与安全边界：「模型与语音」支持 DeepSeek 官方 / 硅基流动及百炼、Fish、MiMo、Edge 等播报；API Key 经 Windows DPAPI 本机加密保存；强竞技 PvP 游戏自动休眠、绝不读内存或局内报点，法环离线遥测仅限离线单机。
+6. 约束：仅在玩家询问本软件用法或功能时用搭档口吻简要解答，不编造未实现的功能，也不因解答使用说明而主动触发工具调用。";
+
+pub(crate) fn is_app_usage_question(question: &str) -> bool {
+    let lower = question.to_ascii_lowercase();
+    [
+        "怎么用", "使用方法", "使用规则", "使用指南", "使用说明", "有什么功能", "能干嘛",
+        "能做什么", "快捷键", "f8", "f9", "怎么听歌", "怎么点歌", "怎么切歌", "怎么打断",
+        "外部帮手", "外部agent", "外部 agent", "扩展与插件", "mcp", "musicdl",
+        "保存到桌面", "存到桌面", "长期记忆", "反作弊", "gamemate",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
 }
 /// Only describe functions actually exposed on this round; host gates retain execution authority.
 pub(crate) fn function_calling_hint(tools: &[crate::tools::fc::ToolSpec]) -> String {

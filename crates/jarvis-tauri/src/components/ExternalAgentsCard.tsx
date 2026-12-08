@@ -19,19 +19,40 @@ const DOUBAO_MODEL_PRESETS = [
   { value: '__custom__', label: '自定义模型 ID…' },
 ];
 
+const CODEBUDDY_MODEL_PRESETS = [
+  { value: 'hy4flash-free', label: '混元 4 Flash 免费（默认）' },
+  { value: 'hy4flash', label: '混元 4 Flash' },
+  { value: 'hy4std', label: '混元 4 标准版' },
+  { value: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
+  { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
+  { value: 'glm-5.4', label: 'GLM 5.4' },
+  { value: 'glm-5.3', label: 'GLM 5.3' },
+  { value: 'glm-5.3-flash', label: 'GLM 5.3 Flash' },
+  { value: 'minimax-m4', label: 'MiniMax M4' },
+  { value: 'minimax-m3.1-flash', label: 'MiniMax M3.1 Flash' },
+  { value: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro' },
+  { value: 'step-5', label: 'Step 5' },
+  { value: 'mimo-v2.6-pro', label: 'MiMo V2.6 Pro' },
+  { value: '__custom__', label: '自定义模型 ID…' },
+];
+
 export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
   status: SnapshotStatus; onSaveSettings: SaveSettingsHandler;
   onCommand: (command: AgentCommand) => Promise<boolean>;
 }) {
   const config = { ...DEFAULT_EXTERNAL_AGENTS, ...status.advanced_settings.external_agents };
   const [model, setModel] = useState(config.codebuddy_model);
+  const [customCodebuddy, setCustomCodebuddy] = useState(false);
   const [doubaoModel, setDoubaoModel] = useState(config.doubao_model ?? '');
   const [customDoubao, setCustomDoubao] = useState(false);
   const [target, setTarget] = useState(config.orca_default_target);
   const [task, setTask] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => setModel(config.codebuddy_model), [config.codebuddy_model]);
+  useEffect(() => {
+    setModel(config.codebuddy_model);
+    setCustomCodebuddy(!CODEBUDDY_MODEL_PRESETS.some((p) => p.value !== '__custom__' && p.value === config.codebuddy_model));
+  }, [config.codebuddy_model]);
   useEffect(() => {
     const next = config.doubao_model ?? '';
     setDoubaoModel(next);
@@ -62,6 +83,8 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
   const savedDoubao = config.doubao_model ?? '';
   const isPresetDoubao = savedDoubao === '' || DOUBAO_MODEL_PRESETS.some((p) => p.value !== '__custom__' && p.value === savedDoubao);
   const doubaoSelectorValue = customDoubao || !isPresetDoubao ? '__custom__' : savedDoubao === '' ? '__default__' : savedDoubao;
+  const isPresetCodebuddy = CODEBUDDY_MODEL_PRESETS.some((p) => p.value !== '__custom__' && p.value === config.codebuddy_model);
+  const codebuddySelectorValue = customCodebuddy || !isPresetCodebuddy ? '__custom__' : config.codebuddy_model;
 
   return <Card padding={3}><VStack gap={3}>
     <Heading level={4}>外部 AI 帮手</Heading>
@@ -105,10 +128,26 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
         )}
       </VStack>
     ) : config.preferred_agent === 'codebuddy' ? (
-      <HStack gap={2} align="end">
-        <TextInput label="CodeBuddy 模型" value={model} onChange={setModel} />
-        <Button label="保存模型" size="sm" isDisabled={busy} onClick={() => void save({ codebuddy_model: model.trim() })} />
-      </HStack>
+      <VStack gap={2}>
+        <Selector label="当前 CodeBuddy 模型" value={codebuddySelectorValue} isDisabled={busy}
+          options={CODEBUDDY_MODEL_PRESETS}
+          onChange={(value) => {
+            if (value === undefined) return;
+            if (value === '__custom__') {
+              setCustomCodebuddy(true);
+            } else {
+              setCustomCodebuddy(false);
+              setModel(value);
+              void save({ codebuddy_model: value });
+            }
+          }} />
+        {codebuddySelectorValue === '__custom__' && (
+          <HStack gap={2} align="end">
+            <TextInput label="自定义 CodeBuddy 模型 ID" value={model} onChange={setModel} />
+            <Button label="保存模型" size="sm" isDisabled={busy} onClick={() => void save({ codebuddy_model: model.trim() })} />
+          </HStack>
+        )}
+      </VStack>
     ) : config.preferred_agent === 'orca' ? (
       <HStack gap={2} align="end">
         <TextInput label="Orca 默认机器人" value={target} onChange={setTarget} />

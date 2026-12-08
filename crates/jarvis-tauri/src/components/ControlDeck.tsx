@@ -563,7 +563,7 @@ export function ControlDeck({
 
           <button type="button" className={`gm-nav-btn ${activeTab === 'extensions' ? 'is-active' : ''}`}
             aria-current={activeTab === 'extensions' ? 'page' : undefined} onClick={() => setActiveTab('extensions')}>
-            <IconClipboard /><Text className="gm-nav-label">扩展与插件</Text>
+            <IconClipboard /><span className="gm-nav-label">扩展与插件</span>
           </button>
 
           <button
