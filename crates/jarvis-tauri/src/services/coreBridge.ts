@@ -861,6 +861,8 @@ export async function hideWindowToTray(): Promise<boolean> {
   }
 }
 
+export type SubtitleThemeId = 'cinema' | 'qq_green' | 'sky_glow';
+
 export interface SubtitleStyleConfig {
   fontSize: number;
   fontWeight: number;
@@ -870,6 +872,7 @@ export interface SubtitleStyleConfig {
   posX?: number | null;
   posY?: number | null;
   lyricsEnabled?: boolean;
+  theme?: SubtitleThemeId;
 }
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
@@ -881,6 +884,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
   posX: null,
   posY: null,
   lyricsEnabled: false,
+  theme: 'cinema',
 };
 
 const SUBTITLE_STYLE_STORAGE_KEY = 'gamemate_subtitle_style';
@@ -890,6 +894,8 @@ export function loadSubtitleStyle(): SubtitleStyleConfig {
     const raw = localStorage.getItem(SUBTITLE_STYLE_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SUBTITLE_STYLE };
     const parsed = JSON.parse(raw) as Partial<SubtitleStyleConfig>;
+    const theme: SubtitleThemeId =
+      parsed.theme === 'qq_green' || parsed.theme === 'sky_glow' ? parsed.theme : 'cinema';
     return {
       fontSize: typeof parsed.fontSize === 'number' ? parsed.fontSize : DEFAULT_SUBTITLE_STYLE.fontSize,
       fontWeight:
@@ -904,6 +910,7 @@ export function loadSubtitleStyle(): SubtitleStyleConfig {
       posX: typeof parsed.posX === 'number' ? parsed.posX : null,
       posY: typeof parsed.posY === 'number' ? parsed.posY : null,
       lyricsEnabled: typeof parsed.lyricsEnabled === 'boolean' ? parsed.lyricsEnabled : false,
+      theme,
     };
   } catch {
     return { ...DEFAULT_SUBTITLE_STYLE };

@@ -8,6 +8,7 @@ use tauri::{
 };
 
 mod custom_companion;
+mod subtitle_d2d;
 mod subtitle_native;
 mod system_readings;
 

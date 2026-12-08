@@ -1930,6 +1930,8 @@ dependencies = [
  "tauri-build",
  "tokio",
  "uuid",
+ "windows 0.62.2",
+ "windows-numerics",
  "windows-sys 0.61.2",
 ]
 

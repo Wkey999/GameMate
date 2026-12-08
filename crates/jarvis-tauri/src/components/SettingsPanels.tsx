@@ -1192,7 +1192,7 @@ export function SubtitleSettingsPanel({
 
         <Banner
           status="success"
-          title="已采用纯原生 Win32 分层窗口渲染（零 WebView2 显存占用）：锁定态鼠标完全穿透游戏，解锁后可像 QQ 音乐一样自由拖到屏幕任意位置或副屏。"
+          title="已升级纯 CPU Direct2D + DirectWrite 原生分层渲染（零 WebView2、零显卡争抢）：锁定态鼠标完全穿透游戏，解锁后可自由拖到屏幕任意位置或副屏。"
         />
         <Switch
           label="开启游戏内电影字幕"
@@ -1235,6 +1235,26 @@ export function SubtitleSettingsPanel({
             />
             <span>{subtitleStyle.fontSize}px</span>
           </label>
+
+          <div className="gm-sub-ctrl">
+            <span>配色</span>
+            {(
+              [
+                { id: 'cinema', label: '电影暖白' },
+                { id: 'qq_green', label: '翡翠歌词' },
+                { id: 'sky_glow', label: '晴空柔蓝' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`gm-sub-weight-btn ${(subtitleStyle.theme ?? 'cinema') === opt.id ? 'is-active' : ''}`}
+                onClick={() => onSubtitleStyleChange({ ...subtitleStyle, theme: opt.id })}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
 
           <div className="gm-sub-ctrl">
             <span>粗细</span>

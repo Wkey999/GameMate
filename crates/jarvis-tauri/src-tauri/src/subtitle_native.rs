@@ -1,6 +1,7 @@
 //! Pure native Win32 layered overlay for movie subtitles and synced desktop lyrics.
-//! Renders static 32-bit premultiplied-alpha bitmaps on CPU via GDI+ + UpdateLayeredWindow
-//! only when text/style/lock state changes (zero per-frame redraw, zero WebView2 GPU contention).
+//! Renders static 32-bit premultiplied-alpha bitmaps on CPU via Direct2D + DirectWrite + WIC
+//! (`subtitle_d2d`) and presents via `UpdateLayeredWindow` only when text/style/lock state changes
+//! (zero per-frame redraw, zero D3D11/WebView2 GPU contention).
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ pub struct SubtitleStylePayload {
     pub bottom_offset: f64,
     pub pos_x: Option<i32>,
     pub pos_y: Option<i32>,
+    pub theme: String,
 }
 
 impl Default for SubtitleStylePayload {
@@ -31,6 +33,7 @@ impl Default for SubtitleStylePayload {
             bottom_offset: 56.0,
             pos_x: None,
             pos_y: None,
+            theme: "cinema".into(),
         }
     }
 }
@@ -394,140 +397,23 @@ mod win32 {
     pub const WM_SUBTITLE_REFRESH: u32 = WM_APP + 101;
     const TIMER_EXPIRE_ID: usize = 1;
 
-    #[repr(C)]
-    struct GdiplusStartupInput {
-        gdiplus_version: u32,
-        debug_event_callback: usize,
-        suppress_background_thread: i32,
-        suppress_external_codecs: i32,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct RectF {
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-    }
-
-    #[link(name = "gdiplus")]
-    unsafe extern "system" {
-        fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> i32;
-        fn GdiplusShutdown(token: usize);
-        fn GdipCreateBitmapFromScan0(
-            width: i32,
-            height: i32,
-            stride: i32,
-            format: i32,
-            scan0: *mut u8,
-            bitmap: *mut *mut c_void,
-        ) -> i32;
-        fn GdipGetImageGraphicsContext(image: *mut c_void, graphics: *mut *mut c_void) -> i32;
-        fn GdipGraphicsClear(graphics: *mut c_void, color: u32) -> i32;
-        fn GdipSetSmoothingMode(graphics: *mut c_void, smoothing_mode: i32) -> i32;
-        fn GdipSetTextRenderingHint(graphics: *mut c_void, mode: i32) -> i32;
-        fn GdipCreateFontFamilyFromName(
-            name: *const u16,
-            font_collection: *mut c_void,
-            font_family: *mut *mut c_void,
-        ) -> i32;
-        fn GdipGetGenericFontFamilySansSerif(native_family: *mut *mut c_void) -> i32;
-        fn GdipDeleteFontFamily(font_family: *mut c_void) -> i32;
-        fn GdipCreateFont(
-            font_family: *const c_void,
-            em_size: f32,
-            style: i32,
-            unit: i32,
-            font: *mut *mut c_void,
-        ) -> i32;
-        fn GdipDeleteFont(font: *mut c_void) -> i32;
-        fn GdipCreateStringFormat(
-            format_attributes: i32,
-            language: u16,
-            format: *mut *mut c_void,
-        ) -> i32;
-        fn GdipSetStringFormatAlign(format: *mut c_void, align: i32) -> i32;
-        fn GdipDeleteStringFormat(format: *mut c_void) -> i32;
-        fn GdipMeasureString(
-            graphics: *mut c_void,
-            string: *const u16,
-            length: i32,
-            font: *const c_void,
-            layout_rect: *const RectF,
-            string_format: *const c_void,
-            bounding_box: *mut RectF,
-            codepoints_fitted: *mut i32,
-            lines_filled: *mut i32,
-        ) -> i32;
-        fn GdipCreatePath(brush_mode: i32, path: *mut *mut c_void) -> i32;
-        fn GdipAddPathArc(
-            path: *mut c_void,
-            x: f32,
-            y: f32,
-            width: f32,
-            height: f32,
-            start_angle: f32,
-            sweep_angle: f32,
-        ) -> i32;
-        fn GdipClosePathFigure(path: *mut c_void) -> i32;
-        fn GdipAddPathString(
-            path: *mut c_void,
-            string: *const u16,
-            length: i32,
-            family: *const c_void,
-            style: i32,
-            em_size: f32,
-            layout_rect: *const RectF,
-            format: *const c_void,
-        ) -> i32;
-        fn GdipResetPath(path: *mut c_void) -> i32;
-        fn GdipDeletePath(path: *mut c_void) -> i32;
-        fn GdipCreatePen1(color: u32, width: f32, unit: i32, pen: *mut *mut c_void) -> i32;
-        fn GdipSetPenLineJoin(pen: *mut c_void, line_join: i32) -> i32;
-        fn GdipDeletePen(pen: *mut c_void) -> i32;
-        fn GdipCreateSolidFill(color: u32, brush: *mut *mut c_void) -> i32;
-        fn GdipDeleteBrush(brush: *mut c_void) -> i32;
-        fn GdipDrawPath(graphics: *mut c_void, pen: *mut c_void, path: *mut c_void) -> i32;
-        fn GdipFillPath(graphics: *mut c_void, brush: *mut c_void, path: *mut c_void) -> i32;
-        fn GdipDeleteGraphics(graphics: *mut c_void) -> i32;
-        fn GdipDisposeImage(image: *mut c_void) -> i32;
-    }
-
-    const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x0026_200A;
-    const SMOOTHING_MODE_ANTI_ALIAS: i32 = 4;
-    const TEXT_HINT_ANTI_ALIAS_GRID_FIT: i32 = 3;
-    const UNIT_PIXEL: i32 = 2;
-    const LINE_JOIN_ROUND: i32 = 2;
-    const STRING_ALIGN_CENTER: i32 = 1;
-
     struct WindowContext {
         inner: Arc<ControllerInner>,
         app: AppHandle,
+        renderer: crate::subtitle_d2d::D2dSubtitleRenderer,
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
-        ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-    }
-
     pub fn spawn_window_thread(inner: Arc<ControllerInner>, app: AppHandle) {
         std::thread::Builder::new()
             .name("gamemate-subtitle-win32".into())
             .spawn(move || unsafe {
-                let mut token: usize = 0;
-                let input = GdiplusStartupInput {
-                    gdiplus_version: 1,
-                    debug_event_callback: 0,
-                    suppress_background_thread: 0,
-                    suppress_external_codecs: 0,
-                };
-                if GdiplusStartup(&mut token, &input, null_mut()) != 0 {
+                let Ok(renderer) = crate::subtitle_d2d::D2dSubtitleRenderer::new() else {
                     return;
-                }
+                };
                 let class_name = to_wide("GameMateNativeSubtitleWindow");
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -547,6 +433,7 @@ mod win32 {
                 let ctx = Box::into_raw(Box::new(WindowContext {
                     inner: inner.clone(),
                     app,
+                    renderer,
                 }));
                 let ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
                 let hwnd = CreateWindowExW(
@@ -565,7 +452,6 @@ mod win32 {
                 );
                 if hwnd.is_null() {
                     drop(Box::from_raw(ctx));
-                    GdiplusShutdown(token);
                     return;
                 }
                 SetWindowLongPtrW(hwnd, -21 /* GWLP_USERDATA */, ctx as isize);
@@ -579,7 +465,6 @@ mod win32 {
                 }
                 inner.hwnd.store(0, Ordering::Release);
                 drop(Box::from_raw(ctx));
-                GdiplusShutdown(token);
             })
             .ok();
     }
@@ -680,87 +565,30 @@ mod win32 {
         };
 
         unsafe {
-            render_and_present(hwnd, unlocked, &style, &content);
+            let ctx_ref = &*ctx;
+            render_and_present(hwnd, &ctx_ref.renderer, unlocked, &style, &content);
         }
     }
 
     unsafe fn render_and_present(
         hwnd: HWND,
+        renderer: &crate::subtitle_d2d::D2dSubtitleRenderer,
         unlocked: bool,
         style: &SubtitleStylePayload,
         content: &RenderContent,
     ) {
+        let Ok(surface) = renderer.render(unlocked, style, content) else {
+            return;
+        };
+        let width = surface.width;
+        let height = surface.height;
+        if width <= 0 || height <= 0 {
+            return;
+        }
         let hdc_screen = unsafe { GetDC(null_mut()) };
         if hdc_screen.is_null() {
             return;
         }
-        let max_w: f32 = 920.0;
-        let pad_x: f32 = 24.0;
-        let pad_y: f32 = 14.0;
-
-        let main_size = style.font_size.clamp(14.0, 36.0);
-        let header_size = (main_size * 0.62).clamp(11.0, 18.0);
-        let sub_size = (main_size * 0.78).clamp(12.0, 24.0);
-        let bold_style = if style.font_weight >= 450 { 1 } else { 0 };
-
-        // Measure text using a tiny 1x1 scratch bitmap graphics context.
-        let mut scratch_bmp: *mut c_void = null_mut();
-        let mut scratch_gfx: *mut c_void = null_mut();
-        let mut family: *mut c_void = null_mut();
-        let mut fmt: *mut c_void = null_mut();
-        let mut font_header: *mut c_void = null_mut();
-        let mut font_main: *mut c_void = null_mut();
-        let mut font_sub: *mut c_void = null_mut();
-
-        unsafe {
-            GdipCreateBitmapFromScan0(1, 1, 4, PIXEL_FORMAT_32BPP_PARGB, null_mut(), &mut scratch_bmp);
-            GdipGetImageGraphicsContext(scratch_bmp, &mut scratch_gfx);
-            let yahei_ui = to_wide("Microsoft YaHei UI");
-            if GdipCreateFontFamilyFromName(yahei_ui.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() {
-                let yahei = to_wide("Microsoft YaHei");
-                if GdipCreateFontFamilyFromName(yahei.as_ptr(), null_mut(), &mut family) != 0 || family.is_null() {
-                    GdipGetGenericFontFamilySansSerif(&mut family);
-                }
-            }
-            GdipCreateStringFormat(0, 0, &mut fmt);
-            GdipSetStringFormatAlign(fmt, STRING_ALIGN_CENTER);
-            GdipCreateFont(family, header_size, 0, UNIT_PIXEL, &mut font_header);
-            GdipCreateFont(family, main_size, bold_style, UNIT_PIXEL, &mut font_main);
-            GdipCreateFont(family, sub_size, 0, UNIT_PIXEL, &mut font_sub);
-        }
-
-        let measure = |text: &str, font: *mut c_void| -> (f32, f32) {
-            if text.trim().is_empty() || scratch_gfx.is_null() || font.is_null() {
-                return (0.0, 0.0);
-            }
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let layout = RectF { x: 0.0, y: 0.0, width: max_w - pad_x * 2.0, height: 420.0 };
-            let mut bbox = RectF { x: 0.0, y: 0.0, width: 0.0, height: 0.0 };
-            unsafe {
-                GdipMeasureString(
-                    scratch_gfx,
-                    wide.as_ptr(),
-                    wide.len() as i32,
-                    font,
-                    &layout,
-                    fmt,
-                    &mut bbox,
-                    null_mut(),
-                    null_mut(),
-                );
-            }
-            (bbox.width.ceil(), bbox.height.ceil())
-        };
-
-        let (hw, hh) = measure(&content.header, font_header);
-        let (mw, mh) = measure(&content.main_line, font_main);
-        let (sw, sh) = measure(&content.sub_line, font_sub);
-
-        let gap_hm = if hh > 0.0 && mh > 0.0 { 4.0 } else { 0.0 };
-        let gap_ms = if mh > 0.0 && sh > 0.0 { 5.0 } else { 0.0 };
-        let content_w = hw.max(mw).max(sw).max(160.0);
-        let width = ((content_w + pad_x * 2.0).ceil() as i32).clamp(220, max_w as i32);
-        let height = ((hh + gap_hm + mh + gap_ms + sh + pad_y * 2.0).ceil() as i32).max(48);
 
         let mut bits: *mut c_void = null_mut();
         let bmi = BITMAPINFO {
@@ -785,133 +613,16 @@ mod win32 {
             unsafe {
                 if !hbmp.is_null() { DeleteObject(hbmp); }
                 if !mem_dc.is_null() { DeleteDC(mem_dc); }
-                GdipDeleteFont(font_header);
-                GdipDeleteFont(font_main);
-                GdipDeleteFont(font_sub);
-                GdipDeleteStringFormat(fmt);
-                GdipDeleteFontFamily(family);
-                GdipDeleteGraphics(scratch_gfx);
-                GdipDisposeImage(scratch_bmp);
                 ReleaseDC(null_mut(), hdc_screen);
             }
             return;
         }
         let old_bmp = unsafe { SelectObject(mem_dc, hbmp) };
-
-        let mut bmp: *mut c_void = null_mut();
-        let mut gfx: *mut c_void = null_mut();
         unsafe {
-            GdipCreateBitmapFromScan0(
-                width,
-                height,
-                width * 4,
-                PIXEL_FORMAT_32BPP_PARGB,
+            std::ptr::copy_nonoverlapping(
+                surface.bgra.as_ptr(),
                 bits as *mut u8,
-                &mut bmp,
-            );
-            GdipGetImageGraphicsContext(bmp, &mut gfx);
-            GdipGraphicsClear(gfx, 0);
-            GdipSetSmoothingMode(gfx, SMOOTHING_MODE_ANTI_ALIAS);
-            GdipSetTextRenderingHint(gfx, TEXT_HINT_ANTI_ALIAS_GRID_FIT);
-        }
-
-        // Background rounded box (when bg_opacity > 0 or unlocked drag frame).
-        let bg_alpha = if unlocked {
-            ((style.bg_opacity.max(36) as f32) * 2.55) as u8
-        } else {
-            ((style.bg_opacity as f32) * 2.55) as u8
-        };
-        if bg_alpha > 0 || unlocked {
-            let mut bg_path: *mut c_void = null_mut();
-            let r = 14.0_f32.min((width as f32) * 0.25).min((height as f32) * 0.4);
-            let d = r * 2.0;
-            let fw = (width - 2) as f32;
-            let fh = (height - 2) as f32;
-            unsafe {
-                GdipCreatePath(0, &mut bg_path);
-                GdipAddPathArc(bg_path, 1.0, 1.0, d, d, 180.0, 90.0);
-                GdipAddPathArc(bg_path, 1.0 + fw - d, 1.0, d, d, 270.0, 90.0);
-                GdipAddPathArc(bg_path, 1.0 + fw - d, 1.0 + fh - d, d, d, 0.0, 90.0);
-                GdipAddPathArc(bg_path, 1.0, 1.0 + fh - d, d, d, 90.0, 90.0);
-                GdipClosePathFigure(bg_path);
-                if bg_alpha > 0 {
-                    let mut bg_brush: *mut c_void = null_mut();
-                    GdipCreateSolidFill(argb(bg_alpha, 12, 14, 18), &mut bg_brush);
-                    GdipFillPath(gfx, bg_brush, bg_path);
-                    GdipDeleteBrush(bg_brush);
-                }
-                if unlocked {
-                    let mut border_pen: *mut c_void = null_mut();
-                    GdipCreatePen1(argb(210, 120, 200, 255), 1.5, UNIT_PIXEL, &mut border_pen);
-                    GdipDrawPath(gfx, border_pen, bg_path);
-                    GdipDeletePen(border_pen);
-                }
-                GdipDeletePath(bg_path);
-            }
-        }
-
-        let text_alpha = ((style.opacity.clamp(35, 100) as f32) * 2.55) as u8;
-        let sub_alpha = ((text_alpha as f32) * 0.72) as u8;
-        let draw_outlined = |text: &str, y: f32, h: f32, size: f32, bold: i32, fill_color: u32, stroke_w: f32| {
-            if text.trim().is_empty() || h <= 0.0 || gfx.is_null() {
-                return;
-            }
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let rect = RectF {
-                x: pad_x,
-                y,
-                width: (width as f32) - pad_x * 2.0,
-                height: h + 6.0,
-            };
-            let mut path: *mut c_void = null_mut();
-            let mut pen: *mut c_void = null_mut();
-            let mut brush: *mut c_void = null_mut();
-            unsafe {
-                GdipCreatePath(0, &mut path);
-                GdipResetPath(path);
-                GdipAddPathString(path, wide.as_ptr(), wide.len() as i32, family, bold, size, &rect, fmt);
-                GdipCreatePen1(argb(text_alpha, 8, 10, 14), stroke_w, UNIT_PIXEL, &mut pen);
-                GdipSetPenLineJoin(pen, LINE_JOIN_ROUND);
-                GdipCreateSolidFill(fill_color, &mut brush);
-                GdipDrawPath(gfx, pen, path);
-                GdipFillPath(gfx, brush, path);
-                GdipDeleteBrush(brush);
-                GdipDeletePen(pen);
-                GdipDeletePath(path);
-            }
-        };
-
-        let mut cursor_y = pad_y;
-        if hh > 0.0 {
-            let hdr_color = match content.mode {
-                RenderMode::Lyrics => argb(sub_alpha, 165, 222, 255),
-                RenderMode::UnlockGuide => argb(text_alpha, 150, 220, 255),
-                RenderMode::Dialogue => argb(sub_alpha, 232, 214, 170),
-            };
-            draw_outlined(&content.header, cursor_y, hh, header_size, 0, hdr_color, 2.2);
-            cursor_y += hh + gap_hm;
-        }
-        if mh > 0.0 {
-            draw_outlined(
-                &content.main_line,
-                cursor_y,
-                mh,
-                main_size,
-                bold_style,
-                argb(text_alpha, 255, 255, 255),
-                3.2,
-            );
-            cursor_y += mh + gap_ms;
-        }
-        if sh > 0.0 {
-            draw_outlined(
-                &content.sub_line,
-                cursor_y,
-                sh,
-                sub_size,
-                0,
-                argb(sub_alpha, 225, 230, 238),
-                2.4,
+                surface.bgra.len(),
             );
         }
 
@@ -937,10 +648,6 @@ mod win32 {
         };
 
         unsafe {
-            // Flush GDI+ drawing into the CreateDIBSection backing buffer before UpdateLayeredWindow reads mem_dc.
-            GdipDeleteGraphics(gfx);
-            GdipDisposeImage(bmp);
-
             let pt_dst = POINT { x: dst_x, y: dst_y };
             let pt_src = POINT { x: 0, y: 0 };
             let sz = SIZE { cx: width, cy: height };
@@ -974,13 +681,6 @@ mod win32 {
             SelectObject(mem_dc, old_bmp);
             DeleteObject(hbmp);
             DeleteDC(mem_dc);
-            GdipDeleteFont(font_header);
-            GdipDeleteFont(font_main);
-            GdipDeleteFont(font_sub);
-            GdipDeleteStringFormat(fmt);
-            GdipDeleteFontFamily(family);
-            GdipDeleteGraphics(scratch_gfx);
-            GdipDisposeImage(scratch_bmp);
             ReleaseDC(null_mut(), hdc_screen);
         }
     }
