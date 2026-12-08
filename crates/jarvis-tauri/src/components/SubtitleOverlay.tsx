@@ -216,19 +216,12 @@ export function SubtitleOverlay() {
 
   const profile = getCharacterProfile(subtitle.tone, custom, artwork);
   const textAlpha = Math.min(1, Math.max(0.25, style.opacity / 100));
-  const bgAlpha = Math.min(0.85, Math.max(0, style.bgOpacity / 100));
-  const cardStyle =
-    bgAlpha > 0
-      ? {
-          background: `rgba(8, 12, 22, ${bgAlpha})`,
-          borderRadius: '12px',
-          padding: '8px 18px 10px',
-        }
-      : {
-          background: 'transparent',
-          borderRadius: '0px',
-          padding: '6px 16px 8px',
-        };
+  // Subtitles float as pure text: no background plate behind the card.
+  const cardStyle = {
+    background: 'transparent',
+    borderRadius: '0px',
+    padding: '6px 16px 8px',
+  };
 
   return (
     <div className="gm-subtitle-stage">

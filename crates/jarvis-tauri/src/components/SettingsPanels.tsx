@@ -1308,22 +1308,6 @@ export function SubtitleSettingsPanel({
             />
             <span>{subtitleStyle.bottomOffset}px</span>
           </label>
-
-          <label className="gm-sub-ctrl">
-            <span>底色</span>
-            <input
-              className="gm-sub-slider"
-              type="range"
-              min={0}
-              max={80}
-              step={5}
-              value={subtitleStyle.bgOpacity}
-              onChange={(e) =>
-                onSubtitleStyleChange({ ...subtitleStyle, bgOpacity: Number(e.target.value) })
-              }
-            />
-            <span>{subtitleStyle.bgOpacity}%</span>
-          </label>
         </HStack>
       </VStack>
     </Card>

@@ -4,7 +4,9 @@
 //! - Runs strictly on CPU via `ID2D1Factory::CreateWicBitmapRenderTarget` (`D2D1_RENDER_TARGET_TYPE_SOFTWARE`):
 //!   zero D3D11 device, zero VRAM/GPU queue contention with games, zero WebView2 overhead.
 //! - Uses DirectWrite (`IDWriteTextLayout`) for crisp CJK anti-aliased layout & measurement,
-//!   and Direct2D linear gradient brushes + multi-pass soft feathered drop shadows + sleek glass pill borders.
+//!   and Direct2D linear gradient brushes + multi-pass soft feathered drop shadows.
+//!   Subtitles render as pure floating text with no background plate; only the unlocked
+//!   drag frame is outlined.
 //! - Returns premultiplied 32-bit BGRA (`GUID_WICPixelFormat32bppPBGRA`) directly consumable by `UpdateLayeredWindow`.
 
 use crate::subtitle_native::{RenderContent, RenderMode, SubtitleStylePayload};
@@ -37,9 +39,6 @@ pub struct SubtitleVisualTheme {
     pub main_grad_top: Rgba,
     pub main_grad_bottom: Rgba,
     pub sub_line: Rgba,
-    pub pill_top: Rgba,
-    pub pill_bottom: Rgba,
-    pub pill_rim: Rgba,
     pub unlock_rim: Rgba,
     pub shadow_color: Rgba,
 }
@@ -53,9 +52,6 @@ impl SubtitleVisualTheme {
                 main_grad_top: Rgba::from_u8(240, 255, 248, 1.0),
                 main_grad_bottom: Rgba::from_u8(110, 231, 183, 1.0),
                 sub_line: Rgba::from_u8(216, 230, 224, 0.72),
-                pill_top: Rgba::from_u8(14, 22, 20, 1.0),
-                pill_bottom: Rgba::from_u8(8, 14, 13, 1.0),
-                pill_rim: Rgba::from_u8(167, 243, 208, 0.20),
                 unlock_rim: Rgba::from_u8(110, 231, 183, 0.85),
                 shadow_color: Rgba::from_u8(0, 6, 4, 1.0),
             },
@@ -65,9 +61,6 @@ impl SubtitleVisualTheme {
                 main_grad_top: Rgba::from_u8(248, 252, 255, 1.0),
                 main_grad_bottom: Rgba::from_u8(147, 197, 253, 1.0),
                 sub_line: Rgba::from_u8(214, 226, 242, 0.72),
-                pill_top: Rgba::from_u8(14, 19, 30, 1.0),
-                pill_bottom: Rgba::from_u8(9, 12, 20, 1.0),
-                pill_rim: Rgba::from_u8(191, 219, 254, 0.20),
                 unlock_rim: Rgba::from_u8(125, 211, 252, 0.85),
                 shadow_color: Rgba::from_u8(2, 6, 16, 1.0),
             },
@@ -78,9 +71,6 @@ impl SubtitleVisualTheme {
                 main_grad_top: Rgba::from_u8(255, 255, 255, 1.0),
                 main_grad_bottom: Rgba::from_u8(232, 238, 246, 1.0),
                 sub_line: Rgba::from_u8(218, 226, 236, 0.70),
-                pill_top: Rgba::from_u8(18, 21, 28, 1.0),
-                pill_bottom: Rgba::from_u8(10, 12, 17, 1.0),
-                pill_rim: Rgba::from_u8(255, 255, 255, 0.16),
                 unlock_rim: Rgba::from_u8(125, 211, 252, 0.85),
                 shadow_color: Rgba::from_u8(0, 0, 0, 1.0),
             },
@@ -308,14 +298,10 @@ mod win32_d2d {
                     a: 0.0,
                 }));
 
-                // 1. Sleek dark glass rounded pill (if bgOpacity > 0 or unlocked drag mode).
-                let bg_alpha = if unlocked {
-                    (style.bg_opacity.max(42) as f32) / 100.0
-                } else {
-                    (style.bg_opacity as f32) / 100.0
-                };
-                if bg_alpha > 0.0 || unlocked {
-                    let pill = D2D1_ROUNDED_RECT {
+                // 1. No background plate: subtitles float as pure text over the game.
+                //    Only the thin unlocked drag frame remains, so the draggable area stays discoverable.
+                if unlocked {
+                    let frame = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
                             left: 1.5,
                             top: 1.5,
@@ -325,34 +311,10 @@ mod win32_d2d {
                         radiusX: 16.0_f32.min((height as f32) * 0.42),
                         radiusY: 16.0_f32.min((height as f32) * 0.42),
                     };
-                    if bg_alpha > 0.0 {
-                        let stops = [
-                            D2D1_GRADIENT_STOP {
-                                position: 0.0,
-                                color: d2d_color(theme.pill_top, bg_alpha),
-                            },
-                            D2D1_GRADIENT_STOP {
-                                position: 1.0,
-                                color: d2d_color(theme.pill_bottom, (bg_alpha * 1.12).min(0.92)),
-                            },
-                        ];
-                        if let Ok(stop_col) = rt.CreateGradientStopCollection(&stops, Default::default(), Default::default()) {
-                            let grad_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                                startPoint: Vector2 { X: 0.0, Y: 0.0 },
-                                endPoint: Vector2 { X: 0.0, Y: height as f32 },
-                            };
-                            if let Ok(pill_brush) = rt.CreateLinearGradientBrush(&grad_props, None, &stop_col) {
-                                rt.FillRoundedRectangle(&pill, &pill_brush);
-                            }
-                        }
-                    }
-                    let rim_color = if unlocked {
-                        d2d_color(theme.unlock_rim, 1.0)
-                    } else {
-                        d2d_color(theme.pill_rim, (bg_alpha * 1.6).min(1.0))
-                    };
-                    if let Ok(rim_brush) = rt.CreateSolidColorBrush(&rim_color, None) {
-                        rt.DrawRoundedRectangle(&pill, &rim_brush, if unlocked { 1.6 } else { 1.0 }, None);
+                    if let Ok(rim_brush) =
+                        rt.CreateSolidColorBrush(&d2d_color(theme.unlock_rim, 1.0), None)
+                    {
+                        rt.DrawRoundedRectangle(&frame, &rim_brush, 1.6, None);
                     }
                 }
 
@@ -503,6 +465,8 @@ mod tests {
             assert_eq!(surface.bgra.len(), (surface.width * surface.height * 4) as usize);
             let non_transparent = surface.bgra.chunks_exact(4).filter(|px| px[3] > 0).count();
             assert!(non_transparent > 100, "theme {theme} produced blank bitmap");
+            // No background plate: the outer corner must stay fully transparent.
+            assert_eq!(surface.bgra[3], 0, "theme {theme} still paints a background plate");
         }
     }
 }
