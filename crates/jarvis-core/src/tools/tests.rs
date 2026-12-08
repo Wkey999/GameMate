@@ -1342,3 +1342,36 @@ fn doubao_detection_invocation_l1_and_session_line_filtering() {
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(desktop).unwrap();
 }
+
+#[test]
+fn from_path_with_env_expands_vars_uses_extra_dirs_and_ignores_unknown_vars() {
+    let root = fixture_dir();
+    let local_app = root.join("LocalApp");
+    let agy_bin = local_app.join("agy").join("bin");
+    std::fs::create_dir_all(&agy_bin).unwrap();
+    std::fs::write(agy_bin.join("agy.exe"), []).unwrap();
+
+    // 1. Unexpanded %LOCALAPPDATA%\agy\bin in PATH expands and detects Agent::Antigravity.
+    let unexpanded = std::ffi::OsString::from("%LOCALAPPDATA%\\agy\\bin;%NON_EXISTENT_VAR%\\bin");
+    let lookup = |name: &str| {
+        if name.eq_ignore_ascii_case("LOCALAPPDATA") {
+            Some(local_app.to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    };
+    let reg = ToolRegistry::from_path_with_env(&unexpanded, &lookup, &[]);
+    assert!(reg.is_available(Agent::Antigravity));
+    assert_eq!(expand_env_path(Path::new("%NON_EXISTENT_VAR%\\bin"), &lookup), PathBuf::from("%NON_EXISTENT_VAR%\\bin"));
+
+    // 2. When PATH omits agy, extra_dirs fallback detects Agent::Antigravity.
+    let empty_path = std::ffi::OsString::from("%NON_EXISTENT_VAR%\\bin");
+    let reg_fallback = ToolRegistry::from_path_with_env(&empty_path, &lookup, &[agy_bin.clone()]);
+    assert!(reg_fallback.is_available(Agent::Antigravity));
+
+    // 3. Unknown env var alone never misdetects or panics.
+    let reg_missing = ToolRegistry::from_path_with_env(&empty_path, &|_| None, &[]);
+    assert!(!reg_missing.is_available(Agent::Antigravity));
+
+    std::fs::remove_dir_all(root).unwrap();
+}

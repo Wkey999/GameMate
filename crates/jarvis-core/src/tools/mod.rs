@@ -229,6 +229,54 @@ fn validate_task(task: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub(crate) fn expand_env_path(dir: &Path, lookup: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    let Some(raw) = dir.to_str() else {
+        return dir.to_path_buf();
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                if let Some(val) = lookup(name) {
+                    out.push_str(&val);
+                    rest = &after[end + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push('%');
+        rest = after;
+    }
+    out.push_str(rest);
+    PathBuf::from(out)
+}
+
+#[cfg(windows)]
+fn default_extra_tool_dirs(lookup: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for (var, rel) in [
+        ("LOCALAPPDATA", "agy\\bin"),
+        ("APPDATA", "npm"),
+        ("LOCALAPPDATA", "Programs\\orca\\resources\\bin"),
+        ("USERPROFILE", ".local\\bin"),
+        ("USERPROFILE", ".cargo\\bin"),
+    ] {
+        if let Some(base) = lookup(var).filter(|v| !v.trim().is_empty()) {
+            dirs.push(PathBuf::from(base).join(rel));
+        }
+    }
+    dirs
+}
+
+#[cfg(not(windows))]
+fn default_extra_tool_dirs(_lookup: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     paths: HashMap<&'static str, PathBuf>,
@@ -237,11 +285,27 @@ impl ToolRegistry {
     /// Only absolute, existing PATH directories and exact preset file names are eligible.
     /// Batch/cmd wrappers cannot preserve our argv boundary and are deliberately excluded.
     pub fn detect() -> Self {
-        Self::from_path(std::env::var_os("PATH").as_deref().unwrap_or_default())
+        let lookup = |k: &str| std::env::var(k).ok();
+        let extra = default_extra_tool_dirs(&lookup);
+        Self::from_path_with_env(
+            std::env::var_os("PATH").as_deref().unwrap_or_default(),
+            &lookup,
+            &extra,
+        )
     }
     pub fn from_path(path: &std::ffi::OsStr) -> Self {
+        Self::from_path_with_env(path, &|_| None, &[])
+    }
+    pub(crate) fn from_path_with_env(
+        path: &std::ffi::OsStr,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        extra_dirs: &[PathBuf],
+    ) -> Self {
         let mut paths = HashMap::new();
-        for dir in std::env::split_paths(path).filter(|p| p.is_absolute() && p.is_dir()) {
+        let candidates = std::env::split_paths(path)
+            .map(|p| expand_env_path(&p, lookup))
+            .chain(extra_dirs.iter().cloned());
+        for dir in candidates.filter(|p| p.is_absolute() && p.is_dir()) {
             for name in ["codebuddy", "doubao", "agy", "codex", "orca", "goose", "opencode", "openclaw", "pwsh", "powershell"] {
                 for ext in ["exe", "ps1"] {
                     if matches!(name, "pwsh" | "powershell") && ext != "exe" {

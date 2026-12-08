@@ -5,6 +5,20 @@ import type { Agent, AgentCommand, ExternalAgentsConfig } from '../types/agents'
 import type { SnapshotStatus } from '../types/protocol';
 import type { SaveSettingsHandler } from './SettingsPanels';
 
+const DOUBAO_MODEL_PRESETS = [
+  { value: '', label: '账号默认（跟随 doubao 默认模型）' },
+  { value: '9', label: 'Auto（智能路由）' },
+  { value: 'person-deepseek-v4-1-flash-261017', label: 'DeepSeek V4.1 Flash' },
+  { value: '4', label: 'Doubao 2.1 Turbo' },
+  { value: 'seed-lite-7b', label: '豆包 2.1 Lite' },
+  { value: 'person-glm-5-4', label: 'GLM 5.4' },
+  { value: 'person-qwen4-max', label: 'Qwen 4 Max' },
+  { value: 'person-kimi-k3-1-pro-261111', label: 'Kimi K3.1 Pro' },
+  { value: 'person-deepseek-v4-pro-ga-260813', label: 'DeepSeek V4 Pro' },
+  { value: 'person-minimax-m4', label: 'MiniMax M4' },
+  { value: '__custom__', label: '自定义模型 ID…' },
+];
+
 export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
   status: SnapshotStatus; onSaveSettings: SaveSettingsHandler;
   onCommand: (command: AgentCommand) => Promise<boolean>;
@@ -12,12 +26,17 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
   const config = { ...DEFAULT_EXTERNAL_AGENTS, ...status.advanced_settings.external_agents };
   const [model, setModel] = useState(config.codebuddy_model);
   const [doubaoModel, setDoubaoModel] = useState(config.doubao_model ?? '');
+  const [customDoubao, setCustomDoubao] = useState(false);
   const [target, setTarget] = useState(config.orca_default_target);
   const [task, setTask] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => setModel(config.codebuddy_model), [config.codebuddy_model]);
-  useEffect(() => setDoubaoModel(config.doubao_model ?? ''), [config.doubao_model]);
+  useEffect(() => {
+    const next = config.doubao_model ?? '';
+    setDoubaoModel(next);
+    setCustomDoubao(next !== '' && !DOUBAO_MODEL_PRESETS.some((p) => p.value !== '__custom__' && p.value === next));
+  }, [config.doubao_model]);
   useEffect(() => setTarget(config.orca_default_target), [config.orca_default_target]);
   useEffect(() => { void onCommand({ cmd: 'detect_external_agents' }); }, []);
   const save = async (patch: Partial<ExternalAgentsConfig>) => {
@@ -32,42 +51,91 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
     try { setNotice(await onCommand(command) ? '操作已处理。' : '操作失败，请查看错误提示。'); }
     finally { setBusy(false); }
   };
+  const detections = status.agent_detections;
+  const totalAgents = Object.keys(AGENT_NAMES).length;
+  const readyAgents = (detections ?? []).filter((d) => d.available);
+  const summaryLine = !detections
+    ? '正在检测本机帮手…'
+    : readyAgents.length > 0
+      ? `本机已就绪（${readyAgents.length}/${totalAgents}）：${readyAgents.map((d) => AGENT_NAMES[d.agent]).join('、')}`
+      : `本机暂未检测到外部帮手（0/${totalAgents}）`;
+  const savedDoubao = config.doubao_model ?? '';
+  const isPresetDoubao = DOUBAO_MODEL_PRESETS.some((p) => p.value !== '__custom__' && p.value === savedDoubao);
+  const doubaoSelectorValue = customDoubao || !isPresetDoubao ? '__custom__' : savedDoubao;
+
   return <Card padding={3}><VStack gap={3}>
     <Heading level={4}>外部 AI 帮手</Heading>
-    <Text type="supporting">查资料、理思路，也可以派个任务。权限由你选，结果在系统动态里看。</Text>
+    <Text type="supporting">查资料、写文档或派发任务，权限由你控制，结果在系统动态里查看。</Text>
     <Switch label="启用外部 Agent 联动" value={config.enabled} isDisabled={busy} onChange={(enabled) => void save({ enabled })} />
     <Selector label="帮手权限" value={config.permission_mode ?? 'read_only'} isDisabled={busy}
       options={[{ value: 'read_only', label: '只读看看' }, { value: 'guided_write', label: '允许动手' }]}
       onChange={value => { if (value) void save({ permission_mode: value as ExternalAgentsConfig['permission_mode'] }); }} />
-    <Text type="supporting" size="sm">只读看看：CodeBuddy 和 Antigravity 使用计划模式，Codex 使用只读沙箱。允许动手：每次派发都先确认，再允许对应工具修改工作区。豆包 CLI、Orca、Goose、OpenCode、OpenClaw 始终先确认，实际运行权限仍由对应外部工具配置决定；不会为工具内部的每个动作重复弹窗。</Text>
-    <VStack gap={1}>
-      {(status.agent_detections ?? []).map(item => <Text key={item.agent} size="sm">{AGENT_NAMES[item.agent]} · {item.available ? '已找到' : '没装这个'}</Text>)}
-    </VStack>
-    <Collapsible trigger="首选、模型与检测" defaultIsOpen={false}><VStack gap={2}>
-    <HStack gap={2} wrap="wrap" justify="between">
-      <Text size="sm">本机工具检测</Text>
-      <Button label="重新检测 Agent" size="sm" isDisabled={busy} onClick={() => void act({ cmd: 'detect_external_agents' })} />
+    <Text type="supporting" size="sm">只读看看仅做查询与分析；允许动手或使用 豆包 CLI、Orca、Goose、OpenCode、OpenClaw 时，每次派发都会先弹出确认。</Text>
+    <HStack justify="between" align="center" gap={2} wrap="wrap">
+      <Text size="sm" type="supporting" wordBreak="break-word">{summaryLine}</Text>
+      <Button label="重新检测" size="sm" isDisabled={busy} onClick={() => void act({ cmd: 'detect_external_agents' })} />
     </HStack>
-    <VStack gap={1}>
-      {(Object.keys(AGENT_NAMES) as Agent[]).map((agent) => {
-        const detected = status.agent_detections?.find((item) => item.agent === agent);
-        return <HStack key={agent} justify="between" gap={2}>
-          <Text size="sm">{AGENT_NAMES[agent]}</Text>
-          <Text size="sm" type="supporting">{detected ? detected.available ? '已找到' : '没装这个' : '尚未检测'}</Text>
-        </HStack>;
+    <Selector label="首选帮手" value={config.preferred_agent} isDisabled={busy}
+      options={(Object.keys(AGENT_NAMES) as Agent[]).map((agent) => {
+        const found = detections?.find((item) => item.agent === agent)?.available;
+        const suffix = found === undefined ? '' : found ? '（已找到）' : '（未安装）';
+        return { value: agent, label: `${AGENT_NAMES[agent]}${suffix}` };
       })}
-    </VStack>
-    <Selector label="首选 Agent" value={config.preferred_agent} isDisabled={busy}
-      options={Object.entries(AGENT_NAMES).map(([value, label]) => ({ value, label }))}
       onChange={(value) => { if (value) void save({ preferred_agent: value as Agent }); }} />
-    <TextInput label="CodeBuddy 模型" value={model} onChange={setModel} />
-    <TextInput label="豆包模型（留空默认）" value={doubaoModel} onChange={setDoubaoModel} />
-    <TextInput label="Orca 默认机器人" value={target} onChange={setTarget} />
-    <Button label="保存 Agent 配置" isDisabled={busy} onClick={() => void save({ codebuddy_model: model, doubao_model: doubaoModel.trim(), orca_default_target: target })} />
+    {config.preferred_agent === 'doubao' ? (
+      <VStack gap={2}>
+        <Selector label="当前豆包模型" value={doubaoSelectorValue} isDisabled={busy}
+          options={DOUBAO_MODEL_PRESETS}
+          onChange={(value) => {
+            if (value === undefined) return;
+            if (value === '__custom__') {
+              setCustomDoubao(true);
+            } else {
+              setCustomDoubao(false);
+              setDoubaoModel(value);
+              void save({ doubao_model: value });
+            }
+          }} />
+        {doubaoSelectorValue === '__custom__' && (
+          <HStack gap={2} align="end">
+            <TextInput label="自定义豆包模型 ID" value={doubaoModel} onChange={setDoubaoModel} />
+            <Button label="保存模型" size="sm" isDisabled={busy} onClick={() => void save({ doubao_model: doubaoModel.trim() })} />
+          </HStack>
+        )}
+      </VStack>
+    ) : config.preferred_agent === 'codebuddy' ? (
+      <HStack gap={2} align="end">
+        <TextInput label="CodeBuddy 模型" value={model} onChange={setModel} />
+        <Button label="保存模型" size="sm" isDisabled={busy} onClick={() => void save({ codebuddy_model: model.trim() })} />
+      </HStack>
+    ) : config.preferred_agent === 'orca' ? (
+      <HStack gap={2} align="end">
+        <TextInput label="Orca 默认机器人" value={target} onChange={setTarget} />
+        <Button label="保存目标" size="sm" isDisabled={busy} onClick={() => void save({ orca_default_target: target.trim() })} />
+      </HStack>
+    ) : (
+      <Text size="sm" type="supporting">当前模型：跟随 {AGENT_NAMES[config.preferred_agent]} 本机登录配置</Text>
+    )}
+    <Collapsible trigger="全部工具状态与高级配置" defaultIsOpen={false}><VStack gap={2}>
+      <VStack gap={1}>
+        {(Object.keys(AGENT_NAMES) as Agent[]).map((agent) => {
+          const detected = detections?.find((item) => item.agent === agent);
+          return <HStack key={agent} justify="between" gap={2}>
+            <Text size="sm">{AGENT_NAMES[agent]}</Text>
+            <Text size="sm" type="supporting">{detected ? detected.available ? '已找到' : '没装这个' : '尚未检测'}</Text>
+          </HStack>;
+        })}
+      </VStack>
+      <TextInput label="CodeBuddy 模型" value={model} onChange={setModel} />
+      <TextInput label="豆包自定义模型 ID" value={doubaoModel} onChange={setDoubaoModel} />
+      <TextInput label="Orca 默认机器人" value={target} onChange={setTarget} />
+      <Button label="保存全部配置" isDisabled={busy} onClick={() => void save({ codebuddy_model: model.trim(), doubao_model: doubaoModel.trim(), orca_default_target: target.trim() })} />
     </VStack></Collapsible>
-    <TextInput label="派个任务" value={task} onChange={setTask} />
-    <Button label="派给帮手" isDisabled={busy || !config.enabled || !task.trim()}
-      onClick={() => void act({ cmd: 'dispatch_external_agent', payload: { agent: config.preferred_agent, task } })} />
+    <Collapsible trigger="手动测试派发" defaultIsOpen={false}><VStack gap={2}>
+      <TextInput label="派个任务" value={task} onChange={setTask} />
+      <Button label="派给帮手" isDisabled={busy || !config.enabled || !task.trim()}
+        onClick={() => void act({ cmd: 'dispatch_external_agent', payload: { agent: config.preferred_agent, task } })} />
+    </VStack></Collapsible>
     {notice && <Text size="sm" role="status">{notice}</Text>}
     <Heading level={5}>最近任务</Heading>
     {!(status.agent_tasks?.length) && <Text type="supporting" size="sm">暂无外部 Agent 任务。</Text>}
