@@ -354,6 +354,11 @@ const ASR_ENDPOINT_PRESETS = [
 
 const TTS_OPTIONS = [
   {
+    value: 'openai-tts',
+    label: '硅基流动 CosyVoice2（推荐）',
+    description: '一把硅基流动 Key 即可用，聊天语音同 Key；也可接 OpenAI 语音',
+  },
+  {
     value: 'bailian-tts',
     label: '阿里云百炼 CosyVoice Plus',
     description: '华北 2（北京）业务空间，使用已审核音色映射；未配音色时使用备用语音',
@@ -377,11 +382,6 @@ const TTS_OPTIONS = [
     value: 'minimax-tts',
     label: 'MiniMax 云配音',
     description: '高表现力中文对话音色',
-  },
-  {
-    value: 'openai-tts',
-    label: 'OpenAI 兼容语音（CosyVoice2）',
-    description: '硅基流动 CosyVoice2 或 OpenAI 语音',
   },
   {
     value: 'local-sapi',
