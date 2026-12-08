@@ -1041,14 +1041,38 @@ pub fn run() {
                     "toggle_subtitle" => {
                         let ctl = app.state::<subtitle_native::SubtitleOverlayController>();
                         ctl.set_subtitle_enabled(!ctl.is_subtitle_enabled());
+                        let _ = app.emit(
+                            "subtitle-overlay-state-changed",
+                            serde_json::json!({
+                                "subtitleEnabled": ctl.is_subtitle_enabled(),
+                                "lyricsEnabled": ctl.is_lyrics_enabled(),
+                                "locked": ctl.is_locked(),
+                            }),
+                        );
                     }
                     "toggle_lyrics" => {
                         let ctl = app.state::<subtitle_native::SubtitleOverlayController>();
                         ctl.set_lyrics_enabled(!ctl.is_lyrics_enabled());
+                        let _ = app.emit(
+                            "subtitle-overlay-state-changed",
+                            serde_json::json!({
+                                "subtitleEnabled": ctl.is_subtitle_enabled(),
+                                "lyricsEnabled": ctl.is_lyrics_enabled(),
+                                "locked": ctl.is_locked(),
+                            }),
+                        );
                     }
                     "toggle_subtitle_lock" => {
                         let ctl = app.state::<subtitle_native::SubtitleOverlayController>();
                         ctl.set_locked(!ctl.is_locked());
+                        let _ = app.emit(
+                            "subtitle-overlay-state-changed",
+                            serde_json::json!({
+                                "subtitleEnabled": ctl.is_subtitle_enabled(),
+                                "lyricsEnabled": ctl.is_lyrics_enabled(),
+                                "locked": ctl.is_locked(),
+                            }),
+                        );
                     }
                     "quit" => {
                         app.exit(0);

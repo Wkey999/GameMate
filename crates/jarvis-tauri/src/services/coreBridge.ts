@@ -983,6 +983,21 @@ export async function subscribeSubtitlePositionChanged(
   });
 }
 
+export interface SubtitleOverlayStatePayload {
+  subtitleEnabled: boolean;
+  lyricsEnabled: boolean;
+  locked: boolean;
+}
+
+export async function subscribeSubtitleOverlayStateChanged(
+  handler: (state: SubtitleOverlayStatePayload) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<SubtitleOverlayStatePayload>('subtitle-overlay-state-changed', (ev) => {
+    handler(ev.payload);
+  });
+}
+
 export async function setSubtitleOverlayVisible(visible: boolean): Promise<void> {
   if (isTauri()) await invoke('set_subtitle_overlay_visible', { visible });
 }

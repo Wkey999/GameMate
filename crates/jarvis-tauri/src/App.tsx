@@ -31,6 +31,7 @@ import {
   showMainModelSettings,
   subscribeCoreEvents,
   subscribePreparationReportChanged,
+  subscribeSubtitleOverlayStateChanged,
   subscribeSubtitlePositionChanged,
   updateSubtitleOverlayStyle,
   type SubtitleStyleConfig,
@@ -221,7 +222,8 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
     void setSubtitleOverlayLocked(true);
     void updateSubtitleOverlayStyle(subtitleStyle, false);
     let active = true;
-    let unlisten: (() => void) | undefined;
+    let unlistenPos: (() => void) | undefined;
+    let unlistenOverlayState: (() => void) | undefined;
     void subscribeSubtitlePositionChanged((pos) => {
       if (!active) return;
       setSubtitleStyle((prev) => {
@@ -230,12 +232,32 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
         return next;
       });
     }).then((fn) => {
-      if (active) unlisten = fn;
+      if (active) unlistenPos = fn;
+      else fn();
+    });
+    void subscribeSubtitleOverlayStateChanged((overlayState) => {
+      if (!active) return;
+      setSubtitleEnabled(overlayState.subtitleEnabled);
+      try {
+        localStorage.setItem(SUBTITLE_OPT_IN_KEY, overlayState.subtitleEnabled ? '1' : '0');
+      } catch {
+        // Ignore storage write errors.
+      }
+      setSubtitleLocked(overlayState.locked);
+      setSubtitleStyle((prev) => {
+        if (Boolean(prev.lyricsEnabled) === overlayState.lyricsEnabled) return prev;
+        const next = { ...prev, lyricsEnabled: overlayState.lyricsEnabled };
+        saveSubtitleStyle(next);
+        return next;
+      });
+    }).then((fn) => {
+      if (active) unlistenOverlayState = fn;
       else fn();
     });
     return () => {
       active = false;
-      unlisten?.();
+      unlistenPos?.();
+      unlistenOverlayState?.();
     };
   }, [isPreparationReport]);
 

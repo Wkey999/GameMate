@@ -129,6 +129,22 @@ pub fn clamp_virtual_desktop_pos(
     Some((x.clamp(vx, max_x), y.clamp(vy, max_y)))
 }
 
+/// Validate a saved custom center-top position against the Win32 virtual desktop bounds.
+/// Converts `center_x` to window left (`center_x - width / 2`) so the horizontal center stays fixed
+/// as line widths change.
+pub fn resolve_centered_virtual_desktop_pos(
+    center_x: i32,
+    top_y: i32,
+    width: i32,
+    height: i32,
+    vx: i32,
+    vy: i32,
+    vw: i32,
+    vh: i32,
+) -> Option<(i32, i32)> {
+    clamp_virtual_desktop_pos(center_x - width / 2, top_y, width, height, vx, vy, vw, vh)
+}
+
 /// Resolve what should currently be shown (Dialogue > Lyrics > UnlockGuide > Hidden).
 pub fn resolve_render_content(state: &OverlayState, now: Instant) -> Option<RenderContent> {
     if let Some(ref dlg) = state.dialogue {
@@ -367,8 +383,8 @@ mod win32 {
         CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
         GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_TOPMOST, KillTimer,
         MSG, RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
         WM_DESTROY, WM_EXITSIZEMOVE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -598,14 +614,15 @@ mod win32 {
                     let ctx = &*ctx_ptr;
                     let mut rect = std::mem::zeroed();
                     if GetWindowRect(hwnd, &mut rect) != 0 {
+                        let center_x = (rect.left + rect.right) / 2;
                         {
                             let mut st = ctx.inner.state.lock().unwrap();
-                            st.style.pos_x = Some(rect.left);
+                            st.style.pos_x = Some(center_x);
                             st.style.pos_y = Some(rect.top);
                         }
                         let _ = ctx.app.emit(
                             "subtitle-position-changed",
-                            serde_json::json!({ "x": rect.left, "y": rect.top }),
+                            serde_json::json!({ "x": center_x, "y": rect.top }),
                         );
                     }
                 }
@@ -905,7 +922,9 @@ mod win32 {
             let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
             let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
             let custom = match (style.pos_x, style.pos_y) {
-                (Some(px), Some(py)) => clamp_virtual_desktop_pos(px, py, width, height, vx, vy, vw, vh),
+                (Some(cx), Some(py)) => {
+                    resolve_centered_virtual_desktop_pos(cx, py, width, height, vx, vy, vw, vh)
+                }
                 _ => None,
             };
             custom.unwrap_or_else(|| {
@@ -918,6 +937,10 @@ mod win32 {
         };
 
         unsafe {
+            // Flush GDI+ drawing into the CreateDIBSection backing buffer before UpdateLayeredWindow reads mem_dc.
+            GdipDeleteGraphics(gfx);
+            GdipDisposeImage(bmp);
+
             let pt_dst = POINT { x: dst_x, y: dst_y };
             let pt_src = POINT { x: 0, y: 0 };
             let sz = SIZE { cx: width, cy: height };
@@ -927,15 +950,6 @@ mod win32 {
                 SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                dst_x,
-                dst_y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            );
             UpdateLayeredWindow(
                 hwnd,
                 hdc_screen,
@@ -947,11 +961,17 @@ mod win32 {
                 &blend,
                 ULW_ALPHA,
             );
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
 
             SelectObject(mem_dc, old_bmp);
-            GdipDeleteGraphics(gfx);
-            GdipDisposeImage(bmp);
             DeleteObject(hbmp);
             DeleteDC(mem_dc);
             GdipDeleteFont(font_header);
@@ -975,6 +995,11 @@ mod tests {
         assert_eq!(strip_performance_tags("[叹气] 小心前面 [笑]  有埋伏"), "小心前面 有埋伏");
         // Multi-monitor virtual desktop spanning (-1920..1920, 0..1080)
         assert_eq!(clamp_virtual_desktop_pos(-800, 900, 400, 80, -1920, 0, 3840, 1080), Some((-800, 900)));
+        // Horizontal center anchor keeps center_x fixed across short/long lyric width changes
+        let (left_short, _) = resolve_centered_virtual_desktop_pos(960, 900, 240, 80, 0, 0, 1920, 1080).unwrap();
+        let (left_long, _) = resolve_centered_virtual_desktop_pos(960, 900, 600, 80, 0, 0, 1920, 1080).unwrap();
+        assert_eq!(left_short + 240 / 2, 960);
+        assert_eq!(left_long + 600 / 2, 960);
         // Completely off-screen falls back to None
         assert_eq!(clamp_virtual_desktop_pos(5000, 5000, 400, 80, 0, 0, 1920, 1080), None);
     }
