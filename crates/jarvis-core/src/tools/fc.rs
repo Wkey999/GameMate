@@ -48,8 +48,8 @@ pub fn builtin_tool_specs(
         );
         add(
             "media_play",
-            "Search for a song in a player; game protection is checked locally.",
-            json!({"query":query,"platform":{"type":"string","enum":["auto","netease","qq_music","spotify"]}}),
+            "Play a specific song. For vague music, language or style requests (Japanese, Korean, anime etc.), first pick a real song and original artist; never send a genre or vague request as query. Put the title and performer in separate query and artist fields. For a request to retry or change versions, use the relevant previous track or ask which song, and set refetch to true. Game protection is checked locally.",
+            json!({"query":query,"artist":{"type":"string","minLength":1,"maxLength":80},"refetch":{"type":"boolean","default":false},"platform":{"type":"string","enum":["auto","netease","qq_music","spotify"]}}),
             json!(["query"]),
             ApprovalLevel::L0,
         );
@@ -66,7 +66,7 @@ pub fn builtin_tool_specs(
     if settings.external_agents.enabled {
         add(
             "delegate_external_agent",
-            "Delegate an explicit task. Guided-write mode, Orca, Goose, OpenCode, OpenClaw and desktop export require local L1 approval.",
+            "Call only when the current user explicitly asks an external helper to act or asks to export or write a file. Never delegate for casual chat, questions about capabilities, examples, or earlier-turn requests. Guided-write mode, Orca, Goose, OpenCode, OpenClaw and desktop export require local L1 approval.",
             json!({"agent":{"type":"string","enum":["codebuddy","antigravity","codex","orca","goose","opencode","openclaw"]},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
             json!(["agent", "task"]),
             if settings.external_agents.permission_mode == super::AgentPermissionMode::GuidedWrite { ApprovalLevel::L1 } else { ApprovalLevel::L0 },
@@ -92,6 +92,8 @@ pub(crate) enum BuiltinCall {
     Control(MediaAction),
     Play {
         query: String,
+        artist: Option<String>,
+        refetch: bool,
         platform: MediaPlatform,
     },
     SaveLast,
@@ -116,6 +118,9 @@ enum Control {
 #[serde(deny_unknown_fields)]
 struct PlayArgs {
     query: String,
+    artist: Option<String>,
+    #[serde(default)]
+    refetch: bool,
     #[serde(default)]
     platform: MediaPlatform,
 }
@@ -190,11 +195,14 @@ pub(crate) fn parse_call(call: &ToolCall) -> Option<BuiltinCall> {
         ),
         "media_play" => {
             let a: PlayArgs = serde_json::from_str(raw).ok()?;
-            if !safe_data(&a.query, 120) {
+            if !safe_data(&a.query, 120) || super::media::is_vague_music_query(&a.query)
+                || a.artist.as_ref().is_some_and(|artist| !safe_data(artist, 80)) {
                 return None;
             }
             BuiltinCall::Play {
                 query: a.query.trim().into(),
+                artist: a.artist.map(|artist| artist.trim().into()),
+                refetch: a.refetch,
                 platform: a.platform,
             }
         }
@@ -294,6 +302,17 @@ mod tests {
             ))
             .is_none()
         );
+        assert!(matches!(parse_call(&c("media_play", r#"{"query":"梨花香","artist":"李宇春","refetch":true}"#)),
+            Some(BuiltinCall::Play { query, artist: Some(artist), refetch: true, .. })
+                if query == "梨花香" && artist == "李宇春"));
+        for args in [
+            json!({"query":"推荐首好听的日语歌"}),
+            json!({"query":"梨花香","artist":"$(whoami)"}),
+            json!({"query":"梨花香","artist":"字".repeat(81)}),
+            json!({"query":"梨花香","refetch":"true"}),
+        ] {
+            assert!(parse_call(&c("media_play", &args.to_string())).is_none(), "{args}");
+        }
         assert!(parse_call(&c("save_last_reply_to_desktop", r#"{"path":"x"}"#)).is_none());
         assert!(
             parse_call(&c(

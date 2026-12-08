@@ -476,7 +476,6 @@ impl ActionGate {
         if now >= pending.approval.expires_at_ms || pending.scope != scope { return Err("desktop_approval_expired"); }
         Ok(accept.then(|| DesktopExport { desktop: self.desktop_dir(), output: pending.output, now }))
     }
-    pub(crate) fn invalidate_desktop(&mut self) { self.desktop_pending = None; }
     pub(crate) fn register_musicdl(&mut self, query: String, now: u64) -> Result<String, &'static str> {
         self.expire(now);
         if self.pending().is_some() { return Err("agent_approval_pending"); }

@@ -570,7 +570,7 @@ impl JarvisRuntime {
                 self.state.read().await.clone()
             }
             CoreCommand::PlayExternalSong { query, platform } => {
-                self.run_media_request(media::MediaRequest::Search { query: query.clone(), platform }, &query).await;
+                self.run_media_request(media::MediaRequest::Search { query: query.clone(), artist: None, refetch: false, platform }, &query).await;
                 self.state.read().await.clone()
             }
             CoreCommand::RefreshMediaStatus => {
@@ -986,6 +986,7 @@ impl JarvisRuntime {
                     CoreCommand::OpenConversationArchive(id) => Some(id),
                     _ => None,
                 };
+                let mut gate = self.agent_gate.lock().await;
                 let mut guard = self.state.write().await;
                 let mut memory = self.conversation.lock().await;
                 memory.switch_topic(archive).map_err(|err| {
@@ -1010,10 +1011,13 @@ impl JarvisRuntime {
                     conversation_archives: guard.conversation_archives.clone(),
                     recent_qa: guard.recent_qa.clone(),
                 });
+                if let Some(pending) = gate.pending() {
+                    let _ = gate.cancel(&pending.task_id);
+                    guard.pending_tool_approval = None;
+                }
                 drop(memory);
                 drop(guard);
-                self.agent_gate.lock().await.invalidate_desktop();
-                self.agent_gate.lock().await.invalidate_mcp();
+                drop(gate);
                 self.publish_agent_state().await;
                 self.finish_speech_interrupt().await;
                 self.state.read().await.clone()

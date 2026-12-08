@@ -50,17 +50,46 @@ async fn media_install_mock_approval_path_recheck_and_completion_refresh() {
 }
 #[test]
 fn media_spoken_slots_preserve_title_and_platform() {
-    assert_eq!(media_intent("放一首首尔"), Some(MediaRequest::Search { query: "首尔".into(), platform: None }));
+    assert_eq!(media_intent("放一首首尔"), Some(MediaRequest::Search { query: "首尔".into(), artist: None, refetch: false, platform: None }));
     for text in ["你去QQ音乐给我放首梨花香。", "嗯，那个，帮我在QQ音乐再听一首梨花香。", "哎，算了，去QQ音乐搜梨花香。", "给我放一首梨花香到QQ音乐。", "在QQ音乐给我放帮我一首梨花香。"] {
-        assert_eq!(media_intent(text), Some(MediaRequest::Search { query: "梨花香".into(), platform: Some(MediaPlatform::QqMusic) }), "{text}");
+        assert_eq!(media_intent(text), Some(MediaRequest::Search { query: "梨花香".into(), artist: None, refetch: false, platform: Some(MediaPlatform::QqMusic) }), "{text}");
     }
     for verb in ["放", "播", "播放", "点", "来", "听"] {
-        assert_eq!(media_intent(&format!("呃，给我{verb}首梨花香。")), Some(MediaRequest::Search { query: "梨花香".into(), platform: None }));
+        assert_eq!(media_intent(&format!("呃，给我{verb}首梨花香。")), Some(MediaRequest::Search { query: "梨花香".into(), artist: None, refetch: false, platform: None }));
     }
     for text in ["你去QQ音乐给我放首梨花香吗", "梨花香是谁唱的", "QQ音乐梨花香哪年发的", "他说你去QQ音乐给我放首梨花香", "你去QQ音乐给我放首魔法攻击", "QQ音乐什么意思", "我今天听QQ音乐", "听首梨花香怎么操作", "你去QQ音乐给我放首梨花香呢"] {
         assert!(media_intent(text).is_none(), "{text}");
     }
 }
+
+#[test]
+fn media_recommendations_defer_to_fc_and_named_artists_split() {
+    for utterance in [
+        "随便放首好听的日文歌",
+        "推荐首韩文歌",
+        "来首燃一点的动漫歌",
+        "把梨花香换个版本",
+        "放首晴天，重找",
+    ] {
+        assert!(media_intent(utterance).is_none(), "{utterance}");
+        assert!(crate::tools::media::is_vague_music_query(utterance), "{utterance}");
+    }
+
+    for (utterance, title, artist) in [
+        ("放一首李宇春的梨花香", "梨花香", "李宇春"),
+        ("放首摩登兄弟的讲真的", "讲真的", "摩登兄弟"),
+        ("放首我的歌声里", "我的歌声里", ""),
+        ("放首你不知道的事", "你不知道的事", ""),
+    ] {
+        assert_eq!(media_intent(utterance), Some(MediaRequest::Search {
+            query: title.into(),
+            artist: (!artist.is_empty()).then(|| artist.to_owned()),
+            refetch: false,
+            platform: None,
+        }), "{utterance}");
+    }
+}
+
 use crate::tools::media::MediaPlayerDetection;
 use std::sync::Mutex as SyncMutex;
 
@@ -213,7 +242,7 @@ fn media_imperatives_and_explicit_queries_only() {
         }
     }
     for (text, query, platform) in [
-        ("放一首周杰伦的晴天", "周杰伦的晴天", None),
+        ("放一首周杰伦的晴天", "晴天", None),
         ("帮我放首孤勇者", "孤勇者", None),
         ("点一首稻香", "稻香", None),
         ("用网易云放晴天", "晴天", Some(MediaPlatform::Netease)),
@@ -228,6 +257,8 @@ fn media_imperatives_and_explicit_queries_only() {
             media_intent(text),
             Some(MediaRequest::Search {
                 query: query.into(),
+                artist: if text == "放一首周杰伦的晴天" { Some("周杰伦".into()) } else { None },
+                refetch: false,
                 platform
             }),
             "{text}"
@@ -1171,6 +1202,7 @@ async fn media_musicdl_sync_receipt_and_cancelled_prompt_are_visible_without_rea
 #[derive(Default)]
 struct AutoplayFixture {
     fetches: std::sync::atomic::AtomicUsize,
+    artists: SyncMutex<Vec<Option<String>>>,
     calls: SyncMutex<Vec<String>>,
     mode: &'static str,
     observed_cancel: AtomicBool,
@@ -1187,12 +1219,13 @@ impl MediaBackend for AutoplayFixture {
     }
     fn detect_python(&self) -> Option<std::path::PathBuf> { Some("fixture-python.exe".into()) }
     fn auto_fetch_musicdl(
-        &self, _: &std::path::Path, query: &str, staging: &std::path::Path, timeout: Duration,
+        &self, _: &std::path::Path, query: &str, artist: Option<&str>, staging: &std::path::Path, timeout: Duration,
         cancelled: &AtomicBool,
     ) -> Result<crate::tools::media::FetchedMusicdlTrack, &'static str> {
         assert_eq!(timeout, Duration::from_secs(25));
         assert_eq!(query, "梨花香");
         self.fetches.fetch_add(1, Ordering::SeqCst);
+        self.artists.lock().unwrap().push(artist.map(str::to_owned));
         if self.mode == "timeout" { return Err("musicdl_fetch_timeout"); }
         if self.mode == "hold" {
             let start = Instant::now();
@@ -1262,6 +1295,34 @@ async fn media_autoplay_imports_alias_and_second_request_hits_local_during_game(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+
+#[tokio::test]
+async fn media_autoplay_checks_actual_cached_artist_and_refetch_bypasses_cache() {
+    let (rt, backend, dir) = fixture_autoplay("").await;
+    std::fs::write(dir.join("cover.wav"), [0u8; 512]).unwrap();
+    std::fs::write(
+        dir.join("songs.json"),
+        r#"{"songs":[{"id":"musicdl_cover","title":"梨花香","default_file":"cover.wav","aliases":["梨花香 - 翻唱者","李宇春的梨花香"]}]}"#,
+    ).unwrap();
+
+    assert!(rt.handle_music_utterance("放一首李宇春的梨花香").await);
+    assert_eq!(backend.artists.lock().unwrap().as_slice(), &[Some("李宇春".into())]);
+    assert!(rt.state.read().await.recent_qa[0].answer.contains("合成的歌曲 - 歌手"));
+
+    assert!(rt.handle_music_utterance("放一首歌手的梨花香").await);
+    assert_eq!(backend.fetches.load(Ordering::Acquire), 1);
+
+    rt.run_conversational_media(MediaRequest::Search {
+        query: "梨花香".into(),
+        artist: Some("歌手".into()),
+        refetch: true,
+        platform: None,
+    }, "给梨花香换个版本", None).await;
+    assert_eq!(backend.fetches.load(Ordering::Acquire), 2);
+    assert_eq!(backend.artists.lock().unwrap().last().unwrap().as_deref(), Some("歌手"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 async fn media_autoplay_failure_falls_back_only_outside_protected_game() {
     for (mode, expected) in [("format", "音频检查"), ("escape", "音频检查"), ("timeout", "超时")] {
@@ -1325,7 +1386,7 @@ async fn media_chat_autoplay_updates_the_progress_bubble_without_speaking_over_m
     }).await.unwrap();
     assert_eq!(completed.id, pending.id);
     assert_eq!(completed.timestamp_ms, pending.timestamp_ms);
-    assert!(completed.answer.contains("已找到并开始播放《合成的歌曲》"));
+    assert!(completed.answer.contains("已找到并开始播放《合成的歌曲 - 歌手》"));
     let state = rt.state.read().await;
     assert_eq!(state.recent_qa.len(), 1);
     assert_eq!(state.recent_qa[0].answer, completed.answer);

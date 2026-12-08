@@ -19,7 +19,7 @@ use std::time::Instant;
 use crate::audio::masters::persona_to_master_key;
 use crate::protocol::{LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, PersonaTone};
 mod musicdl;
-pub use musicdl::{musicdl_download_dir_in, sync_downloaded_songs_in};
+pub use musicdl::{delete_cached_musicdl_song, inspect_musicdl_cache, musicdl_download_dir_in, sync_downloaded_songs_in};
 pub(crate) use musicdl::{MusicdlStaging, import_fetched_song_in, validated_musicdl_audio};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -381,6 +381,7 @@ pub(crate) fn inspect_local_song_library_in_dirs(
                 easter_egg_triggers: entry.easter_egg_triggers, game_filter: entry.game_filter,
                 passive_death_trigger_at: entry.passive_death_trigger_at,
                 audio_ready: audio.is_some(),
+                file_size_bytes: audio.as_ref().and_then(|(path, _)| fs::metadata(path).ok()).map(|meta| meta.len()),
                 resolved_file_name: audio.and_then(|(p, _)| p.file_name().map(|f| f.to_string_lossy().into_owned())),
                 expected_file_name: Path::new(&expected).file_name().map(|f| f.to_string_lossy().into_owned()),
                 default_file: entry.default_file,
@@ -749,6 +750,47 @@ pub fn match_song_request_for_game(
         easter_egg_cooldowns(),
         Instant::now(),
     )
+}
+
+pub(crate) fn match_song_with_artist(
+    query: &str, artist: &str, tone: &PersonaTone,
+) -> Option<(ResolvedLocalSong, String)> {
+    match_song_with_artist_in_dirs(&candidate_song_dirs(), query, artist, tone)
+}
+
+pub(crate) fn match_song_with_artist_in_dirs(
+    dirs: &[PathBuf], query: &str, artist: &str, tone: &PersonaTone,
+) -> Option<(ResolvedLocalSong, String)> {
+    let query = normalize_compact_lower(query);
+    let requested_artist = normalize_compact_lower(artist);
+    if query.is_empty() || requested_artist.is_empty() { return None; }
+    for dir in dirs {
+        let Some(catalog) = read_song_catalog_in_dir(dir) else { continue };
+        for entry in catalog.songs {
+            let title = normalize_compact_lower(&entry.title);
+            let title_matches = title == query || ["(", "（", "[", "【", "-", "—"].iter()
+                .any(|sep| title.strip_prefix(&query).is_some_and(|tail| tail.starts_with(sep)))
+                || entry.aliases.iter().any(|alias| normalize_compact_lower(alias) == query);
+            if !title_matches { continue; }
+
+            // Imported tracks include an actual "title - performer" alias. Prefer that credit
+            // over a search alias which may contain the requested, rather than actual, artist.
+            let credit = entry.aliases.iter().filter_map(|alias| alias.split_once(" - "))
+                .find(|(name, _)| normalize_compact_lower(name) == title)
+                .map(|(_, performer)| performer);
+            let matches = match credit {
+                Some(performer) => normalize_compact_lower(performer).contains(&requested_artist),
+                None => std::iter::once(&entry.title).chain(entry.aliases.iter())
+                    .any(|value| normalize_compact_lower(value).contains(&requested_artist)),
+            };
+            if matches {
+                if let Some((path, is_wav)) = resolve_entry_audio_in_dir(dir, &entry, tone) {
+                    return Some((to_resolved_song(&entry, path, is_wav, false), credit.unwrap_or(artist).to_owned()));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Backward-compatible wrapper without game attachment.

@@ -24,6 +24,40 @@ fn explicit_action_veto(text: &str) -> bool {
         })
 }
 
+fn explicitly_requests_delegation(text: &str, agent: crate::tools::Agent) -> bool {
+    if let Some(explicit) = tools::delegation(text) {
+        return explicit.agent == agent;
+    }
+    if ["他说", "她说", "我说过", "比如", "例如", "怎么", "如何", "为什么", "是什么",
+        "什么意思", "什么是", "怎样", "会不会", "已经整理", "上次让", "之前让"]
+        .iter().any(|phrase| text.contains(phrase))
+    {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    if crate::tools::desktop_intent(text) || ["写文件", "写文档", "写一份文档", "整理文档",
+        "整理成文档", "导出", "保存文件", "保存到", "保存为", "write a file", "export to", "save to"]
+        .iter().any(|phrase| lower.contains(phrase))
+    {
+        return true;
+    }
+    if !["整理", "总结", "处理", "检查", "分析", "执行", "翻译", "修改", "写", "查", "搜", "看",
+        "整点", "整一份", "review", "summarize", "check", "research"].iter().any(|verb| lower.contains(verb))
+    {
+        return false;
+    }
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut named = tools::AGENT_ALIASES.iter()
+        .filter(|(alias, _)| compact.contains(alias)).peekable();
+    if named.peek().is_some() {
+        return named.any(|(_, named)| *named == agent);
+    }
+    ["外部", "外面", "助手", "帮手", "external agent"]
+        .iter().any(|cue| lower.contains(cue))
+        && ["派", "让", "叫", "交给", "找", "去", "请", "用", "delegate", "ask"]
+            .iter().any(|verb| lower.contains(verb))
+}
+
 #[derive(Clone)]
 pub(super) struct FcFence {
     pub generation: u64,
@@ -209,6 +243,56 @@ mod tests {
         assert!(fake.calls.lock().unwrap().is_empty());
         assert!(rt.state.read().await.recent_qa.is_empty());
     }
+
+    #[tokio::test]
+    async fn fc_delegation_ignores_previous_topics_and_capability_questions() {
+        let (rt, _, fence, specs) = fixture().await;
+        let invented = call("delegate", "delegate_external_agent",
+            r#"{"agent":"orca","task":"整理 NBA 早报"}"#);
+        for original in ["早啊，你在吗？", "今天打几局", "让我们复习", "Orca 会不会整理日报？",
+            "他说让 Orca 整理 NBA 早报", "你之前整理了哪份日报？"]
+        {
+            assert_eq!(rt.handle_fc_calls(&[invented.clone()], &specs, original, &fence).await,
+                FcDispatch::Invalid, "{original}");
+            assert!(rt.agent_gate.lock().await.tasks().is_empty());
+            assert!(rt.state.read().await.pending_tool_approval.is_none());
+        }
+        for original in ["派个助手整理日报", "Orca那里整理一份日报", "去外面帮我整理日报", "请整理成文档"] {
+            assert!(explicitly_requests_delegation(original, Agent::Orca), "{original}");
+        }
+        assert!(explicitly_requests_delegation("让 CodeBuddy 检查代码", Agent::Codebuddy));
+    }
+
+    #[tokio::test]
+    async fn fc_native_receipt_keeps_delegation_in_chat_and_switch_cancels_approval() {
+        let (rt, _, fence, specs) = fixture().await;
+        let mut outcome = crate::brain::QaOutcome {
+            answer: String::new(),
+            first_token_ms: 0,
+            refused: false,
+            tool_calls: vec![call("delegate", "delegate_external_agent",
+                r#"{"agent":"orca","task":"整理测试日报"}"#)],
+            tool_calls_present: true,
+        };
+        let question = "派个助手整理日报";
+        assert_eq!(rt.resolve_fc_outcome(&mut outcome, &specs, question, &fence).await,
+            FcReply::NativeReceipt);
+        let before = rt.state.read().await;
+        assert_eq!(before.recent_qa.len(), 1);
+        assert_eq!(before.recent_qa[0].question, question);
+        assert!(before.recent_qa[0].answer.contains("等待确认"));
+        let stale_id = before.pending_tool_approval.as_ref().unwrap().task_id.clone();
+        drop(before);
+        assert!(rt.latest_substantive().await.is_none());
+
+        let snapshot = rt.handle_command(CoreCommand::ClearConversation).await.unwrap();
+        assert!(snapshot.pending_tool_approval.is_none());
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        assert_eq!(rt.agent_gate.lock().await.tasks()[0].state, crate::tools::TaskState::Cancelled);
+        rt.resolve_tool_approval(&stale_id, true).await.unwrap();
+        assert_eq!(rt.agent_gate.lock().await.tasks()[0].state, crate::tools::TaskState::Cancelled);
+    }
+
     #[tokio::test]
     async fn fc_save_last_reply_closed_l1_uses_temporary_desktop() {
         let (rt, _, fence, specs) = fixture().await;
@@ -228,13 +312,20 @@ mod tests {
             persona_tone: None,
             latency: None,
         });
-        assert_eq!(rt.handle_fc_calls(
-            &[call("save", "save_last_reply_to_desktop", "{}")],
-            &specs,
-            "帮我把刚才的回答存到桌面好吗？",
-            &fence,
-        )
-        .await, FcDispatch::Handled);
+        let question = "帮我把刚才的回答存到桌面好吗？";
+        let mut outcome = crate::brain::QaOutcome {
+            answer: String::new(),
+            first_token_ms: 0,
+            refused: false,
+            tool_calls: vec![call("save", "save_last_reply_to_desktop", "{}")],
+            tool_calls_present: true,
+        };
+        assert_eq!(rt.resolve_fc_outcome(&mut outcome, &specs, question, &fence).await,
+            FcReply::NativeReceipt);
+        let latest = rt.state.read().await.recent_qa[0].clone();
+        assert_eq!(latest.question, question);
+        assert!(latest.answer.contains("桌面 Markdown"));
+        assert_eq!(rt.latest_substantive().await.unwrap().id, "qa-fc");
         let pending = rt.agent_gate.lock().await.pending().unwrap();
         assert_eq!(pending.kind.as_deref(), Some("desktop_save"));
         assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
@@ -443,7 +534,7 @@ mod tests {
         assert_eq!(
             rt.handle_fc_calls(&[orca], &specs, "派个助手整理日报", &fence)
                 .await,
-            FcDispatch::Handled
+            FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。")
         );
         let pending = rt.agent_gate.lock().await.pending().unwrap();
         assert_eq!(pending.agent, Agent::Orca);
@@ -526,7 +617,7 @@ impl FcFence {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FcDispatch {
-    Handled,
+    Handled(&'static str),
     MediaReceipt,
     Invalid,
     Cancelled,
@@ -557,7 +648,25 @@ impl JarvisRuntime {
             {
                 FcDispatch::Cancelled => return FcReply::Cancelled,
                 FcDispatch::MediaReceipt => return FcReply::NativeReceipt,
-                FcDispatch::Handled if outcome.answer.trim().is_empty() => {
+                FcDispatch::Handled(receipt) if outcome.answer.trim().is_empty() => {
+                    let mut state = self.state.write().await;
+                    if !self.fc_state_valid(&state, fence) { return FcReply::Cancelled; }
+                    static NEXT: AtomicU64 = AtomicU64::new(0);
+                    let tone = state.persona_config.tone.clone();
+                    self.insert_qa_record(&mut state, QaEvidenceRecord {
+                        id: format!("tool-chat-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+                        timestamp_ms: now_epoch_ms(),
+                        question: original.into(),
+                        answer: receipt.into(),
+                        screenshot_thumb_path: None,
+                        evidence_sources: vec!["本地回执".into()],
+                        first_token_ms: 0,
+                        refused: false,
+                        failure: None,
+                        news_references: Vec::new(),
+                        persona_tone: Some(tone),
+                        latency: None,
+                    });
                     return FcReply::NativeReceipt;
                 }
                 FcDispatch::Invalid if outcome.answer.trim().is_empty() => {
@@ -617,17 +726,17 @@ impl JarvisRuntime {
         {
             return FcDispatch::Invalid;
         }
-        let media_receipt = matches!(&call, BuiltinCall::Control(_) | BuiltinCall::Play { .. });
-        match call {
+        let receipt = match call {
             BuiltinCall::Control(action) => {
                 self.run_conversational_media(
                     media::MediaRequest::Control(action),
                     original,
                     Some(fence),
                 )
-                .await
+                .await;
+                FcDispatch::MediaReceipt
             }
-            BuiltinCall::Play { query, platform } => {
+            BuiltinCall::Play { query, artist, refetch, platform } => {
                 // An explicit desktop requirement must not turn into playback.
                 if crate::tools::desktop_intent(original) {
                     return FcDispatch::Invalid;
@@ -635,6 +744,8 @@ impl JarvisRuntime {
                 self.run_conversational_media(
                     media::MediaRequest::Search {
                         query,
+                        artist,
+                        refetch: refetch || crate::tools::media::is_music_refetch_request(original),
                         platform: (platform != crate::tools::media::MediaPlatform::Auto)
                             .then_some(platform),
                     },
@@ -642,17 +753,21 @@ impl JarvisRuntime {
                     Some(fence),
                 )
                 .await;
+                FcDispatch::MediaReceipt
             }
             BuiltinCall::Download(query) => {
                 self.run_conversational_media(media::MediaRequest::Download(query), original, Some(fence))
-                .await
+                    .await;
+                FcDispatch::MediaReceipt
             }
             BuiltinCall::SaveLast => {
-                self.save_last_answer_fenced(original, fence.generation, Some(fence))
-                    .await;
+                match self.save_last_answer_fenced(original, fence.generation, Some(fence)).await {
+                    Some(receipt) => FcDispatch::Handled(receipt),
+                    None => return FcDispatch::Cancelled,
+                }
             }
             BuiltinCall::Delegate(mut request) => {
-                if tools::delegation(original).is_some_and(|expected| expected.agent != request.agent) { return FcDispatch::Invalid; }
+                if !explicitly_requests_delegation(original, request.agent) { return FcDispatch::Invalid; }
                 if (lower.contains("orca")
                     || ["龙娘", "奥卡", "欧卡"]
                         .iter()
@@ -677,27 +792,24 @@ impl JarvisRuntime {
                     )
                     .await
                 {
-                    Ok(_) => {
-                        if !self.fc_fence_valid(fence).await {
-                            return FcDispatch::Cancelled;
-                        }
+                    Ok(id) => {
+                        let pending = self.agent_gate.lock().await.pending().is_some_and(|p| p.task_id == id);
+                        FcDispatch::Handled(if pending {
+                            "帮手任务等待确认，请查看上方确认条。"
+                        } else {
+                            "已提交帮手任务，进度和结果见系统动态。"
+                        })
                     }
                     Err("agent_cancelled") => return FcDispatch::Cancelled,
                     Err(_) => {
-                        let text =
-                            "未能提交外部 Agent 任务，请检查启用状态、本机可用性或待审批任务。";
+                        let text = "未能提交帮手任务，请检查启用状态、本机可用性或待审批任务。";
                         self.record_agent_reply(original, text.into()).await;
                         self.queue_agent_notice(text.into(), None).await;
+                        FcDispatch::Handled(text)
                     }
                 }
             }
-        }
-        if !self.fc_fence_valid(fence).await {
-            FcDispatch::Cancelled
-        } else if media_receipt {
-            FcDispatch::MediaReceipt
-        } else {
-            FcDispatch::Handled
-        }
+        };
+        if !self.fc_fence_valid(fence).await { FcDispatch::Cancelled } else { receipt }
     }
 }

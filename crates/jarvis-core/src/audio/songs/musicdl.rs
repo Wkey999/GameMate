@@ -9,6 +9,85 @@ pub fn musicdl_download_dir_in(songs: &Path) -> PathBuf {
     songs.join("musicdl_downloads")
 }
 
+pub fn inspect_musicdl_cache(tone: &PersonaTone) -> LocalSongLibraryInfo {
+    let dir = writable_song_dir_path();
+    inspect_musicdl_cache_in(dir.as_deref(), tone)
+}
+
+fn inspect_musicdl_cache_in(dir: Option<&Path>, tone: &PersonaTone) -> LocalSongLibraryInfo {
+    let dirs: Vec<_> = dir.map(Path::to_path_buf).into_iter().collect();
+    let mut library = inspect_local_song_library_in_dirs(&dirs, dir, tone);
+    library.songs.retain(|song| !library.fallback_filename_mode && is_musicdl_cache_id(&song.id));
+    library
+}
+
+pub fn delete_cached_musicdl_song(song_id: &str, tone: &PersonaTone) -> Result<LocalSongLibraryInfo, String> {
+    let dir = writable_song_dir_path().ok_or("没有可用的缓存歌单目录")?;
+    delete_cached_musicdl_song_in(song_id, tone, &dir)
+}
+
+pub(crate) fn delete_cached_musicdl_song_in(
+    song_id: &str, tone: &PersonaTone, songs: &Path,
+) -> Result<LocalSongLibraryInfo, String> {
+    if !is_musicdl_cache_id(song_id) {
+        return Err("只能删除由 musicdl 导入的缓存歌曲。".into());
+    }
+    let _sync = SYNC_LOCK.lock().map_err(|error| error.to_string())?;
+    let _catalog_write = SONG_CATALOG_WRITE_LOCK.lock().map_err(|error| error.to_string())?;
+    if !songs.is_absolute() || !songs.ancestors().all(plain)
+        || !fs::symlink_metadata(songs.join("songs.json")).is_ok_and(|meta| meta.is_file() && !is_reparse(&meta))
+    {
+        return Err("缓存歌单目录不可用，或含有链接。".into());
+    }
+
+    let mut catalog = read_song_catalog_for_write(songs)?;
+    let index = catalog.songs.iter().position(|song| song.id == song_id)
+        .ok_or("未找到缓存歌曲，请刷新后重试。")?;
+    let entry = &catalog.songs[index];
+    let file = safe_audio_file_name(&entry.default_file)?;
+    if Path::new(file).file_stem().and_then(|name| name.to_str()) != Some(song_id) {
+        return Err("这首歌未使用受管理的缓存文件名。".into());
+    }
+    if catalog.songs.iter().enumerate().any(|(other_index, other)| {
+        other_index != index && (
+            other.id.eq_ignore_ascii_case(song_id)
+            || std::iter::once(&other.default_file).chain(other.persona_files.values())
+                .any(|path| path.trim().eq_ignore_ascii_case(file))
+        )
+    }) {
+        return Err("其他曲目仍在使用这个音频文件。".into());
+    }
+
+    let path = songs.join(file);
+    let exists = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !is_reparse(&meta) => {
+            let root = songs.canonicalize().map_err(|error| error.to_string())?;
+            let resolved = path.canonicalize().map_err(|error| error.to_string())?;
+            if resolved.parent() != Some(root.as_path()) { return Err("缓存文件越出歌单目录。".into()); }
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        _ => return Err("缓存文件不可用，或是一个链接。".into()),
+    };
+    let removed = catalog.songs.remove(index);
+    write_song_catalog_atomic(songs, &catalog)?;
+    if exists {
+        if let Err(error) = fs::remove_file(&path) {
+            catalog.songs.insert(index, removed);
+            return match write_song_catalog_atomic(songs, &catalog) {
+                Ok(()) => Err(format!("无法删除缓存文件，歌单已恢复：{error}")),
+                Err(restore) => Err(format!("无法删除缓存文件，也无法恢复歌单：{error}；{restore}")),
+            };
+        }
+    }
+    Ok(inspect_musicdl_cache_in(Some(songs), tone))
+}
+
+fn is_musicdl_cache_id(song_id: &str) -> bool {
+    song_id.strip_prefix("musicdl_")
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 #[derive(Debug, Default)]
 pub struct SyncResult {
     pub imported: usize,
@@ -396,6 +475,44 @@ mod tests {
         assert!(result.to_string().contains("没有新歌"));
         assert_eq!(read_song_catalog_for_write(&dir.0).unwrap().songs.len(), 2);
     }
+
+    #[test]
+    fn songs_musicdl_cache_deletes_only_owned_unreferenced_audio() {
+        let dir = Temp::new();
+        let tone = PersonaTone::PureTool;
+        dir.file("musicdl_downloads/晴天.mp3", 12);
+        dir.file("manual.wav", 10);
+        let original = r#"{"songs":[{"id":"manual","title":"手动","default_file":"manual.wav"}]}"#;
+        fs::write(dir.0.join("songs.json"), original).unwrap();
+        assert_eq!(sync_downloaded_songs_in(&dir.0, &tone).unwrap().imported, 1);
+
+        let library = inspect_musicdl_cache_in(Some(&dir.0), &tone);
+        assert_eq!(library.songs.len(), 1);
+        assert_eq!(library.songs[0].file_size_bytes, Some(512));
+        let id = library.songs[0].id.clone();
+        let audio = dir.0.join(format!("{id}.mp3"));
+        let catalog = read_song_catalog_for_write(&dir.0).unwrap();
+        let mut shared = catalog.clone();
+        shared.songs[0].persona_files.insert("fixture".into(), format!("{id}.mp3"));
+        write_song_catalog_atomic(&dir.0, &shared).unwrap();
+        assert!(delete_cached_musicdl_song_in(&id, &tone, &dir.0).unwrap_err().contains("仍在使用"));
+        assert!(audio.is_file());
+
+        let mut escaping = catalog.clone();
+        escaping.songs.iter_mut().find(|song| song.id == id).unwrap().default_file =
+            "../outside.mp3".to_owned();
+        write_song_catalog_atomic(&dir.0, &escaping).unwrap();
+        assert!(delete_cached_musicdl_song_in(&id, &tone, &dir.0).is_err());
+        assert!(audio.is_file());
+
+        write_song_catalog_atomic(&dir.0, &catalog).unwrap();
+        assert!(delete_cached_musicdl_song_in("manual", &tone, &dir.0).is_err());
+        assert!(delete_cached_musicdl_song_in(&id, &tone, &dir.0).unwrap().songs.is_empty());
+        assert!(!audio.exists());
+        assert_eq!(read_song_catalog_for_write(&dir.0).unwrap().songs[0].id, "manual");
+        assert!(dir.0.join("manual.wav").is_file());
+    }
+
     #[test]
     fn songs_musicdl_sync_no_overwrite_and_registration_retry() {
         let dir = Temp::new();
@@ -495,6 +612,9 @@ mod tests {
         );
         assert!(validated_musicdl_audio(&dir.0.join("musicdl_downloads"), &link.join("escape.mp3")).is_none());
         let result = sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool).unwrap();
+        let id = format!("musicdl_{}", "b".repeat(64));
+        assert!(delete_cached_musicdl_song_in(&id, &PersonaTone::PureTool, &link)
+            .unwrap_err().contains("含有链接"));
         fs::remove_dir(&link).unwrap();
         assert_eq!((result.imported, result.failed), (0, 0));
         assert_eq!(

@@ -161,6 +161,27 @@ function ttsKeyScope(api: SnapshotStatus['advanced_settings']['api']): string {
 
 const EMPTY_SONG_LIBRARY: LocalSongLibraryInfo = { active_dir: null, default_dir: null, catalog_exists: false, catalog_error: null, fallback_filename_mode: false, songs: [] };
 
+let previewMusicdlCache = [{
+  id: 'musicdl_' + 'a'.repeat(64), title: '梨花香', aliases: ['梨花香', '梨花香 - 李宇春'],
+  easter_egg_triggers: [], game_filter: [], passive_death_trigger_at: null,
+  audio_ready: true, file_size_bytes: 4832152, resolved_file_name: 'musicdl_' + 'a'.repeat(64) + '.mp3',
+  default_file: 'musicdl_' + 'a'.repeat(64) + '.mp3', intro_line: '', cooldown_secs: 0, passive_intro_line: '',
+}];
+
+export async function inspectMusicdlCache(): Promise<LocalSongLibraryInfo> {
+  if (isTauri()) return invoke('inspect_musicdl_cache');
+  return structuredClone({ ...EMPTY_SONG_LIBRARY, catalog_exists: true, songs: previewMusicdlCache });
+}
+
+export async function deleteCachedMusicdlSong(songId: string): Promise<LocalSongLibraryInfo> {
+  if (isTauri()) return invoke('delete_cached_musicdl_song', { songId });
+  if (!songId.startsWith('musicdl_') || !previewMusicdlCache.some((song) => song.id === songId)) {
+    throw new Error('未找到可删除的缓存歌曲。');
+  }
+  previewMusicdlCache = previewMusicdlCache.filter((song) => song.id !== songId);
+  return inspectMusicdlCache();
+}
+
 export async function inspectLocalSongs(): Promise<LocalSongLibraryInfo> {
   return isTauri() ? invoke('inspect_local_songs') : structuredClone(EMPTY_SONG_LIBRARY);
 }

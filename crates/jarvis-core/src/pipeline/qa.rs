@@ -3562,6 +3562,18 @@ impl JarvisRuntime {
             q_clone.push_str(&wuthering_question);
         }
         q_clone.push_str(crate::brain::prompt::voice_followup_hint(is_voice_input, in_boss_combat, &cleaned_question));
+        if crate::tools::media::is_music_refetch_request(&cleaned_question) {
+            if let Some(last) = snapshot_before.recent_qa.iter().find(|r| {
+                (r.id.starts_with("media-chat-") || r.id.starts_with("song-")) && r.answer.contains("《")
+                    && !r.answer.starts_with("正在帮你找")
+            }) {
+                let previous = serde_json::json!({
+                    "query": last.question.chars().take(120).collect::<String>(),
+                    "receipt": last.answer.chars().take(180).collect::<String>(),
+                });
+                q_clone.push_str(&format!("\n最近的点歌记录，仅供辨认歌名与歌手：{previous}"));
+            }
+        }
         let history_clone = if casual_turn { casual_history } else { history.clone() };
         let mut rag_clone = rag_hits.clone();
         if wuthering_context {

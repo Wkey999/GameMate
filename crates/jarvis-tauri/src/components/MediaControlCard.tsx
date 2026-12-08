@@ -1,8 +1,9 @@
-import { Button, Card, Collapsible, Heading, HStack, SegmentedControl, SegmentedControlItem, Selector, Switch, Text, VStack } from '@astryxdesign/core';
+import { Button, Card, Collapsible, Dialog, DialogHeader, Heading, HStack, List, ListItem, SegmentedControl, SegmentedControlItem, Selector, Switch, Text, VStack } from '@astryxdesign/core';
 import { useEffect, useState } from 'react';
 import { DEFAULT_MEDIA_CONFIG, EMPTY_MEDIA_STATUS, MEDIA_PLATFORM_NAMES } from '../types/media';
 import type { MediaCommand, MediaControlConfig, MediaPlatform } from '../types/media';
-import type { SnapshotStatus } from '../types/protocol';
+import { deleteCachedMusicdlSong, inspectMusicdlCache } from '../services/coreBridge';
+import type { LocalSongLibraryInfo, LocalSongSummary, SnapshotStatus } from '../types/protocol';
 import type { SaveSettingsHandler } from './SettingsPanels';
 
 export function MediaControlCard({ status, onSaveSettings, onCommand }: {
@@ -81,6 +82,7 @@ export function MediaControlCard({ status, onSaveSettings, onCommand }: {
           onClick={() => void act({ cmd: 'open_recommended_plugin_url', payload: { plugin_id: 'musicsquare_demo' } })} />
       </HStack>
     </VStack>}
+    {source === 'musicdl' && media.musicdl_auto_available && thirdPartyEnabled && <MusicdlCache />}
     <Collapsible trigger="高级与说明" defaultIsOpen={false}><VStack gap={2}>
       <Switch label="允许游戏内跳转" value={config.allow_deeplink_in_game} isDisabled={busy || !config.enabled}
         onChange={allow_deeplink_in_game => void save({ allow_deeplink_in_game })} />
@@ -98,4 +100,67 @@ export function MediaControlCard({ status, onSaveSettings, onCommand }: {
     </VStack></Collapsible>
     {notice && <Text role="status">{notice}</Text>}
   </VStack></Card>;
+}
+
+function cachedTrackDescription(song: LocalSongSummary) {
+  const credits = song.aliases
+    .map((alias) => alias.startsWith(song.title + ' - ') ? alias.slice(song.title.length + 3) : alias)
+    .filter((alias) => alias && alias !== song.title);
+  const bytes = song.file_size_bytes;
+  const size = bytes == null ? '大小未知'
+    : bytes >= 1024 * 1024 ? (bytes / (1024 * 1024)).toFixed(1) + ' MiB'
+    : Math.ceil(bytes / 1024) + ' KiB';
+  return [...new Set(credits), size].join(' · ');
+}
+
+function MusicdlCache() {
+  const [songs, setSongs] = useState<LocalSongSummary[] | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [pending, setPending] = useState<LocalSongSummary | null>(null);
+  const [notice, setNotice] = useState('');
+
+  const applyLibrary = (library: LocalSongLibraryInfo) => {
+    if (library.catalog_error) throw new Error(library.catalog_error);
+    setSongs(library.songs.filter((song) => song.id.startsWith('musicdl_')));
+  };
+  const run = async (action: () => Promise<LocalSongLibraryInfo>) => {
+    setBusy(true);
+    setNotice('');
+    try {
+      applyLibrary(await action());
+      return true;
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => { void run(inspectMusicdlCache); }, []);
+
+  return <VStack gap={2}>
+    <HStack gap={2} align="center" wrap="wrap">
+      <Heading level={5}>{songs === null ? '已缓存歌曲' : '已缓存歌曲（' + songs.length + ' 首）'}</Heading>
+      <Button label="刷新" size="sm" isDisabled={busy} onClick={() => void run(inspectMusicdlCache)} />
+    </HStack>
+    {songs?.length ? <List density="compact" hasDividers>
+      {songs.map((song) => <ListItem key={song.id} label={song.title} description={cachedTrackDescription(song)}
+        endContent={<Button label="删除" size="sm" isDisabled={busy} onClick={() => setPending(song)} />} />)}
+    </List> : songs !== null ? <Text type="supporting">暂无缓存歌曲。</Text> : busy ? <Text type="supporting">正在读取缓存歌曲…</Text> : null}
+    {notice && <Text role="status">{notice}</Text>}
+    {pending && <Dialog isOpen purpose="required"
+      onOpenChange={(open) => { if (!open && !busy) setPending(null); }}>
+      <VStack gap={3}>
+        <DialogHeader title={'删除「' + pending.title + '」？'} />
+        <Text>将移除歌单记录和该缓存音频文件。</Text>
+        {notice && <Text role="status">{notice}</Text>}
+        <HStack gap={2} justify="end">
+          <Button label="取消" isDisabled={busy} onClick={() => setPending(null)} />
+          <Button label="确认删除" variant="destructive" isLoading={busy} onClick={async () => {
+            if (await run(() => deleteCachedMusicdlSong(pending.id))) setPending(null);
+          }} />
+        </HStack>
+      </VStack>
+    </Dialog>}
+  </VStack>;
 }

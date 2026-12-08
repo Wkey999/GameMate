@@ -108,11 +108,12 @@ impl JarvisRuntime {
             self.record_mcp_receipt("MCP 工具审批", text.clone()).await;
             self.queue_agent_notice(text, Some((id, crate::tools::TaskState::PendingApproval)))
                 .await;
+            fc::FcDispatch::Handled("外部工具等待确认，请查看上方确认条。")
         } else {
             drop(gate);
             self.launch_mcp_call(candidate, fence.clone());
+            fc::FcDispatch::Handled("已提交外部工具请求，结果见系统动态。")
         }
-        fc::FcDispatch::Handled
     }
     pub(super) async fn resolve_mcp_approval(
         &self,

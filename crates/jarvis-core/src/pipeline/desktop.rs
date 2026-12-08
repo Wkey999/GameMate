@@ -44,18 +44,18 @@ impl JarvisRuntime {
     }
 
     pub(super) async fn save_last_answer(&self, original: &str, generation: u64) -> bool {
-        self.save_last_answer_fenced(original,generation,None).await
+        self.save_last_answer_fenced(original, generation, None).await.is_some()
     }
-    pub(super) async fn save_last_answer_fenced(&self, original: &str, generation: u64, fence: Option<&fc::FcFence>) -> bool {
+    pub(super) async fn save_last_answer_fenced(&self, original: &str, generation: u64, fence: Option<&fc::FcFence>) -> Option<&'static str> {
         let mut owner = None;
         let reply = if let Some(record) = self.latest_substantive().await {
             let scope = self.desktop_scope().await;
             let mut gate = self.agent_gate.lock().await;
             if self.speech_generation.load(Ordering::SeqCst) != generation {
-                return false;
+                return None;
             }
             let state = self.state.read().await;
-            if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return false; }
+            if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return None; }
             let result = gate.register_desktop(&record.answer, scope, now_epoch_ms());
             drop(state);
             match result {
@@ -73,7 +73,7 @@ impl JarvisRuntime {
         self.record_desktop_reply(original, reply.into()).await;
         self.queue_desktop_notice(reply.into(), owner);
         self.reset_to_listening().await;
-        true
+        Some(reply)
     }
 
     pub(super) fn queue_desktop_notice(&self, text: String, owner: Option<String>) {

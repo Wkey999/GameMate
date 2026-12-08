@@ -68,6 +68,25 @@ async fn delete_local_song_entry(
 }
 
 #[tauri::command]
+async fn inspect_musicdl_cache(state: tauri::State<'_, JarvisRuntime>) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
+    let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
+    tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::songs::inspect_musicdl_cache(&tone))
+        .await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn delete_cached_musicdl_song(
+    window: tauri::WebviewWindow,
+    song_id: String,
+    state: tauri::State<'_, JarvisRuntime>,
+) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
+    trusted_result_window(&window).map_err(|_| "仅应用主窗口可删除缓存歌曲。".to_owned())?;
+    let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
+    tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::songs::delete_cached_musicdl_song(&song_id, &tone))
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn inspect_local_songs(state: tauri::State<'_, JarvisRuntime>) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
     let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
     tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::inspect_local_song_library(&tone))
@@ -1073,6 +1092,8 @@ pub fn run() {
             pick_and_import_local_song_audio,
             save_local_song_entry,
             delete_local_song_entry,
+            inspect_musicdl_cache,
+            delete_cached_musicdl_song,
             inspect_local_songs,
             open_local_songs_dir,
             init_local_songs_template,

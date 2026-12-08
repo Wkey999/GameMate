@@ -1,9 +1,12 @@
 # Kept as fixed source. Inputs are data in argv and never interpolated into code.
 import json
+import math
 import os
 from pathlib import Path
+import re
 import stat
 import sys
+import unicodedata
 
 def local_drive_path(path):
     if (sys.platform == 'win32' and path.startswith('\\\\?\\') and len(path) >= 7
@@ -14,8 +17,13 @@ def local_drive_path(path):
 
 
 query, destination = sys.argv[1:3]
+artist = sys.argv[3] if len(sys.argv) > 3 else ""
 root = Path(local_drive_path(str(Path(local_drive_path(destination)).resolve(strict=True))))
 AUDIO_FORMATS = ('mp3', 'wav', 'flac', 'ogg')
+LATIN_NOISE = ('dj', 'rmx', 'remix', 'electro', 'inst', 'instrumental', 'bootleg',
+               'cover', 'karaoke', '0.8x', 'live', 'solo ver')
+CJK_NOISE = ('电音', '舞曲', '伴奏', '翻唱', '铃声', '片段', '试听', '加速', '降调', '变速',
+             '现场', '吉他版', '钢琴版', '串烧', '翻自', '热播版', '改编', '混音', '纯音乐')
 # Preserve user site-packages but exclude the staging CWD from imports.
 if sys.path and not sys.path[0]:
     sys.path.pop(0)
@@ -70,66 +78,161 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
     def staged_audio():
         return {path for path in map(usable, root.rglob('*')) if path is not None}
 
-    def fetch_from_source(client, source):
-        results = client.search(keyword=query)
+    def normalize(text):
+        return unicodedata.normalize('NFKC', str(text or '')).casefold().strip()
+
+    def compact(text):
+        return ''.join(ch for ch in normalize(text) if ch.isalnum())
+
+    def main_title(text):
+        title = normalize(text)
+        while True:
+            trimmed = re.sub(r'\s*(?:\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】)\s*$', '', title)
+            if trimmed == title or not trimmed:
+                return compact(title)
+            title = trimmed
+
+    def noise_markers(text):
+        text = normalize(text)
+        markers = set()
+        for token in LATIN_NOISE:
+            end = '' if token == 'cover' else r'(?![a-z0-9])'
+            if re.search(r'(?<![a-z0-9])' + re.escape(token) + end, text):
+                markers.add(token)
+        markers.update(token for token in CJK_NOISE if token in text)
+        return markers
+
+    def credit(item):
+        artists = item.singers
+        if isinstance(artists, (list, tuple)):
+            return ' / '.join(str(artist) for artist in artists)
+        return str(artists or '')
+
+    def duration_seconds(item):
+        try:
+            seconds = float(getattr(item, 'duration_s', None) or 0)
+            return seconds if math.isfinite(seconds) and seconds > 0 else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def rank_variant(item):
+        title = compact(item.song_name)
+        base = main_title(item.song_name)
+        full_match = title == compact(query)
+        original_title = base == wanted_title
+        related = full_match or original_title or wanted_title in title
+        if not related:
+            return None
+        performer = compact(credit(item))
+        artist_matches = not wanted_artist or wanted_artist in performer
+        markers = noise_markers(item.song_name)
+        unwanted = markers - requested_markers
+        duration = duration_seconds(item)
+        short = duration is not None and duration < 60
+        high_quality = (full_match or original_title) and artist_matches and not unwanted and not short
+        high_quality = high_quality and requested_markers.issubset(markers)
+        score = (1000 if wanted_artist and artist_matches else 0)
+        score += 300 if full_match else 280 if original_title else 100
+        score += 60 * len(markers & requested_markers) - 150 * len(unwanted) - (200 if short else 0)
+        if unwanted & {'inst', 'instrumental', '伴奏', 'cover', '翻唱', '翻自'}:
+            score -= 160
+        return high_quality, score
+
+    def candidates_for(client, source, keyword):
         candidates = []
-        for item in results.get(source, ()):
+        for item in client.search(keyword=keyword).get(source, ()):
             size = item.file_size_bytes
-            if ((item.ext or '').lower().lstrip('.') in AUDIO_FORMATS
-                    and item.with_valid_download_url
-                    and (size is None or 0 < size <= 25 * 1024 * 1024)):
-                try:
-                    candidates.append((item, check_path(item.save_path)))
-                except (TypeError, ValueError, OSError):
-                    continue
-
-        keyword = query.casefold()
-        def title_rank(candidate):
-            title = (candidate[0].song_name or '').casefold()
-            return (title != keyword, keyword not in title)
-
-        candidates.sort(key=title_rank)
-        for chosen, approved_path in candidates:
-            try:
-                before = staged_audio()
-                client.download([chosen])
-                downloaded = usable(approved_path)
-                if downloaded is None or downloaded in before:
-                    new_files = staged_audio() - before
-                    if len(new_files) != 1:
-                        continue
-                    downloaded = new_files.pop()
-                return {'ok': True, 'path': str(downloaded), 'title': (chosen.song_name or '')[:120],
-                        'artist': str(chosen.singers or '')[:120]}
-            except ModuleNotFoundError as error:
-                if error.name == 'musicdl':
-                    raise
-            except Exception:
+            if ((item.ext or '').lower().lstrip('.') not in AUDIO_FORMATS
+                    or not item.with_valid_download_url
+                    or (size is not None and not 0 < size <= 25 * 1024 * 1024)):
                 continue
+            try:
+                rank = rank_variant(item)
+                if rank is not None:
+                    candidates.append((*rank, client, item, check_path(item.save_path)))
+            except (TypeError, ValueError, OSError):
+                continue
+        return candidates
+
+    def download_candidate(candidate):
+        high_quality, _, client, chosen, approved_path = candidate
+        try:
+            # A failed earlier download may leave a valid file behind in the staging folder.
+            before = staged_audio()
+            client.download([chosen])
+            downloaded = usable(approved_path)
+            if downloaded is None or downloaded in before:
+                new_files = staged_audio() - before
+                if len(new_files) != 1:
+                    return None
+                downloaded = new_files.pop()
+            return {
+                'ok': True, 'path': str(downloaded), 'title': (chosen.song_name or '')[:120],
+                'artist': credit(chosen)[:120], 'preferred': high_quality,
+                'duration_s': duration_seconds(chosen),
+            }
+        except ModuleNotFoundError as error:
+            if error.name == 'musicdl':
+                raise
+        except Exception:
+            pass
         return None
 
     def fetch():
         from musicdl.musicdl import MusicClient
         sources = ['MiguMusicClient', 'KuwoMusicClient', 'NeteaseMusicClient',
                    'QianqianMusicClient', 'QQMusicClient']
+        fallback = []
+        prepared = None
         for source in sources:
             try:
                 client = MusicClient(
                     music_sources=[source],
                     init_music_clients_cfg={source: {
-                        'work_dir': local_drive_path(str(root)), 'search_size_per_source': 3, 'disable_print': True,
+                        'work_dir': local_drive_path(str(root)), 'search_size_per_source': 8, 'disable_print': True,
                     }},
                     requests_overrides={source: {'timeout': 6}},
                 )
-                track = fetch_from_source(client, source)
-                if track is not None:
-                    return track
+                candidates = candidates_for(client, source, f'{query} {artist}' if artist else query)
+                if not candidates and artist:
+                    candidates = candidates_for(client, source, query)
+                candidates.sort(key=lambda row: row[1], reverse=True)
+                for candidate in candidates:
+                    if not candidate[0]:
+                        fallback.append(candidate)
+                        continue
+                    track = download_candidate(candidate)
+                    if track is not None:
+                        return track
+                # A later search can consume the rest of the host's time budget.
+                # Checkpoint the best exact-artist variant without waiting for slower sources.
+                for candidate in sorted(fallback, key=lambda row: row[1], reverse=True):
+                    if not wanted_artist or wanted_artist not in compact(credit(candidate[3])):
+                        continue
+                    if prepared is not None and candidate[1] <= prepared[0][1]:
+                        break
+                    track = download_candidate(candidate)
+                    if track is not None:
+                        prepared = (candidate, track)
+                        result_stream.write('GAMEMATE_FALLBACK:' + json.dumps(track, ensure_ascii=False) + '\n')
+                        result_stream.flush()
+                        break
             except ModuleNotFoundError as error:
                 if error.name == 'musicdl':
                     raise
             except Exception:
                 continue
+        for candidate in sorted(fallback, key=lambda row: row[1], reverse=True):
+            if prepared is not None and candidate is prepared[0]:
+                return prepared[1]
+            track = download_candidate(candidate)
+            if track is not None:
+                return track
         return {'ok': False, 'reason': 'no_track'}
+
+    wanted_title = main_title(query)
+    wanted_artist = compact(artist)
+    requested_markers = noise_markers(query)
 
     try:
         result = fetch()

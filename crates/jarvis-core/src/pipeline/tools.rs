@@ -1,6 +1,20 @@
 use super::*;
 use crate::tools::{Agent, AgentCallback, AgentRequest, TIMEOUT, TaskState};
 
+pub(super) const AGENT_ALIASES: &[(&str, Agent)] = &[
+    ("workbuddy", Agent::Codebuddy), ("workbody", Agent::Codebuddy),
+    ("workparty", Agent::Codebuddy), ("wordbuddy", Agent::Codebuddy),
+    ("codeparty", Agent::Codebuddy), ("codebuddy", Agent::Codebuddy),
+    ("codebody", Agent::Codebuddy), ("扣巴迪", Agent::Codebuddy),
+    ("库巴迪", Agent::Codebuddy), ("沃克巴迪", Agent::Codebuddy),
+    ("沃克帕蒂", Agent::Codebuddy), ("antigravity", Agent::Antigravity),
+    ("反重力", Agent::Antigravity), ("agy", Agent::Antigravity),
+    ("codex", Agent::Codex), ("考克斯", Agent::Codex), ("科德克斯", Agent::Codex),
+    ("orca", Agent::Orca), ("奥卡", Agent::Orca), ("欧卡", Agent::Orca), ("龙娘", Agent::Orca),
+    ("goose", Agent::Goose), ("大鹅", Agent::Goose), ("opencode", Agent::Opencode),
+    ("openclaw", Agent::Openclaw), ("龙虾", Agent::Openclaw),
+];
+
 /// Require an imperative at the beginning, an explicit named agent and an action.
 /// Reported speech, quotes, capability questions and ordinary game questions stay in QA.
 pub(super) fn delegation(text: &str) -> Option<AgentRequest> {
@@ -22,19 +36,7 @@ pub(super) fn delegation(text: &str) -> Option<AgentRequest> {
         rest = next;
     }
     if consumed == 0 && !polite_command { return None; }
-    let (agent, alias_chars) = [
-        ("workbuddy", Agent::Codebuddy), ("workbody", Agent::Codebuddy),
-        ("workparty", Agent::Codebuddy), ("wordbuddy", Agent::Codebuddy),
-        ("codeparty", Agent::Codebuddy), ("codebuddy", Agent::Codebuddy),
-        ("codebody", Agent::Codebuddy), ("扣巴迪", Agent::Codebuddy),
-        ("库巴迪", Agent::Codebuddy), ("沃克巴迪", Agent::Codebuddy),
-        ("沃克帕蒂", Agent::Codebuddy), ("antigravity", Agent::Antigravity),
-        ("反重力", Agent::Antigravity), ("agy", Agent::Antigravity),
-        ("codex", Agent::Codex), ("考克斯", Agent::Codex), ("科德克斯", Agent::Codex),
-        ("orca", Agent::Orca), ("奥卡", Agent::Orca), ("欧卡", Agent::Orca), ("龙娘", Agent::Orca),
-        ("goose", Agent::Goose), ("大鹅", Agent::Goose), ("opencode", Agent::Opencode),
-        ("openclaw", Agent::Openclaw), ("龙虾", Agent::Openclaw),
-    ].into_iter().find_map(|(alias, agent)| {
+    let (agent, alias_chars) = AGENT_ALIASES.iter().copied().find_map(|(alias, agent)| {
         rest.get(..alias.len()).filter(|value| value.eq_ignore_ascii_case(alias))
             .map(|_| (agent, alias.chars().count()))
     })?;
@@ -111,7 +113,7 @@ pub(super) fn task_with_context(task: &str, records: &[QaEvidenceRecord]) -> Str
             || record
                 .evidence_sources
                 .iter()
-                .any(|s| s == "外部 Agent 本地回执")
+                .any(|s| s.contains("本地回执"))
             || !seen.insert((&record.question, &record.answer))
         {
             continue;
@@ -755,7 +757,7 @@ mod tests {
         let status = rt.state.read().await.clone(); let fence = fc::FcFence::new(&status, 0);
         let specs = crate::tools::fc::builtin_tool_specs(&status.advanced_settings, false);
         let call = crate::tools::fc::ToolCall { id: "guided".into(), name: "delegate_external_agent".into(), arguments: r#"{"agent":"codebuddy","task":"检查合成夹具"}"#.into() };
-        assert_eq!(rt.handle_fc_calls(&[call], &specs, "让帮手检查合成夹具", &fence).await, fc::FcDispatch::Handled);
+        assert_eq!(rt.handle_fc_calls(&[call], &specs, "让帮手检查合成夹具", &fence).await, fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。"));
         assert!(rt.agent_gate.lock().await.pending().is_some());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
         for text in ["允许这次", "允许", "同意执行"] { assert_eq!(approval_answer(text), Some(true)); }
@@ -993,13 +995,13 @@ mod tests {
         let specs=crate::tools::fc::builtin_tool_specs(&status.advanced_settings,false);
         let calls=vec![crate::tools::fc::ToolCall {id:"delegate1".into(),name:"delegate_external_agent".into(),arguments:r#"{"agent":"codebuddy","task":"整理今日科技日报","export_to_desktop":false}"#.into()}];
         let original = "work party，给桌面整点日报";
-        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled);
+        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。"));
         let p = rt.agent_gate.lock().await.pending().unwrap();
         assert!(p.export_to_desktop);
         rt.resolve_tool_approval(&p.task_id, false).await.unwrap();
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
         assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
-        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled);
+        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。"));
         let p = rt.agent_gate.lock().await.pending().unwrap();
         rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
         fake.release.add_permits(1);

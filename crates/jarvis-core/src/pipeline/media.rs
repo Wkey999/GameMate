@@ -10,6 +10,8 @@ pub(super) enum MediaRequest {
     Control(MediaAction),
     Search {
         query: String,
+        artist: Option<String>,
+        refetch: bool,
         platform: Option<MediaPlatform>,
     },
     Refresh,
@@ -56,6 +58,23 @@ fn music_discussion(text: &str) -> bool {
         || text
             .trim_end_matches(['。', '！', '!', '.', '，', ','])
             .ends_with(['吗', '呢', '么'])
+}
+
+fn split_song_credit(query: &str) -> (&str, Option<String>) {
+    if let Some((left, right)) = query.split_once('的') {
+        let left = left.trim();
+        let right = right.trim();
+        let name_like = (1..=16).contains(&left.chars().count())
+            && left.chars().all(|ch| ch.is_alphanumeric() || " ·.&・".contains(ch))
+            && !left.starts_with(['我', '你', '这', '那', '某'])
+            && !left.contains('最');
+        if name_like && !right.is_empty() {
+            if let Ok(artist) = crate::tools::media::clean_music_artist(left) {
+                return (right, Some(artist));
+            }
+        }
+    }
+    (query, None)
 }
 
 /// Whole-utterance imperative grammar: quotes, reported speech and capability/game questions
@@ -195,9 +214,11 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
             {
                 return None;
             }
-            return clean_query(query)
-                .ok()
-                .map(|query| MediaRequest::Search { query, platform });
+            if crate::tools::media::is_vague_music_query(query) { return None; }
+            let (query, artist) = split_song_credit(query);
+            return clean_query(query).ok().map(|query| MediaRequest::Search {
+                query, artist, refetch: false, platform,
+            });
         }
     }
     None
@@ -300,12 +321,12 @@ impl JarvisRuntime {
     /// Route after Agent approval/delegation and before any QA, capture, memory or cloud work.
     pub(super) async fn handle_music_utterance(&self, text: &str) -> bool {
         let request = media_intent(text);
-        if matches!(request, Some(MediaRequest::Download(_))) {
+        if matches!(request, Some(MediaRequest::Download(_) | MediaRequest::Search { artist: Some(_), .. })) {
             return self.handle_media_utterance(text).await;
         }
         // The existing local catalog also matches title substrings. Do not let a quotation
         // or a knowledge question bypass the external command's conservative grammar.
-        if request.is_none() && music_discussion(text) {
+        if request.is_none() && (music_discussion(text) || crate::tools::media::is_vague_music_query(text)) {
             return false;
         }
         // Exact transport commands never rotate a generic local playlist.
@@ -438,7 +459,7 @@ impl JarvisRuntime {
     }
 
     pub(super) async fn run_conversational_media(&self, request: MediaRequest, question: &str, fence: Option<&fc::FcFence>) {
-        let show_chat = matches!(request, MediaRequest::Search { .. } | MediaRequest::Control(_));
+        let show_chat = matches!(request, MediaRequest::Search { .. } | MediaRequest::Control(_) | MediaRequest::Download(_));
         self.run_media_proposal_fenced(request, question, fence, show_chat).await;
     }
 
@@ -532,8 +553,8 @@ impl JarvisRuntime {
         &self, request: MediaRequest, question: &str, generation: u64, revision: u64,
         fence: Option<&fc::FcFence>, chat: Option<MediaChat>,
     ) {
-        let MediaRequest::Search { query, .. } = &request else { return };
-        let answer = match self.try_music_search(query, generation, revision, fence).await {
+        let MediaRequest::Search { query, artist, refetch, .. } = &request else { return };
+        let answer = match self.try_music_search(query, artist.as_deref(), *refetch, generation, revision, fence).await {
             Ok(autoplay::MusicSearchOutcome::PlaybackReceipt(answer)) => {
                 self.push_system_activity(SystemActivityKind::Media, answer.clone(), None, None).await;
                 Some(answer)
@@ -604,9 +625,10 @@ impl JarvisRuntime {
             return Err("media_disabled");
         }
         match request {
-            MediaRequest::Search { query, platform } => {
+            MediaRequest::Search { query, artist, platform, .. } => {
                 // Reject before detection, and recheck after detection, immediately before dispatch.
                 let query = clean_query(query)?;
+                let search_query = artist.as_ref().map_or_else(|| query.clone(), |artist| format!("{query} {artist}"));
                 {
                     let state = self.state.read().await;
                 if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
@@ -631,7 +653,7 @@ impl JarvisRuntime {
                     return Err("media_game_protected");
                 }
                 let fallback = search_uri(
-                    &query,
+                    &search_query,
                     platform.unwrap_or(config.preferred_player),
                     &players,
                 )?;
@@ -640,7 +662,7 @@ impl JarvisRuntime {
                     // The lookup has no dispatch authority: a late blocking WinHTTP result
                     // is discarded after the budget, and only this task can open a URI.
                     let backend = self.media_backend.clone();
-                    let query = query.clone();
+                    let query = search_query;
                     tokio::time::timeout(
                         Duration::from_millis(2500),
                         tokio::task::spawn_blocking(move || {

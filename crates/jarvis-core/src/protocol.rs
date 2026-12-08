@@ -202,6 +202,8 @@ pub struct LocalSongSummary {
     pub game_filter: Vec<String>,
     pub passive_death_trigger_at: Option<u32>,
     pub audio_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size_bytes: Option<u64>,
     pub resolved_file_name: Option<String>,
     /// Catalog filename to show when the audio is missing (basename only).
     #[serde(default)]

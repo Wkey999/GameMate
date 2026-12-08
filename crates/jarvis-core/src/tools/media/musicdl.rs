@@ -86,8 +86,12 @@ struct FetchReply {
 }
 
 fn fetch_reply(bytes: &[u8]) -> Result<FetchedMusicdlTrack, &'static str> {
+    fetch_marker(bytes, "GAMEMATE_JSON:")
+}
+
+fn fetch_marker(bytes: &[u8], marker: &str) -> Result<FetchedMusicdlTrack, &'static str> {
     let stdout = std::str::from_utf8(bytes).map_err(|_| "musicdl_fetch_failed")?;
-    let message = stdout.lines().rev().find_map(|line| line.strip_prefix("GAMEMATE_JSON:"))
+    let message = stdout.lines().rev().find_map(|line| line.strip_prefix(marker))
         .ok_or("musicdl_fetch_failed")?;
     let message: FetchReply = serde_json::from_str(message).map_err(|_| "musicdl_fetch_failed")?;
     if !message.ok {
@@ -110,15 +114,18 @@ fn fetch_reply(bytes: &[u8]) -> Result<FetchedMusicdlTrack, &'static str> {
 pub(super) fn fetch(
     python: &Path,
     query: &str,
+    artist: Option<&str>,
     staging_dir: &Path,
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<FetchedMusicdlTrack, &'static str> {
     use crate::tools::{TaskState, process::run_command};
     let query = clean_download_query(query)?;
+    let artist = artist.map(clean_music_artist).transpose()?.unwrap_or_default();
     let mut command = std::process::Command::new(python);
     command.args(["-c", include_str!("musicdl_fetch.py"), &query])
         .arg(staging_dir)
+        .arg(artist)
         .current_dir(staging_dir)
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
@@ -127,7 +134,8 @@ pub(super) fn fetch(
     let result = run_command(command, cancelled, timeout.min(Duration::from_secs(25)));
     match result.state {
         TaskState::Succeeded => fetch_reply(&result.output),
-        TaskState::Expired => Err("musicdl_fetch_timeout"),
+        TaskState::Expired => fetch_marker(&result.output, "GAMEMATE_FALLBACK:")
+            .map_err(|_| "musicdl_fetch_timeout"),
         TaskState::Cancelled => Err("media_cancelled"),
         _ => Err("musicdl_fetch_failed"),
     }
@@ -143,6 +151,10 @@ mod tests {
         assert_eq!(reply.path, Path::new("song.wav"));
         assert_eq!(reply.title, "梨花香");
         assert_eq!(reply.artist, "歌手");
+        let checkpoint = b"GAMEMATE_FALLBACK:{\"ok\":true,\"path\":\"live.mp3\"}\n";
+        assert!(fetch_reply(checkpoint).is_err());
+        assert_eq!(fetch_marker(checkpoint, "GAMEMATE_FALLBACK:").unwrap().path, Path::new("live.mp3"));
+        assert!(fetch_marker(b"GAMEMATE_FALLBACK:{", "GAMEMATE_FALLBACK:").is_err());
         assert_eq!(fetch_reply(b"GAMEMATE_JSON:{\"ok\":false,\"reason\":\"private data\"}").unwrap_err(), "musicdl_fetch_failed");
         assert!(fetch_reply(b"GAMEMATE_JSON:{").is_err());
     }

@@ -78,7 +78,7 @@ pub trait MediaBackend: Send + Sync {
     fn detect_python(&self) -> Option<PathBuf> { None }
     fn musicdl_module_present(&self, _python: &Path) -> bool { false }
     fn auto_fetch_musicdl(
-        &self, _python: &Path, _query: &str, _staging_dir: &Path, _timeout: Duration, _cancelled: &AtomicBool,
+        &self, _python: &Path, _query: &str, _artist: Option<&str>, _staging_dir: &Path, _timeout: Duration, _cancelled: &AtomicBool,
     ) -> Result<FetchedMusicdlTrack, &'static str> {
         Err("musicdl_unavailable")
     }
@@ -97,6 +97,25 @@ pub trait MediaBackend: Send + Sync {
     fn launch_musicdl(&self, _exe: &Path, _query: &str, _dir: &Path) -> Result<(), &'static str> {
         Err("musicdl_not_installed")
     }
+}
+
+pub(crate) fn is_music_refetch_request(text: &str) -> bool {
+    ["换个版本", "换一版", "重搜", "重找", "重新搜", "重新找"].iter().any(|word| text.contains(word))
+}
+
+pub(crate) fn is_vague_music_query(text: &str) -> bool {
+    is_music_refetch_request(text) || [
+        "随便", "推荐", "好听的", "日文", "日语", "韩文", "韩语", "英文", "英语", "粤语",
+        "中文歌", "动漫", "二次元", "摇滚", "抒情", "轻音乐", "燃一点",
+    ].iter().any(|word| text.contains(word))
+}
+
+pub(crate) fn clean_music_artist(artist: &str) -> Result<String, &'static str> {
+    let artist = clean_query(artist)?;
+    if artist.starts_with('-') || artist.chars().count() > 80 {
+        return Err("media_invalid_artist");
+    }
+    Ok(artist)
 }
 
 pub fn clean_download_query(query: &str) -> Result<String, &'static str> {
@@ -500,9 +519,9 @@ mod native {
             musicdl::module_present(python, std::env::var_os("APPDATA").as_deref().map(Path::new))
         }
         fn auto_fetch_musicdl(
-            &self, python: &Path, query: &str, staging_dir: &Path, timeout: Duration, cancelled: &AtomicBool,
+            &self, python: &Path, query: &str, artist: Option<&str>, staging_dir: &Path, timeout: Duration, cancelled: &AtomicBool,
         ) -> Result<FetchedMusicdlTrack, &'static str> {
-            musicdl::fetch(python, query, staging_dir, timeout, cancelled)
+            musicdl::fetch(python, query, artist, staging_dir, timeout, cancelled)
         }
         fn install_musicdl(&self, python: &Path) -> Result<(), &'static str> {
             musicdl::install(python)

@@ -6,6 +6,10 @@ pub(super) enum MusicSearchOutcome {
     Fallback(Option<&'static str>),
 }
 
+fn display_credit(title: &str, artist: &str) -> String {
+    if artist.trim().is_empty() { title.into() } else { format!("{title} - {artist}") }
+}
+
 fn enabled(state: &SnapshotStatus) -> bool {
     let config = &state.advanced_settings.media_control;
     config.enabled && config.musicdl_bridge_enabled && config.musicdl_auto_play
@@ -17,9 +21,10 @@ pub(super) fn opted_in(state: &SnapshotStatus) -> bool {
 
 impl JarvisRuntime {
     pub(super) async fn try_music_search(
-        &self, query: &str, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
+        &self, query: &str, artist: Option<&str>, refetch: bool, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
     ) -> Result<MusicSearchOutcome, &'static str> {
         let query = clean_query(query)?;
+        let artist = artist.map(crate::tools::media::clean_music_artist).transpose()?;
         let (tone, game, search_online) = {
             let state = self.state.read().await;
             self.validate_music_search(&state, generation, revision, fence)?;
@@ -34,23 +39,35 @@ impl JarvisRuntime {
             (state.persona_config.tone.clone(), game, opted_in(&state))
         };
 
-        // An explicit query shares the existing local matcher and persona selection.
+        // Respect an explicit performer and skip every local cache on a refetch.
         let synthetic = self.synthetic;
         let dirs = self.synthetic_song_dirs.clone();
         let local_query = format!("放一首{query}");
+        let local_title = query.clone();
+        let local_artist = artist.clone();
         let local_tone = tone.clone();
-        let local = tokio::task::spawn_blocking(move || {
-            if synthetic {
-                crate::audio::songs::match_song_in_dirs(
-                    &dirs, &local_query, &local_tone, game.as_deref(),
-                    &std::sync::atomic::AtomicUsize::new(0), &std::sync::Mutex::new(HashMap::new()),
-                    Instant::now(),
-                )
-            } else {
-                match_song_request_for_game(&local_query, &local_tone, game.as_deref())
-            }
-        }).await.ok().flatten();
-        if let Some(song) = local {
+        let local = if refetch { None } else {
+            tokio::task::spawn_blocking(move || {
+                if let Some(artist) = local_artist.as_deref() {
+                    return if synthetic {
+                        crate::audio::songs::match_song_with_artist_in_dirs(&dirs, &local_title, artist, &local_tone)
+                    } else {
+                        crate::audio::songs::match_song_with_artist(&local_title, artist, &local_tone)
+                    };
+                }
+                let song = if synthetic {
+                    crate::audio::songs::match_song_in_dirs(
+                        &dirs, &local_query, &local_tone, game.as_deref(),
+                        &std::sync::atomic::AtomicUsize::new(0), &std::sync::Mutex::new(HashMap::new()),
+                        Instant::now(),
+                    )
+                } else {
+                    match_song_request_for_game(&local_query, &local_tone, game.as_deref())
+                };
+                song.map(|song| (song, String::new()))
+            }).await.ok().flatten()
+        };
+        if let Some((song, performer)) = local {
             {
                 let state = self.state.read().await;
                 self.validate_music_search(&state, generation, revision, fence)?;
@@ -59,15 +76,15 @@ impl JarvisRuntime {
                     return Err("media_cancelled");
                 }
             }
-            let title = song.title.clone();
+            let title = display_credit(&song.title, &performer);
             return self.play_search_song(song, generation, revision, fence, false, format!("已开始播放本地歌单里的《{title}》。")).await;
         }
         if !search_online { return Ok(MusicSearchOutcome::Fallback(None)); }
 
-        let result = self.fetch_musicdl_song(&query, tone, generation, revision, fence).await;
+        let result = self.fetch_musicdl_song(&query, artist, tone, generation, revision, fence).await;
         match result {
-            Ok(song) => {
-                let title = song.title.clone();
+            Ok((song, performer)) => {
+                let title = display_credit(&song.title, &performer);
                 self.play_search_song(song, generation, revision, fence, true, format!(
                     "已找到并开始播放《{title}》，已加入本地歌单（按 F9 可随时停止）。"
                 )).await
@@ -110,8 +127,8 @@ impl JarvisRuntime {
     }
 
     async fn fetch_musicdl_song(
-        &self, query: &str, tone: PersonaTone, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
-    ) -> Result<ResolvedLocalSong, &'static str> {
+        &self, query: &str, artist: Option<String>, tone: PersonaTone, generation: u64, revision: u64, fence: Option<&fc::FcFence>,
+    ) -> Result<(ResolvedLocalSong, String), &'static str> {
         let query = crate::tools::media::clean_download_query(query)?;
         let backend = self.media_backend.clone();
         let python = tokio::task::spawn_blocking(move || backend.detect_python()).await
@@ -140,7 +157,7 @@ impl JarvisRuntime {
         let mut work = tokio::task::spawn_blocking(move || {
             let staging = MusicdlStaging::create().map_err(|_| "musicdl_directory_failed")?;
             let track = backend.auto_fetch_musicdl(
-                &python, &alias, staging.path(), Duration::from_secs(25), &cancel_worker,
+                &python, &alias, artist.as_deref(), staging.path(), Duration::from_secs(25), &cancel_worker,
             )?;
             Ok::<_, &'static str>((staging, track))
         });
@@ -171,6 +188,7 @@ impl JarvisRuntime {
                 return Err("media_cancelled");
             }
             import_fetched_song_in(&source, &songs, &track.title, &track.artist, &query, &tone)
+                .map(|song| (song, track.artist))
                 .map_err(|_| "musicdl_sync_failed")
         }).await.map_err(|_| "musicdl_sync_failed")??;
         if !allowed(&*self.state.read().await) { return Err("media_cancelled"); }

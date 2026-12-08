@@ -98,7 +98,7 @@ async fn mcp_fc_default_l1_ui_approval_once_and_result_data_isolation() {
     assert_eq!(
         rt.handle_fc_calls(&[call.clone(), call], &specs, "读取测试状态", &fence)
             .await,
-        fc::FcDispatch::Handled
+        fc::FcDispatch::Handled("外部工具等待确认，请查看上方确认条。")
     );
     assert!(backend.calls.lock().unwrap().is_empty());
     let approval = rt.agent_gate.lock().await.pending().unwrap();
@@ -162,7 +162,7 @@ async fn mcp_fc_trusted_l0_first_legal_only_and_no_model_approval() {
     assert_eq!(
         rt.handle_fc_calls(&[invalid, call, second], &specs, "读取测试状态", &fence)
             .await,
-        fc::FcDispatch::Handled
+        fc::FcDispatch::Handled("已提交外部工具请求，结果见系统动态。")
     );
     until(|| backend.calls.lock().unwrap().len() == 1).await;
     assert!(rt.agent_gate.lock().await.pending().is_none());

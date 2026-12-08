@@ -35,6 +35,7 @@ export interface LocalSongSummary {
   game_filter: string[];
   passive_death_trigger_at: number | null;
   audio_ready: boolean;
+  file_size_bytes?: number | null;
   resolved_file_name: string | null;
   expected_file_name?: string | null;
   default_file: string;
