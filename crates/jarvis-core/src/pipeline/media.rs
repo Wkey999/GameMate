@@ -8,6 +8,7 @@ use crate::tools::media::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MediaRequest {
     Control(MediaAction),
+    StoppedLocalMusic,
     Search {
         query: String,
         artist: Option<String>,
@@ -20,6 +21,17 @@ pub(super) enum MediaRequest {
     CancelledDownload,
     Sync,
     Plugin(String),
+}
+
+struct MusicSearchGuard<'a> {
+    active: &'a AtomicU64,
+    revision: u64,
+}
+
+impl Drop for MusicSearchGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.active.compare_exchange(self.revision, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
 }
 
 struct MediaChat {
@@ -124,7 +136,10 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
         "上一首" | "上首歌" | "切回上一首" | "放上一首" => {
             Some(MediaAction::Previous)
         }
-        "暂停音乐" | "暂停播放" | "暂停一下音乐" | "别放歌了" | "停一下歌" | "音乐暂停" => {
+        command if crate::tools::media::is_music_stop_command(command) => {
+            Some(MediaAction::Stop)
+        }
+        "暂停音乐" | "暂停播放" | "暂停一下音乐" | "停一下歌" | "音乐暂停" => {
             Some(MediaAction::Pause)
         }
         "继续播放" | "恢复播放" | "继续放歌" | "音乐继续" | "播放音乐" => {
@@ -330,7 +345,8 @@ impl JarvisRuntime {
             return false;
         }
         // Exact transport commands never rotate a generic local playlist.
-        let song = if matches!(request, Some(MediaRequest::Control(_))) {
+        let in_pvp = matches!(self.state.read().await.game_status, GameAttachStatus::PausedForPvp { .. });
+        let song = if in_pvp || matches!(request, Some(MediaRequest::Control(_))) {
             None
         } else {
             let state = self.state.read().await;
@@ -364,17 +380,22 @@ impl JarvisRuntime {
         };
         if let Some(song) = song {
             let tone = self.state.read().await.persona_config.tone.clone();
+            let title = song.title.clone();
+            let intro = song.intro_line.clone();
+            let started = self.play_local_song_with_ducking(song).await;
             self.push_qa_record(QaEvidenceRecord {
                 id: format!("song-{}", now_epoch_ms()),
                 timestamp_ms: now_epoch_ms(),
                 question: text.into(),
-                answer: if song.intro_line.trim().is_empty() {
-                    format!("这就放《{}》。", song.title)
+                answer: if !started {
+                    format!("未能播放《{title}》。")
+                } else if intro.trim().is_empty() {
+                    format!("这就放《{title}》。")
                 } else {
-                    song.intro_line.clone()
+                    intro
                 },
                 screenshot_thumb_path: None,
-                evidence_sources: vec!["本地真唱曲库(0ms)".into(), format!("曲目:{}", song.title)],
+                evidence_sources: vec!["本地真唱曲库(0ms)".into(), format!("曲目:{title}")],
                 first_token_ms: 0,
                 refused: false,
                 failure: None,
@@ -383,9 +404,6 @@ impl JarvisRuntime {
                 latency: None,
             })
             .await;
-            if !self.synthetic {
-                self.play_local_song_with_ducking(song).await;
-            }
             return true;
         }
         self.handle_media_utterance(text).await
@@ -463,13 +481,16 @@ impl JarvisRuntime {
         self.run_media_proposal_fenced(request, question, fence, show_chat).await;
     }
 
-    async fn run_media_proposal_fenced(&self, request: MediaRequest, question: &str, fence: Option<&fc::FcFence>, show_chat: bool) {
+    async fn run_media_proposal_fenced(&self, mut request: MediaRequest, question: &str, fence: Option<&fc::FcFence>, show_chat: bool) {
         let generation = fence.map_or_else(|| self.speech_generation.load(Ordering::SeqCst), |f| f.generation);
-        let (chat, auto, search_revision) = {
+        let (chat, auto, search_revision, external_fence) = {
             let mut state = self.state.write().await;
             if fence.is_some_and(|f| !self.fc_state_valid(&state, f))
                 || self.speech_generation.load(Ordering::SeqCst) != generation {
                 return;
+            }
+            if request == MediaRequest::Control(MediaAction::Stop) && self.stop_local_music() {
+                request = MediaRequest::StoppedLocalMusic;
             }
             let auto = autoplay::opted_in(&state);
             let chat = show_chat.then(|| {
@@ -481,21 +502,25 @@ impl JarvisRuntime {
                 self.begin_media_chat(&mut state, question, progress)
             });
             let search_revision = matches!(request, MediaRequest::Search { .. }).then(|| {
-                self.music_search_revision.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+                let revision = self.music_search_revision.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+                self.active_music_search.store(revision, Ordering::SeqCst);
+                revision
             });
-            (chat, auto, search_revision)
+            let external_fence = (search_revision.is_some() && !auto)
+                .then(|| fence.cloned())
+                .flatten();
+            (chat, auto, search_revision, external_fence)
         };
 
         if let Some(revision) = search_revision {
             if !self.synthetic && auto {
                 let runtime = self.clone();
                 let question = question.to_owned();
-                let fence = fence.cloned();
                 tokio::spawn(async move {
-                    runtime.run_media_search(request, &question, generation, revision, fence.as_ref(), chat).await;
+                    runtime.run_media_search(request, &question, generation, revision, None, chat).await;
                 });
             } else {
-                self.run_media_search(request, question, generation, revision, fence, chat).await;
+                self.run_media_search(request, question, generation, revision, external_fence.as_ref(), chat).await;
             }
             return;
         }
@@ -551,22 +576,23 @@ impl JarvisRuntime {
 
     async fn run_media_search(
         &self, request: MediaRequest, question: &str, generation: u64, revision: u64,
-        fence: Option<&fc::FcFence>, chat: Option<MediaChat>,
+        external_fence: Option<&fc::FcFence>, chat: Option<MediaChat>,
     ) {
+        let _search = MusicSearchGuard { active: &self.active_music_search, revision };
         let MediaRequest::Search { query, artist, refetch, .. } = &request else { return };
-        let answer = match self.try_music_search(query, artist.as_deref(), *refetch, generation, revision, fence).await {
+        let answer = match self.try_music_search(query, artist.as_deref(), *refetch, generation, revision).await {
             Ok(autoplay::MusicSearchOutcome::PlaybackReceipt(answer)) => {
                 self.push_system_activity(SystemActivityKind::Media, answer.clone(), None, None).await;
                 Some(answer)
             }
             Ok(autoplay::MusicSearchOutcome::Fallback(cause)) => {
-                self.run_media_serial(request, question, generation, fence, Some(revision)).await
+                self.run_media_serial(request, question, generation, external_fence, Some(revision)).await
                     .map(|answer| match cause {
                         Some(cause) => format!("{cause}。{answer}"),
                         None => answer,
                     })
             }
-            Err(code) if code != "media_cancelled" && self.speech_generation.load(Ordering::SeqCst) == generation => {
+            Err(code) if code != "media_cancelled" && self.music_search_revision.load(Ordering::SeqCst) == revision => {
                 let answer = error_reply(code).to_owned();
                 self.push_system_activity(SystemActivityKind::Media, answer.clone(), None, None).await;
                 Some(answer)
@@ -576,16 +602,22 @@ impl JarvisRuntime {
         self.finish_media_chat(chat, answer).await;
     }
 
+    fn media_request_current(&self, generation: u64, search_revision: Option<u64>) -> bool {
+        search_revision.map_or_else(
+            || self.speech_generation.load(Ordering::SeqCst) == generation,
+            |revision| self.music_search_revision.load(Ordering::SeqCst) == revision,
+        )
+    }
+
     async fn run_media_serial(
         &self, request: MediaRequest, question: &str, generation: u64, fence: Option<&fc::FcFence>, search_revision: Option<u64>,
     ) -> Option<String> {
         let _serial = self.media_gate.lock().await;
         if let Some(fence) = fence { if !self.fc_fence_valid(fence).await { return None; } }
-        if self.speech_generation.load(Ordering::SeqCst) != generation
-            || search_revision.is_some_and(|r| self.music_search_revision.load(Ordering::SeqCst) != r) { return None; }
+        if !self.media_request_current(generation, search_revision) { return None; }
         let result = self.execute_media_request(&request, generation, fence, search_revision).await;
         if matches!(result, Err("media_cancelled")) { return None; }
-        if self.speech_generation.load(Ordering::SeqCst) != generation { return None; }
+        if !self.media_request_current(generation, search_revision) { return None; }
         // Passive refresh publishes status only, including unavailable/disabled states.
         if matches!(request, MediaRequest::Refresh) { return None; }
         let answer = result.unwrap_or_else(|code| error_reply(code).to_string());
@@ -613,18 +645,15 @@ impl JarvisRuntime {
         Some(answer)
     }
     async fn execute_media_request(&self, request: &MediaRequest, generation: u64, fence: Option<&fc::FcFence>, search_revision: Option<u64>) -> Result<String, &'static str> {
-        if !self
-            .state
-            .read()
-            .await
-            .advanced_settings
-            .media_control
-            .enabled
-        {
+        if matches!(request, MediaRequest::StoppedLocalMusic) {
+            return Ok("已停止内置音乐并取消找歌。".into());
+        }
+        if !self.state.read().await.advanced_settings.media_control.enabled {
             self.publish_media_status(MediaStatus::default()).await;
             return Err("media_disabled");
         }
         match request {
+            MediaRequest::StoppedLocalMusic => unreachable!("handled before checking external media settings"),
             MediaRequest::Search { query, artist, platform, .. } => {
                 // Reject before detection, and recheck after detection, immediately before dispatch.
                 let query = clean_query(query)?;
@@ -644,7 +673,7 @@ impl JarvisRuntime {
                     .unwrap_or_default();
                 let state = self.state.read().await;
                 if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
-                if self.speech_generation.load(Ordering::SeqCst) != generation { return Err("media_cancelled"); }
+                if !self.media_request_current(generation, search_revision) { return Err("media_cancelled"); }
                 let config = &state.advanced_settings.media_control;
                 if !config.enabled {
                     return Err("media_disabled");
@@ -692,8 +721,10 @@ impl JarvisRuntime {
                 // cannot slip between the final check and the OS call.
                 let direct = id.is_some();
                 let result = tokio::task::spawn_blocking(move || {
-                    let cancelled = || current_generation.load(Ordering::SeqCst) != generation
-                        || search_revision.is_some_and(|revision| current_search.load(Ordering::SeqCst) != revision);
+                    let cancelled = || search_revision.map_or_else(
+                        || current_generation.load(Ordering::SeqCst) != generation,
+                        |revision| current_search.load(Ordering::SeqCst) != revision,
+                    );
                     if cancelled() { return Err("media_cancelled"); }
                     if backend.open_uri(&uri).is_ok() {
                         Ok(direct)
@@ -814,6 +845,9 @@ impl JarvisRuntime {
                 Ok("已打开独立项目的上游入口，请自行查看协议；仅使用有权内容。".into())
             }
             MediaRequest::Control(action) => {
+                if let Some(answer) = self.control_local_music(*action, generation).await? {
+                    return Ok(answer);
+                }
                 if *action != MediaAction::NowPlaying {
                     let state = self.state.read().await;
                 if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return Err("media_cancelled"); }
@@ -859,6 +893,7 @@ impl JarvisRuntime {
                     Ok(match action {
                         MediaAction::Play => "已发送继续播放。",
                         MediaAction::Pause => "已发送暂停。",
+                        MediaAction::Stop => "已发送停止播放。",
                         MediaAction::TogglePlayPause => "已发送播放或暂停。",
                         MediaAction::Next => "已发送下一首。",
                         MediaAction::Previous => "已发送上一首。",
@@ -878,6 +913,59 @@ impl JarvisRuntime {
             }
         }
     }
+    async fn control_local_music(&self, action: MediaAction, generation: u64) -> Result<Option<String>, &'static str> {
+        let state = self.state.read().await;
+        let Some(track) = self.tts.music_state() else { return Ok(None) };
+        if !self.media_request_current(generation, None) { return Err("media_cancelled"); }
+        if matches!(state.game_status, GameAttachStatus::PausedForPvp { .. }) {
+            return Err("media_game_protected");
+        }
+        let owner = self.tts.music_generation();
+        match action {
+            MediaAction::NowPlaying => {
+                let title = autoplay::display_credit(&track.title, &track.artist);
+                let phase = if track.paused { "已暂停" } else { "正在播放" };
+                Ok(Some(format!("{phase}《{title}》。")))
+            }
+            MediaAction::Pause => Ok(self.tts.pause_music().then(|| "已暂停内置音乐。".into())),
+            MediaAction::Play => Ok(self.tts.resume_music().then(|| "已继续播放内置音乐。".into())),
+            MediaAction::TogglePlayPause => {
+                if track.paused {
+                    Ok(self.tts.resume_music().then(|| "已继续播放内置音乐。".into()))
+                } else {
+                    Ok(self.tts.pause_music().then(|| "已暂停内置音乐。".into()))
+                }
+            }
+            MediaAction::Stop => {
+                self.stop_local_music();
+                Ok(Some("已停止内置音乐。".into()))
+            }
+            MediaAction::Next | MediaAction::Previous => {
+                let tone = state.persona_config.tone.clone();
+                let dirs = self.synthetic.then(|| self.synthetic_song_dirs.clone());
+                drop(state);
+                let next = tokio::task::spawn_blocking(move || {
+                    crate::audio::songs::adjacent_local_song(
+                        dirs.as_deref(), &track.id, action == MediaAction::Previous, &tone,
+                    )
+                }).await.ok().flatten();
+                let Some(next) = next else { return Ok(Some("本地歌单没有可切换的曲目。".into())) };
+                let title = autoplay::display_credit(&next.title, &next.artist);
+                match self.play_local_song_if_current(next, |state| {
+                    if self.tts.music_generation() != owner || !self.media_request_current(generation, None)
+                        || !state.advanced_settings.media_control.enabled { return false; }
+                    self.music_search_revision.fetch_add(1, Ordering::SeqCst);
+                    self.active_music_search.store(0, Ordering::SeqCst);
+                    true
+                }).await {
+                    Some(true) => Ok(Some(format!("已切到《{title}》。"))),
+                    Some(false) => Ok(Some(format!("未能播放《{title}》。"))),
+                    None => Err("media_cancelled"),
+                }
+            }
+        }
+    }
+
     fn musicdl_song_dir(&self) -> Result<std::path::PathBuf, &'static str> {
         if self.synthetic {
             self.synthetic_song_dirs

@@ -60,6 +60,7 @@ pub struct SongEntry {
 pub struct ResolvedLocalSong {
     pub id: String,
     pub title: String,
+    pub artist: String,
     pub path: PathBuf,
     pub is_wav: bool,
     pub intro_line: String,
@@ -417,6 +418,34 @@ pub(crate) fn resolve_local_song_by_id_in_dirs(
     None
 }
 
+pub(crate) fn adjacent_local_song(
+    dirs: Option<&[PathBuf]>, current_id: &str, backwards: bool, tone: &PersonaTone,
+) -> Option<ResolvedLocalSong> {
+    let native_dirs;
+    let dirs = match dirs {
+        Some(dirs) => dirs,
+        None => {
+            native_dirs = candidate_song_dirs();
+            &native_dirs
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut tracks = Vec::new();
+    for dir in dirs {
+        for entry in library_entries(dir).unwrap_or_default() {
+            if let Some((path, wav)) = resolve_entry_audio_in_dir(dir, &entry, tone) {
+                if seen.insert(entry.id.to_lowercase()) {
+                    tracks.push(to_resolved_song(&entry, path, wav, false));
+                }
+            }
+        }
+    }
+    let index = tracks.iter().position(|track| track.id == current_id)?;
+    let len = tracks.len();
+    let next = if backwards { (index + len - 1) % len } else { (index + 1) % len };
+    tracks.into_iter().nth(next)
+}
+
 pub fn ensure_default_song_dir_and_template() -> Result<(PathBuf, bool), String> {
     let dir = default_user_song_dir().ok_or("无法定位本地歌单目录")?;
     ensure_song_dir_and_template_in(&dir)
@@ -597,6 +626,9 @@ fn to_resolved_song(entry: &SongEntry, path: PathBuf, is_wav: bool, passive: boo
     ResolvedLocalSong {
         id: entry.id.clone(),
         title: entry.title.clone(),
+        artist: entry.aliases.iter().filter_map(|alias| alias.split_once(" - "))
+            .find(|(title, _)| *title == entry.title)
+            .map_or_else(String::new, |(_, artist)| artist.to_owned()),
         path,
         is_wav,
         intro_line,

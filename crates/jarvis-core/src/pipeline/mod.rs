@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex, RwLock, broadcast, watch};
+use tokio::sync::{Mutex, Notify, RwLock, broadcast, watch};
 use tracing::{info, warn};
 
 use crate::audio::asr::AsrSession;
@@ -96,6 +96,7 @@ pub struct JarvisRuntime {
     last_save_mtime: Arc<Mutex<Option<SystemTime>>>,
     speech_generation: Arc<AtomicU64>,
     qa_in_flight: Arc<AtomicBool>,
+    qa_idle: Arc<Notify>,
     qa_interrupts: watch::Sender<()>,
     prewarm_in_flight: Arc<AtomicBool>,
     watcher_started: Arc<Mutex<bool>>,
@@ -135,6 +136,7 @@ pub struct JarvisRuntime {
     media_backend: Arc<dyn crate::tools::media::MediaBackend>,
     media_gate: Arc<Mutex<()>>,
     music_search_revision: Arc<AtomicU64>,
+    active_music_search: Arc<AtomicU64>,
     musicdl_install_gate: Arc<Mutex<()>>,
     media_notices: Arc<std::sync::Mutex<std::collections::VecDeque<(String, Option<String>)>>>,
     synthetic_song_dirs: Vec<std::path::PathBuf>,
@@ -398,7 +400,7 @@ impl JarvisRuntime {
             hotkey_state,
             hotkey_handle: Arc::new(Mutex::new(None)),
             ducker: Arc::new(Mutex::new(AudioDucker::default())),
-            tts: Arc::new(TtsHandle::new()),
+            tts: Arc::new(TtsHandle::new_with_music(synthetic)),
             rag_index: Arc::new(RwLock::new(rag)),
             tease_engine: Arc::new(Mutex::new(TeaseEngine::default())),
             conversation: Arc::new(Mutex::new(conversation)),
@@ -407,6 +409,7 @@ impl JarvisRuntime {
             last_save_mtime: Arc::new(Mutex::new(None)),
             speech_generation: Arc::new(AtomicU64::new(0)),
             qa_in_flight: Arc::new(AtomicBool::new(false)),
+            qa_idle: Arc::new(Notify::new()),
             qa_interrupts: watch::channel(()).0,
             prewarm_in_flight: Arc::new(AtomicBool::new(false)),
             watcher_started: Arc::new(Mutex::new(false)),
@@ -444,6 +447,7 @@ impl JarvisRuntime {
                 else { Arc::new(crate::tools::media::NativeMediaBackend) },
             media_gate: Arc::new(Mutex::new(())),
             music_search_revision: Arc::new(AtomicU64::new(0)),
+            active_music_search: Arc::new(AtomicU64::new(0)),
             musicdl_install_gate: Arc::new(Mutex::new(())),
             media_notices: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             synthetic_song_dirs: Vec::new(),
@@ -657,6 +661,7 @@ impl JarvisRuntime {
                     watch.clear_attempt();
                 }
                 *self.pending_pickup.lock().await = None;
+                self.stop_local_music();
                 self.interrupt_active_speech().await;
                 self.stop_mic_monitor().await;
                 let mut guard = self.state.write().await;
@@ -914,7 +919,7 @@ impl JarvisRuntime {
                 self.state.read().await.clone()
             }
             CoreCommand::InterruptSpeech => {
-                self.interrupt_active_speech().await;
+                self.interrupt_from_hotkey().await;
                 self.state.read().await.clone()
             }
             CoreCommand::PreviewLocalSong { song_id } => {
@@ -928,47 +933,12 @@ impl JarvisRuntime {
                 .flatten();
                 if let Some(song) = song {
                     let title = song.title.clone();
-                    self.yield_proactive_speech_to_player().await;
-                    let speech_gen = self.begin_speaking_with_ducking().await;
-                    self.tts.stop_bgm();
-                    let tts = Arc::clone(&self.tts);
-                    let play_gen = tts.playback_generation();
-                    // Unlike automatic songs, preview must return the actual player result.
-                    // A SAPI fallback (with empty text) cannot count as song playback.
-                    let outcome = tokio::task::spawn_blocking(move || {
-                        tts.play_prepared_audio(crate::audio::PreparedTtsAudio {
-                            path: Some(song.path),
-                            is_wav: song.is_wav,
-                            engine_label: format!("本地真唱曲库({})", song.title),
-                            voice_used: song.id,
-                            persistent: true,
-                            fallback_est_ms: 45_000,
-                            cleaned_text: String::new(),
-                            fallback_reason: None,
-                        }, Some(play_gen))
-                    }).await;
-                    if self.speech_generation.load(Ordering::SeqCst) == speech_gen {
-                        match outcome {
-                            Ok(outcome) if outcome.fallback_reason.is_none()
-                                && outcome.playback_started_at.is_some() => {
-                                self.set_tts_notice(Some(format!("正在试听本地歌曲：{title}"))).await;
-                                let runtime = self.clone();
-                                tokio::spawn(async move {
-                                    speech::sleep_unless_cancelled(
-                                        &runtime.speech_generation, speech_gen,
-                                        (outcome.duration_ms + 300).clamp(1_000, 420_000),
-                                    ).await;
-                                    runtime.finish_speaking_if_current(speech_gen).await;
-                                });
-                            }
-                            _ => {
-                                self.set_tts_notice(Some(format!(
-                                    "无法试听 {title}：音频播放失败，文件可能已移除、损坏或格式不受支持，请刷新歌单。"
-                                ))).await;
-                                self.finish_speaking_if_current(speech_gen).await;
-                            }
-                        }
-                    }
+                    let notice = if self.play_local_song_with_ducking(song).await {
+                        format!("正在试听本地歌曲：{title}")
+                    } else {
+                        format!("无法试听 {title}：请检查音频文件、输出设备和游戏保护状态。")
+                    };
+                    self.set_tts_notice(Some(notice)).await;
                 } else {
                     self.set_tts_notice(Some(format!(
                         "无法试听 {song_id}：未找到可用的本地 MP3 / WAV 文件，请刷新歌单。"
@@ -997,7 +967,7 @@ impl JarvisRuntime {
                     };
                     command_failure(code, err.to_string())
                 })?;
-                self.cancel_active_reply();
+                let speech_generation = self.cancel_active_reply();
                 let scope = ConversationScope::new(&guard.persona_config.tone, &guard.game_status);
                 guard.recent_qa = memory.restored_records();
                 guard.conversation_revision = memory.revision();
@@ -1019,7 +989,7 @@ impl JarvisRuntime {
                 drop(guard);
                 drop(gate);
                 self.publish_agent_state().await;
-                self.finish_speech_interrupt().await;
+                self.finish_speech_interrupt(speech_generation).await;
                 self.state.read().await.clone()
             }
             CoreCommand::AskTextQuestion {
@@ -1027,9 +997,6 @@ impl JarvisRuntime {
                 include_screenshot,
                 image_base64,
             } => {
-                if self.qa_in_flight.load(Ordering::SeqCst) {
-                    return Err("chat_question_busy");
-                }
                 let attached_image = if let Some(encoded) = image_base64 {
                     let status = self.state.read().await;
                     let api = &status.advanced_settings.api;
@@ -1046,14 +1013,18 @@ impl JarvisRuntime {
                 };
                 let runtime = self.clone();
                 let input_ended_at = Instant::now();
+                let generation = self.cancel_active_reply();
                 tokio::spawn(async move {
+                    runtime.complete_speech_interrupt(generation).await;
+                    if !runtime.wait_for_typed_qa(generation).await { return; }
                     runtime
-                        .execute_qa_pipeline(
+                        .execute_owned_qa_pipeline(
                             question,
                             include_screenshot,
                             attached_image,
                             None,
                             input_ended_at,
+                            Some(generation),
                         )
                         .await;
                 });
@@ -1486,30 +1457,82 @@ impl JarvisRuntime {
         Ok(snapshot)
     }
 
+    async fn wait_for_typed_qa(&self, generation: u64) -> bool {
+        loop {
+            let idle = self.qa_idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.speech_generation.load(Ordering::SeqCst) != generation { return false; }
+            if !self.qa_in_flight.load(Ordering::Acquire) { return true; }
+            idle.await;
+        }
+    }
+
+    async fn interrupt_from_hotkey(&self) {
+        let voice_owned = self.qa_in_flight.load(Ordering::Acquire)
+            || self.mic_flags.suppress_auto_vad.load(Ordering::Acquire);
+        // Cancel the model and speech before any asynchronous lock acquisition.
+        let generation = self.cancel_active_reply();
+        if !voice_owned {
+            let state = self.state.write().await;
+            let speaking = matches!(state.voice_phase, VoicePhase::Speaking | VoicePhase::PreparingSpeech);
+            if !speaking && !self.qa_in_flight.load(Ordering::Acquire)
+                && self.speech_generation.load(Ordering::SeqCst) == generation
+                && self.tts.music_state().is_some() {
+                self.stop_local_music();
+            }
+        }
+        self.complete_speech_interrupt(generation).await;
+    }
+
+    fn stop_local_music(&self) -> bool {
+        self.music_search_revision.fetch_add(1, Ordering::SeqCst);
+        let searching = self.active_music_search.swap(0, Ordering::SeqCst) != 0;
+        let playing = self.tts.music_state().is_some();
+        self.tts.stop_music();
+        searching || playing
+    }
+
+    fn enter_pvp_audio_protection(&self) -> u64 {
+        self.stop_local_music();
+        self.cancel_active_reply()
+    }
+
     async fn interrupt_active_speech(&self) {
-        self.cancel_active_reply();
+        let generation = self.cancel_active_reply();
+        self.complete_speech_interrupt(generation).await;
+    }
+
+    async fn complete_speech_interrupt(&self, generation: u64) {
         // F9 must never queue behind an approval/tool lock. The atomic epoch already
         // fences execution; publication may follow once a contended gate is released.
         let runtime = self.clone();
         tokio::spawn(async move { runtime.expire_mcp_approval().await; });
-        self.finish_speech_interrupt().await;
+        self.finish_speech_interrupt(generation).await;
     }
 
-    fn cancel_active_reply(&self) {
+    fn cancel_active_reply(&self) -> u64 {
         self.mcp_interrupt_epoch.fetch_add(1, Ordering::SeqCst);
-        self.speech_generation.fetch_add(1, Ordering::SeqCst);
+        let generation = self.speech_generation.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         self.proactive_speech_generation.store(0, Ordering::Release);
         self.mic_flags
             .suppress_auto_vad
             .store(false, Ordering::Relaxed);
         self.tts.stop_now();
+        self.tts.set_music_volume(1.0);
         self.qa_interrupts.send_replace(());
+        generation
     }
 
-    async fn finish_speech_interrupt(&self) {
-        self.ducker.lock().await.restore();
+    async fn finish_speech_interrupt(&self, generation: u64) {
+        {
+            let mut ducker = self.ducker.lock().await;
+            if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
+            ducker.restore();
+        }
 
         let mut guard = self.state.write().await;
+        if self.speech_generation.load(Ordering::SeqCst) != generation { return; }
         guard.voice_phase = if guard.running {
             VoicePhase::Listening
         } else {

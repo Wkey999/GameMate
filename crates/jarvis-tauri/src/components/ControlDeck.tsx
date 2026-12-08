@@ -465,7 +465,7 @@ export function ControlDeck({
 
   async function submitQuickQuestion() {
     const trimmed = quickQuestion.trim();
-    if ((!trimmed && !chatImage) || submittingQuestion.current || topicSwitchPending || status.voice_phase === 'retrieving') return;
+    if ((!trimmed && !chatImage) || submittingQuestion.current || topicSwitchPending) return;
     submittingQuestion.current = true;
     setSubmittingQuestion(true);
     setChatImageError(null);
@@ -1338,7 +1338,7 @@ export function ControlDeck({
                           <Button
                             variant="primary"
                             label={!isEldenRingAttached || chatImage ? '发送' : '抓帧提问'}
-                            isDisabled={(!quickQuestion.trim() && !chatImage) || topicSwitchPending || status.voice_phase === 'retrieving'}
+                            isDisabled={(!quickQuestion.trim() && !chatImage) || topicSwitchPending}
                             isLoading={isSubmittingQuestion}
                             onClick={submitQuickQuestion}
                           />

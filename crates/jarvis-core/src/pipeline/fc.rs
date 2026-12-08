@@ -697,7 +697,14 @@ impl JarvisRuntime {
         if !self.fc_fence_valid(fence).await {
             return FcDispatch::Cancelled;
         }
-        if explicit_action_veto(original) {
+        let stop_command = crate::tools::intent::strip_leading(
+            original.trim_end_matches(['。', '！', '!', '?', '？']),
+            &[crate::tools::intent::COURTESY, &["可以", "能"]].concat(),
+        );
+        let stop_command = ["好吗", "吗", "吧"].iter()
+            .find_map(|suffix| stop_command.strip_suffix(suffix)).unwrap_or(stop_command);
+        let stopping_music = crate::tools::media::is_music_stop_command(stop_command);
+        if explicit_action_veto(original) && !stopping_music {
             return FcDispatch::Invalid;
         }
         let settings = self.state.read().await.advanced_settings.clone();
@@ -711,11 +718,18 @@ impl JarvisRuntime {
         let mut legal = None;
         for proposal in calls.iter().filter(|p| ids.insert(&p.id)) {
             if let Some(call) = first_legal_call(std::slice::from_ref(proposal), &allowed) { legal = Some(call); break; }
-            if let Some(candidate) = self.mcp.candidate(proposal, exposed) { return self.propose_mcp(candidate,fence).await; }
+            if !stopping_music {
+                if let Some(candidate) = self.mcp.candidate(proposal, exposed) {
+                    return self.propose_mcp(candidate, fence).await;
+                }
+            }
         }
         let Some(call) = legal else {
             return FcDispatch::Invalid;
         };
+        if stopping_music && !matches!(&call, BuiltinCall::Control(crate::tools::media::MediaAction::Stop)) {
+            return FcDispatch::Invalid;
+        }
         // A model cannot demote a protected request into a different L0 action.
         let lower = original.to_ascii_lowercase();
         if lower.contains("musicdl") && !matches!(&call, BuiltinCall::Download(_)) {

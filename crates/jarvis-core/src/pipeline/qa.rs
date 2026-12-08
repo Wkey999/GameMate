@@ -1795,17 +1795,35 @@ impl JarvisRuntime {
         voice_input: Option<(String, u32, u64)>,
         input_ended_at: Instant,
     ) {
+        self.execute_owned_qa_pipeline(
+            raw_question, include_screenshot, attached_image, voice_input, input_ended_at, None,
+        ).await;
+    }
+
+    pub(super) async fn execute_owned_qa_pipeline(
+        &self,
+        raw_question: String,
+        include_screenshot: bool,
+        attached_image: Option<Arc<[u8]>>,
+        voice_input: Option<(String, u32, u64)>,
+        input_ended_at: Instant,
+        typed_generation: Option<u64>,
+    ) {
         crate::voice_timing::VoiceTrace::new(input_ended_at)
             .record(crate::voice_timing::Stage::PipelineEntered);
         *self.last_activity_at.lock().await = Instant::now();
-        if voice_input.is_none() {
-            self.yield_proactive_speech_to_player().await;
+        if voice_input.is_none() && typed_generation.is_none() {
+            let speaking = matches!(self.state.read().await.voice_phase, VoicePhase::Speaking | VoicePhase::PreparingSpeech);
+            if speaking {
+                self.interrupt_active_speech().await;
+            } else {
+                self.yield_proactive_speech_to_player().await;
+            }
         }
         let interrupts = self.qa_interrupts.subscribe();
         let initial_speech_gen = self.speech_generation.load(Ordering::SeqCst);
-        if voice_input
-            .as_ref()
-            .is_some_and(|(_, _, generation)| *generation != initial_speech_gen)
+        if typed_generation.is_some_and(|generation| generation != initial_speech_gen)
+            || voice_input.as_ref().is_some_and(|(_, _, generation)| *generation != initial_speech_gen)
         {
             return;
         }
@@ -2031,7 +2049,7 @@ impl JarvisRuntime {
             warn!("QA pipeline busy; skipping overlapping request");
             return;
         }
-        let _qa_guard = FlagResetGuard(Arc::clone(&self.qa_in_flight));
+        let _qa_guard = QaSlot(self);
         tokio::select! {
             biased;
             _ = interrupts.changed() => {},
@@ -3516,8 +3534,8 @@ impl JarvisRuntime {
             "",
             false,
         );
-        let sentence_tx =
-            self.spawn_streaming_tts_consumer(initial_speech_gen, tts_req, Arc::clone(&timing));
+        let speech_turn = speech::StreamingSpeechTurn::new(initial_speech_gen);
+        let sentence_tx = self.spawn_owned_streaming_tts_consumer(speech_turn.clone(), tts_req, Arc::clone(&timing));
         let sent_sentences = Arc::new(AtomicUsize::new(0));
         let sent_counter = Arc::clone(&sent_sentences);
         let mut snapshot_for_llm = self.state.read().await.clone();
@@ -3609,7 +3627,7 @@ impl JarvisRuntime {
         };
         // General chat/tool QA only; image, game evidence and dedicated lookup paths retain their prompts.
         snapshot_for_llm.conversation_revision = conversation_revision;
-        let fc_fence = fc::FcFence::new(&snapshot_for_llm,initial_speech_gen);
+        let mut fc_fence = fc::FcFence::new(&snapshot_for_llm,initial_speech_gen);
         if !self.fc_fence_valid(&fc_fence).await { return; }
         let fc_specs = if attached_image.is_none() && screenshot_bytes.is_none() && rag_clone.is_empty()
             && web_clone.is_empty() && !game_context_requested && !wuthering_context
@@ -3618,6 +3636,7 @@ impl JarvisRuntime {
         } else { Vec::new() };
         let llm_specs = fc_specs.clone();
         let generation_for_llm = self.speech_generation.clone();
+        let turn_for_llm = speech_turn.clone();
         let qa_res = tokio::task::spawn_blocking(move || {
             let _ = memory_store.mark_used(&memory_ids);
             llm_trace.scope(|| run_multimodal_qa_streaming_with_tools(
@@ -3630,9 +3649,9 @@ impl JarvisRuntime {
                 &snapshot_for_llm,
                 &api_key,
                 &llm_specs,
-                &|| generation_for_llm.load(Ordering::SeqCst) != initial_speech_gen,
+                &|| turn_for_llm.current(&generation_for_llm).is_none(),
                 |sentence| {
-                    if streaming_tx.send(sentence).is_ok() {
+                    if turn_for_llm.claim(&generation_for_llm).is_some() && streaming_tx.send(sentence).is_ok() {
                         sent_counter.fetch_add(1, Ordering::SeqCst);
                     }
                 },
@@ -3642,6 +3661,10 @@ impl JarvisRuntime {
         .map_err(|_| QaRequestError::Transport)
         .and_then(|r| r);
 
+        // The sender claims synchronously before queuing text, so it cannot
+        // change this generation after the model returns.
+        let Some(generation) = speech_turn.current(&self.speech_generation) else { return };
+        fc_fence.generation = generation;
         match qa_res {
             Ok(mut outcome) => {
                 match self.resolve_fc_outcome(&mut outcome,&fc_specs,&cleaned_question,&fc_fence).await {
@@ -3677,6 +3700,7 @@ impl JarvisRuntime {
                         record,
                         &timing,
                         casual_turn,
+                        Some(&fc_fence),
                     )
                     .await
                 {
@@ -3718,7 +3742,7 @@ impl JarvisRuntime {
         record: QaEvidenceRecord,
         timing: &ReplyTiming,
     ) -> bool {
-        self.finish_conversation_turn_with_context(scope, revision, record, timing, false).await
+        self.finish_conversation_turn_with_context(scope, revision, record, timing, false, None).await
     }
 
     async fn finish_conversation_turn_with_context(
@@ -3728,10 +3752,11 @@ impl JarvisRuntime {
         mut record: QaEvidenceRecord,
         timing: &ReplyTiming,
         casual: bool,
+        fence: Option<&fc::FcFence>,
     ) -> bool {
         let mut status = self.state.write().await;
         let mut memory = self.conversation.lock().await;
-        if memory.revision() != revision {
+        if memory.revision() != revision || fence.is_some_and(|f| !self.fc_state_valid(&status, f)) {
             return false;
         }
         let requires_live_context = record.refused
@@ -3843,5 +3868,93 @@ impl JarvisRuntime {
         snapshot.system_activities.sort_by_key(|item| std::cmp::Reverse(item.timestamp_ms));
         snapshot.system_activities.truncate(40);
         let _ = self.events_tx.send(CoreEvent::SystemActivityAdded(item));
+    }
+}
+
+struct QaSlot<'a>(&'a JarvisRuntime);
+
+impl Drop for QaSlot<'_> {
+    fn drop(&mut self) {
+        self.0.qa_in_flight.store(false, Ordering::SeqCst);
+        self.0.qa_idle.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod streaming_turn_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn streaming_chat_first_sentence_keeps_the_turn_and_real_f9_cancels_it() {
+        let runtime = JarvisRuntime::new_synthetic();
+        let temp = crate::tools::tests::fixture_dir();
+        let path = temp.join("conversation-topics.json");
+        *runtime.conversation.lock().await = crate::conversation::ConversationMemory::load(path.clone()).unwrap();
+        let first = "先说第一句话。";
+        let second = "接下来是第二句话。";
+
+        for interrupt in [false, true] {
+            let initial = runtime.speech_generation.load(Ordering::SeqCst);
+            let snapshot = runtime.state.read().await.clone();
+            let mut fence = fc::FcFence::new(&snapshot, initial);
+            let mut turn = speech::StreamingSpeechTurn::new(initial);
+            let (observer, mut spoken) = tokio::sync::mpsc::unbounded_channel();
+            turn.observed = Some(observer);
+            let timing = Arc::new(ReplyTiming::new(Instant::now(), None));
+            let request = runtime.build_tts_request_for_persona("", false, None).await;
+            let sender = runtime.spawn_owned_streaming_tts_consumer(turn.clone(), request, timing.clone());
+            sender.send(first.into()).unwrap();
+            assert_eq!(tokio::time::timeout(Duration::from_secs(2), spoken.recv()).await.unwrap().as_deref(), Some(first));
+            let owned = initial.wrapping_add(1);
+            assert_eq!(turn.current(&runtime.speech_generation), Some(owned));
+            fence.generation = owned;
+
+            if interrupt {
+                runtime.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
+                assert_eq!(turn.current(&runtime.speech_generation), None);
+                assert_eq!(turn.claim(&runtime.speech_generation), None);
+                sender.send(second.into()).unwrap();
+                drop(sender);
+                // Close the test observer held by the producer's ownership handle too.
+                drop(turn);
+                assert_eq!(tokio::time::timeout(Duration::from_secs(1), spoken.recv()).await.unwrap(), None);
+            } else {
+                // Use the same ownership checks as the blocking model callback.
+                assert_eq!(turn.claim(&runtime.speech_generation), Some(owned));
+                sender.send(second.into()).unwrap();
+                assert_eq!(tokio::time::timeout(Duration::from_secs(1), spoken.recv()).await.unwrap().as_deref(), Some(second));
+                drop(sender);
+            }
+
+            let question = if interrupt { "这轮会被打断" } else { "说两句话吧" };
+            let answer = format!("{first}{second}");
+            let mut outcome = crate::brain::QaOutcome {
+                answer: answer.clone(), first_token_ms: 12, refused: false,
+                tool_calls: Vec::new(), tool_calls_present: false,
+            };
+            let disposition = runtime.resolve_fc_outcome(&mut outcome, &[], question, &fence).await;
+            assert_eq!(disposition, if interrupt { fc::FcReply::Cancelled } else { fc::FcReply::Text });
+            let record = QaEvidenceRecord {
+                id: timing.id.clone(), timestamp_ms: now_epoch_ms(),
+                question: question.into(), answer: outcome.answer,
+                screenshot_thumb_path: None, evidence_sources: vec![],
+                first_token_ms: 12, refused: false, failure: None,
+                news_references: vec![], persona_tone: Some(snapshot.persona_config.tone.clone()),
+                latency: None,
+            };
+            let scope = ConversationScope::new(&snapshot.persona_config.tone, &snapshot.game_status);
+            let saved = runtime.finish_conversation_turn_with_context(
+                scope, snapshot.conversation_revision, record, &timing, true, Some(&fence),
+            ).await;
+            assert_eq!(saved, !interrupt);
+            let chat = &runtime.state.read().await.recent_qa;
+            assert_eq!(chat.len(), 1);
+            assert_eq!(chat[0].answer, answer);
+            let persisted = crate::conversation::ConversationMemory::load(path.clone()).unwrap().restored_records();
+            assert_eq!(persisted.len(), 1);
+            assert_eq!(persisted[0].question, "说两句话吧");
+            assert_eq!(persisted[0].answer, answer);
+        }
+        std::fs::remove_dir_all(temp).unwrap();
     }
 }

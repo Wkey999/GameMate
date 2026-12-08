@@ -20,6 +20,7 @@ pub enum MediaPlatform {
 pub enum MediaAction {
     Play,
     Pause,
+    Stop,
     TogglePlayPause,
     Next,
     Previous,
@@ -97,6 +98,10 @@ pub trait MediaBackend: Send + Sync {
     fn launch_musicdl(&self, _exe: &Path, _query: &str, _dir: &Path) -> Result<(), &'static str> {
         Err("musicdl_not_installed")
     }
+}
+
+pub(crate) fn is_music_stop_command(text: &str) -> bool {
+    matches!(text, "停止播放" | "停止音乐" | "别放歌了" | "关掉音乐" | "关闭音乐" | "取消放歌")
 }
 
 pub(crate) fn is_music_refetch_request(text: &str) -> bool {
@@ -568,6 +573,12 @@ mod native {
             let operation = match action {
                 MediaAction::Play => session.TryPlayAsync(),
                 MediaAction::Pause => session.TryPauseAsync(),
+                MediaAction::Stop => {
+                    if session.TryStopAsync().and_then(|op| op.join()).unwrap_or(false) {
+                        return Ok(());
+                    }
+                    session.TryPauseAsync()
+                }
                 MediaAction::TogglePlayPause => session.TryTogglePlayPauseAsync(),
                 MediaAction::Next => session.TrySkipNextAsync(),
                 MediaAction::Previous => session.TrySkipPreviousAsync(),

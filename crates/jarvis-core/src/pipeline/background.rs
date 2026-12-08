@@ -23,7 +23,7 @@ impl JarvisRuntime {
                     move || {
                         let rt = rt.clone();
                         tokio_handle.spawn(async move {
-                            rt.interrupt_active_speech().await;
+                            rt.interrupt_from_hotkey().await;
                         });
                     },
                 ) {
@@ -92,8 +92,12 @@ impl JarvisRuntime {
                     let diag_changed = guard.hdr_tonemap_active != hdr_now
                         || guard.coop_voice_active != proc_snap.coop_voice_active;
 
+                    let mut pvp_interrupt = None;
                     if game_changed {
                         guard.game_status = proc_snap.game_status.clone();
+                        if !allow_save_probe {
+                            pvp_interrupt = Some(runtime.enter_pvp_audio_protection());
+                        }
                         if active_gid_for_save.as_deref() != Some("elden_ring") {
                             guard.live_telemetry = None;
                         }
@@ -114,6 +118,9 @@ impl JarvisRuntime {
                         runtime.emit_diagnostics(&guard);
                     }
                     drop(guard);
+                    if let Some(generation) = pvp_interrupt {
+                        runtime.finish_speech_interrupt(generation).await;
+                    }
                     if game_changed {
                         runtime.clear_frame_buffer();
                         {
@@ -519,31 +526,37 @@ impl JarvisRuntime {
             .ok()
             .flatten()
             {
+                let title = song.title.clone();
                 let intro = if song.intro_line.trim().is_empty() {
                     "又回赐福了……来，跑图配乐安排上！（随时喊停或按 F9 打断）".to_string()
                 } else {
                     song.intro_line.clone()
                 };
-                self.push_qa_record(QaEvidenceRecord {
-                    id: format!("song-death-{}", now_epoch_ms()),
-                    timestamp_ms: now_epoch_ms(),
-                    question: format!("（第 {next_death_count} 次阵亡触发跑图彩蛋曲）"),
-                    answer: intro,
-                    screenshot_thumb_path: None,
-                    evidence_sources: vec![
-                        "Level 1 本地阵亡检测".to_string(),
-                        format!("彩蛋曲:{}", song.title),
-                    ],
-                    first_token_ms: 0,
-                    refused: false,
-                    failure: None,
-                    news_references: Vec::new(),
-                    persona_tone: Some(tone),
-                    latency: None,
-                })
-                .await;
-                self.play_local_song_with_ducking(song).await;
-                return;
+                let started = self.play_local_song_if_current(song, |_| {
+                    self.active_music_search.load(Ordering::Acquire) == 0
+                        && self.tts.music_state().is_none()
+                }).await == Some(true);
+                if started {
+                    self.push_qa_record(QaEvidenceRecord {
+                        id: format!("song-death-{}", now_epoch_ms()),
+                        timestamp_ms: now_epoch_ms(),
+                        question: format!("（第 {next_death_count} 次阵亡触发跑图彩蛋曲）"),
+                        answer: intro,
+                        screenshot_thumb_path: None,
+                        evidence_sources: vec![
+                            "Level 1 本地阵亡检测".to_string(),
+                            format!("彩蛋曲:{title}"),
+                        ],
+                        first_token_ms: 0,
+                        refused: false,
+                        failure: None,
+                        news_references: Vec::new(),
+                        persona_tone: Some(tone),
+                        latency: None,
+                    })
+                    .await;
+                    return;
+                }
             }
         }
 

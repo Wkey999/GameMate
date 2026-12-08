@@ -41,8 +41,8 @@ pub fn builtin_tool_specs(
     if settings.media_control.enabled {
         add(
             "media_control",
-            "Control the current system media session on explicit request.",
-            json!({"action":{"type":"string","enum":["play","pause","next","previous","now_playing"]}}),
+            "Control the current GameMate or system music on explicit request.",
+            json!({"action":{"type":"string","enum":["play","pause","stop","next","previous","now_playing"]}}),
             json!(["action"]),
             ApprovalLevel::L0,
         );
@@ -110,6 +110,7 @@ struct ControlArgs {
 enum Control {
     Play,
     Pause,
+    Stop,
     Next,
     Previous,
     NowPlaying,
@@ -188,6 +189,7 @@ pub(crate) fn parse_call(call: &ToolCall) -> Option<BuiltinCall> {
             match serde_json::from_str::<ControlArgs>(raw).ok()?.action {
                 Control::Play => MediaAction::Play,
                 Control::Pause => MediaAction::Pause,
+                Control::Stop => MediaAction::Stop,
                 Control::Next => MediaAction::Next,
                 Control::Previous => MediaAction::Previous,
                 Control::NowPlaying => MediaAction::NowPlaying,

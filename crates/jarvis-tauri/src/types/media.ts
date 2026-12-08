@@ -1,5 +1,5 @@
 export type MediaPlatform = 'auto' | 'netease' | 'qq_music' | 'spotify';
-export type MediaAction = 'play' | 'pause' | 'toggle_play_pause' | 'next' | 'previous' | 'now_playing';
+export type MediaAction = 'play' | 'pause' | 'stop' | 'toggle_play_pause' | 'next' | 'previous' | 'now_playing';
 export interface MediaControlConfig {
   enabled: boolean;
   preferred_player: MediaPlatform;

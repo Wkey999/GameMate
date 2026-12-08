@@ -100,7 +100,7 @@ impl ConversationMemory {
         })
     }
 
-    fn load(path: PathBuf) -> io::Result<Self> {
+    pub(crate) fn load(path: PathBuf) -> io::Result<Self> {
         let store = read_topics(&path)?;
         Ok(Self {
             turns: store.turns,

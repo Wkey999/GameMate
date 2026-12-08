@@ -213,11 +213,14 @@ fn media_imperatives_and_explicit_queries_only() {
                 "暂停音乐",
                 "暂停播放",
                 "暂停一下音乐",
-                "别放歌了",
                 "停一下歌",
                 "音乐暂停",
             ],
             MediaAction::Pause,
+        ),
+        (
+            vec!["停止播放", "停止音乐", "别放歌了", "关掉音乐", "关闭音乐", "取消放歌"],
+            MediaAction::Stop,
         ),
         (
             vec!["继续播放", "恢复播放", "继续放歌", "音乐继续", "播放音乐"],
@@ -552,9 +555,11 @@ async fn media_local_catalog_wins_over_external_search_without_sound_or_user_fil
     assert!(fake.calls.lock().unwrap().is_empty());
     assert!(rt.state.read().await.recent_qa[0].id.starts_with("song-"));
     assert!(!rt.memory_loaded.load(Ordering::SeqCst));
-    // Transport resume must remain SMTC even when the generic local playlist exists.
-    rt.execute_qa_pipeline("播放音乐".into(), false, None, None, Instant::now())
-        .await;
+    // Active local playback owns transport. Once stopped, the same command uses SMTC.
+    rt.execute_qa_pipeline("播放音乐".into(), false, None, None, Instant::now()).await;
+    assert!(fake.calls.lock().unwrap().is_empty());
+    rt.handle_media_utterance("停止播放").await;
+    rt.execute_qa_pipeline("播放音乐".into(), false, None, None, Instant::now()).await;
     assert!(fake.calls.lock().unwrap().iter().any(|c| c == "Play"));
     // Agent delegation must win even when its task mentions a real local catalog title.
     *rt.agent_registry.write().await = crate::tools::tests::registry();
@@ -1340,14 +1345,14 @@ async fn media_autoplay_failure_falls_back_only_outside_protected_game() {
 }
 
 #[tokio::test]
-async fn media_autoplay_f9_and_pvp_prevent_fetch_completion_or_fallback() {
+async fn media_autoplay_explicit_stop_and_pvp_prevent_fetch_completion_or_fallback() {
     let (rt, backend, dir) = fixture_autoplay("wait").await;
     let running = rt.clone();
     let search = tokio::spawn(async move { request_autoplay(&running).await; });
     tokio::time::timeout(Duration::from_secs(2), async {
         while backend.fetches.load(Ordering::Acquire) == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
     }).await.unwrap();
-    rt.interrupt_active_speech().await;
+    rt.run_media_request(MediaRequest::Control(MediaAction::Stop), "停止播放").await;
     search.await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while !backend.observed_cancel.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(5)).await; }
@@ -1376,8 +1381,10 @@ async fn media_chat_autoplay_updates_the_progress_bubble_without_speaking_over_m
     assert_eq!(pending.question, "放一首梨花香");
     assert!(pending.answer.contains("正在帮你找"));
     assert_eq!(rt.state.read().await.recent_qa.len(), 1);
+    rt.interrupt_active_speech().await;
     backend.release.store(true, Ordering::Release);
     search.await.unwrap();
+    assert!(rt.tts.music_state().is_some());
 
     let completed = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -1410,7 +1417,7 @@ async fn media_chat_autoplay_reports_fallback_and_cancel_without_duplicates() {
             }
         }).await.unwrap();
         if mode == "wait" {
-            rt.interrupt_active_speech().await;
+            rt.run_media_request(MediaRequest::Control(MediaAction::Stop), "停止播放").await;
         }
         search.await.unwrap();
         let state = rt.state.read().await;
@@ -1425,4 +1432,110 @@ async fn media_chat_autoplay_reports_fallback_and_cancel_without_duplicates() {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[tokio::test]
+async fn media_local_music_is_independent_and_f9_prefers_dialogue() {
+    let (rt, backend, dir) = fixture_autoplay("").await;
+    rt.state.write().await.running = true;
+    rt.reset_to_listening().await;
+    let initial = rt.speech_generation.load(Ordering::SeqCst);
+    request_autoplay(&rt).await;
+    let music = rt.tts.music_state().unwrap();
+    assert_eq!(music.artist, "歌手");
+    assert_eq!(rt.speech_generation.load(Ordering::SeqCst), initial);
+    assert_eq!(rt.state.read().await.voice_phase, VoicePhase::Listening);
+    assert!(!rt.mic_flags.suppress_auto_vad.load(Ordering::Relaxed));
+
+    let speech = rt.begin_speaking_with_ducking().await;
+    assert_eq!(rt.tts.music_volume(), 0.20);
+    assert!(rt.mic_flags.suppress_auto_vad.load(Ordering::Relaxed));
+    rt.finish_speaking_if_current(speech).await;
+    assert_eq!(rt.tts.music_volume(), 1.0);
+    assert_eq!(rt.tts.music_state().unwrap(), music);
+
+    rt.begin_speaking_with_ducking().await;
+    let owner = rt.clone();
+    let previous = tokio::spawn(async move {
+        owner.run_interruptible_qa(owner.qa_interrupts.subscribe(), std::future::pending()).await;
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !rt.qa_in_flight.load(Ordering::Acquire) { tokio::task::yield_now().await; }
+    }).await.unwrap();
+    rt.handle_command(CoreCommand::AskTextQuestion {
+        question: "现在放的什么歌".into(), include_screenshot: false, image_base64: None,
+    }).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), previous).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while rt.state.read().await.recent_qa.is_empty() { tokio::task::yield_now().await; }
+    }).await.unwrap();
+    assert_eq!(rt.state.read().await.recent_qa[0].question, "现在放的什么歌");
+    assert_eq!(rt.tts.music_state().unwrap(), music);
+    assert_eq!(rt.tts.music_volume(), 1.0);
+
+    rt.begin_speaking_with_ducking().await;
+    rt.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
+    assert_eq!(rt.tts.music_state().unwrap(), music);
+    assert_eq!(rt.tts.music_volume(), 1.0);
+    rt.qa_in_flight.store(true, Ordering::Release);
+    rt.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
+    rt.qa_in_flight.store(false, Ordering::Release);
+    assert_eq!(rt.tts.music_state().unwrap(), music);
+
+    assert!(rt.tts.pause_music());
+    rt.handle_command(CoreCommand::InterruptSpeech).await.unwrap();
+    assert!(rt.tts.music_state().is_none());
+    assert!(backend.calls.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn media_controls_local_track_before_smtc_and_cycles_in_both_directions() {
+    let (rt, fake) = fixture();
+    let dir = crate::tools::tests::fixture_dir();
+    let mut rt = rt;
+    rt.synthetic_song_dirs = vec![dir.clone()];
+    std::fs::write(dir.join("one.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("two.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("songs.json"), r#"{"songs":[
+        {"id":"one","title":"第一首","aliases":["第一首 - 歌手"],"default_file":"one.wav"},
+        {"id":"two","title":"第二首","default_file":"two.wav"}
+    ]}"#).unwrap();
+    let song = crate::audio::songs::resolve_local_song_by_id_in_dirs(
+        &[dir.clone()], "one", &PersonaTone::PureTool,
+    ).unwrap();
+    assert!(rt.play_local_song_with_ducking(song).await);
+
+    rt.execute_qa_pipeline("现在放的什么歌？".into(), false, None, None, Instant::now()).await;
+    assert!(rt.state.read().await.recent_qa[0].answer.contains("第一首 - 歌手"));
+    let owner = rt.tts.music_generation();
+    assert!(rt.handle_media_utterance("暂停播放").await);
+    assert!(rt.tts.music_state().unwrap().paused);
+    assert!(rt.handle_media_utterance("继续播放").await);
+    assert!(!rt.tts.music_state().unwrap().paused);
+    assert_eq!(rt.tts.music_generation(), owner);
+
+    for (command, id) in [("上一首", "two"), ("下一首", "one"), ("下一首", "two"), ("上一首", "one")] {
+        assert!(rt.handle_media_utterance(command).await);
+        assert_eq!(rt.tts.music_state().unwrap().id, id);
+    }
+    rt.execute_qa_pipeline("停止播放".into(), false, None, None, Instant::now()).await;
+    assert!(rt.tts.music_state().is_none());
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    rt.handle_media_utterance("暂停播放").await;
+    assert_eq!(fake.calls.lock().unwrap()[0], "Pause");
+
+    let song = crate::audio::songs::resolve_local_song_by_id_in_dirs(
+        &[dir.clone()], "one", &PersonaTone::PureTool,
+    ).unwrap();
+    assert!(rt.play_local_song_with_ducking(song.clone()).await);
+    {
+        let mut state = rt.state.write().await;
+        state.game_status = GameAttachStatus::PausedForPvp { process_name: "fixture.exe".into() };
+        rt.enter_pvp_audio_protection();
+    }
+    assert!(rt.tts.music_state().is_none());
+    assert!(!rt.play_local_song_with_ducking(song).await);
+    std::fs::remove_dir_all(dir).unwrap();
 }

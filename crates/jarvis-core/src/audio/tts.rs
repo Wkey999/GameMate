@@ -11,7 +11,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -91,6 +91,7 @@ enum PlayerMsg {
         volume: u16,
         bgm_gen: u64,
     },
+    PlayMusic { path: PathBuf, generation: u64, state: MusicState, reply: Sender<Result<(), String>> },
     StopBgmFade { bgm_gen: u64 },
     StopBgm,
     StopGeneration { play_gen: u64, reply_tx: Sender<()> },
@@ -98,10 +99,74 @@ enum PlayerMsg {
     Shutdown,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MusicState {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub paused: bool,
+}
+
+struct MusicTrack {
+    state: MusicState,
+    #[cfg(windows)]
+    sink: Option<Arc<rodio::Sink>>,
+}
+
+struct MusicOutput {
+    generation: Arc<AtomicU64>,
+    volume: Arc<AtomicU32>,
+    track: std::sync::Mutex<Option<MusicTrack>>,
+}
+
+impl Default for MusicOutput {
+    fn default() -> Self {
+        Self {
+            generation: Arc::new(AtomicU64::new(0)),
+            volume: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
+            track: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl MusicOutput {
+    fn reserve(&self, expected: Option<u64>) -> Option<u64> {
+        let mut track = self.track.lock().unwrap();
+        let current = self.generation.load(Ordering::Acquire);
+        if expected.is_some_and(|expected| expected != current) { return None; }
+        let next = current.wrapping_add(1);
+        self.generation.store(next, Ordering::Release);
+        #[cfg(windows)]
+        if let Some(sink) = track.as_ref().and_then(|track| track.sink.as_ref()) {
+            sink.stop();
+        }
+        *track = None;
+        Some(next)
+    }
+
+    fn state(&self) -> Option<MusicState> {
+        let mut track = self.track.lock().unwrap();
+        self.remove_finished(&mut track);
+        track.as_ref().map(|track| track.state.clone())
+    }
+
+    #[cfg(windows)]
+    fn remove_finished(&self, track: &mut Option<MusicTrack>) {
+        if track.as_ref().and_then(|track| track.sink.as_ref()).is_some_and(|sink| sink.empty()) {
+            *track = None;
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn remove_finished(&self, _: &mut Option<MusicTrack>) {}
+}
+
 pub struct TtsHandle {
     tx: Sender<PlayerMsg>,
     active_gen: Arc<AtomicU64>,
     bgm_gen: Arc<AtomicU64>,
+    music: Arc<MusicOutput>,
+    synthetic_music: bool,
     join_handle: Option<JoinHandle<()>>,
 }
 
@@ -113,7 +178,13 @@ impl Default for TtsHandle {
 
 impl TtsHandle {
     pub fn new() -> Self {
+        Self::new_with_music(false)
+    }
+
+    pub(crate) fn new_with_music(synthetic_music: bool) -> Self {
         let (tx, rx) = mpsc::channel();
+        let music = Arc::new(MusicOutput::default());
+        let thread_music = music.clone();
         let active_gen = Arc::new(AtomicU64::new(0));
         let thread_gen = Arc::clone(&active_gen);
         let bgm_gen = Arc::new(AtomicU64::new(0));
@@ -121,15 +192,79 @@ impl TtsHandle {
         let join_handle = std::thread::Builder::new()
             .name("jarvis-tts-player".to_string())
             .spawn(move || {
-                run_player_loop(rx, thread_gen, thread_bgm_gen);
+                run_player_loop(rx, thread_gen, thread_bgm_gen, thread_music);
             })
             .ok();
         Self {
             tx,
             active_gen,
             bgm_gen,
+            music,
+            synthetic_music,
             join_handle,
         }
+    }
+
+    /// Reserve a new track immediately, independently of TTS and ambient audio.
+    pub(crate) fn reserve_music(&self) -> u64 {
+        self.music.reserve(None).expect("an unconditional music reservation cannot fail")
+    }
+
+    pub(crate) fn music_generation(&self) -> u64 {
+        self.music.generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn play_music(&self, path: PathBuf, generation: u64, state: MusicState) -> Result<(), String> {
+        if self.synthetic_music {
+            let mut track = self.music.track.lock().unwrap();
+            if self.music_generation() != generation { return Err("播放已取消".into()); }
+            *track = Some(MusicTrack {
+                state,
+                #[cfg(windows)]
+                sink: None,
+            });
+            return Ok(());
+        }
+
+        let (reply, result) = mpsc::channel();
+        self.tx.send(PlayerMsg::PlayMusic { path, generation, state, reply })
+            .map_err(|_| "音频播放线程不可用".to_owned())?;
+        match result.recv_timeout(Duration::from_secs(4)) {
+            Ok(result) => result,
+            Err(_) => {
+                self.music.reserve(Some(generation));
+                Err("音乐启动超时".into())
+            }
+        }
+    }
+
+    pub(crate) fn music_state(&self) -> Option<MusicState> { self.music.state() }
+
+    pub(crate) fn stop_music(&self) { self.music.reserve(None); }
+
+    pub(crate) fn pause_music(&self) -> bool { self.set_music_paused(true) }
+
+    pub(crate) fn resume_music(&self) -> bool { self.set_music_paused(false) }
+
+    fn set_music_paused(&self, paused: bool) -> bool {
+        let mut track = self.music.track.lock().unwrap();
+        self.music.remove_finished(&mut track);
+        let Some(track) = track.as_mut() else { return false };
+        track.state.paused = paused;
+        #[cfg(windows)]
+        if let Some(sink) = &track.sink {
+            if paused { sink.pause(); } else { sink.play(); }
+        }
+        true
+    }
+
+    pub(crate) fn set_music_volume(&self, gain: f32) {
+        self.music.volume.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn music_volume(&self) -> f32 {
+        f32::from_bits(self.music.volume.load(Ordering::Acquire))
     }
 
     pub fn speak(&self, text: &str) {
@@ -1864,7 +1999,7 @@ struct BgmFade {
 }
 
 #[cfg(windows)]
-fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bgm_gen: Arc<AtomicU64>) {
+fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bgm_gen: Arc<AtomicU64>, music: Arc<MusicOutput>) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
@@ -1897,6 +2032,8 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
         loop {
             let received = if fade.is_some() {
                 rx.recv_timeout(Duration::from_millis(4))
+            } else if music.state().is_some() {
+                rx.recv_timeout(Duration::from_millis(100))
             } else {
                 rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
             };
@@ -1923,6 +2060,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                     }
                 }
             }
+            if playback.music_device_failed() && music.state().is_some() { music.reserve(None); }
             let Some(msg) = msg else { continue; };
             match msg {
                 PlayerMsg::PlayFile {
@@ -1972,6 +2110,19 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                         Err(error) => warn!(%error, "BGM playback failed"),
                     }
                 }
+                PlayerMsg::PlayMusic { path, generation, state, reply } => {
+                    let result = playback.play_music(&path, &music.generation, generation, &music.volume)
+                        .and_then(|sink| {
+                            let mut track = music.track.lock().unwrap();
+                            if music.generation.load(Ordering::Acquire) != generation {
+                                sink.stop();
+                                return Err("播放已取消".into());
+                            }
+                            *track = Some(MusicTrack { state, sink: Some(sink) });
+                            Ok(())
+                        });
+                    let _ = reply.send(result);
+                }
                 PlayerMsg::StopBgmFade { bgm_gen: expected } => {
                     if bgm_gen.load(Ordering::SeqCst) == expected {
                         fade = Some(BgmFade {
@@ -2017,12 +2168,15 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
 }
 
 #[cfg(not(windows))]
-fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _bgm_gen: Arc<AtomicU64>) {
+fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _bgm_gen: Arc<AtomicU64>, _music: Arc<MusicOutput>) {
     while let Ok(msg) = rx.recv() {
         match msg {
             PlayerMsg::StopGeneration { reply_tx, .. } => { let _ = reply_tx.send(()); }
             PlayerMsg::PlayFile { reply_tx, .. } => {
                 let _ = reply_tx.send(Err("Audio playback is only implemented on Windows".to_string()));
+            }
+            PlayerMsg::PlayMusic { reply, .. } => {
+                let _ = reply.send(Err("Audio playback is only implemented on Windows".into()));
             }
             PlayerMsg::Shutdown => break,
             _ => {}
@@ -2033,6 +2187,26 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, _active_gen: Arc<AtomicU64>, _
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[cfg(windows)]
+    #[test]
+    fn audio_music_sink_completion_clears_track_and_resume_stays_idle() {
+        let tts = TtsHandle::new_with_music(true);
+        let generation = tts.reserve_music();
+        let (sink, mut render) = rodio::Sink::new();
+        sink.append(rodio::buffer::SamplesBuffer::new(1, 8_000, vec![0.1; 32]));
+        *tts.music.track.lock().unwrap() = Some(MusicTrack {
+            state: MusicState { id: "id".into(), title: "短曲".into(), artist: String::new(), paused: false },
+            sink: Some(Arc::new(sink)),
+        });
+        assert!(tts.music_state().is_some());
+        assert_eq!(tts.music_generation(), generation);
+        assert!(render.by_ref().take(1_024).any(|sample| sample != 0.0));
+        for _ in 0..1_024 { let _ = render.next(); }
+        assert!(tts.music_state().is_none());
+        assert!(!tts.resume_music());
+    }
 
     #[test]
     fn optional_feedback_cold_synthesis_persists_once_and_next_request_hits_cache() {
@@ -2093,7 +2267,8 @@ mod tests {
     fn owned_feedback_cancellation_invalidates_late_play_without_taking_a_new_owner() {
         let (tx, rx) = mpsc::channel();
         let tts = TtsHandle { tx, active_gen: Arc::new(AtomicU64::new(0)),
-            bgm_gen: Arc::new(AtomicU64::new(0)), join_handle: None };
+            bgm_gen: Arc::new(AtomicU64::new(0)), music: Arc::default(),
+            synthetic_music: false, join_handle: None };
         let filler = tts.claim_playback(0).unwrap();
         assert!(tts.claim_playback(0).is_none());
         let _ = tts.stop_generation(filler);
@@ -2642,6 +2817,8 @@ mod tests {
                 tx,
                 active_gen: Arc::new(AtomicU64::new(0)),
                 bgm_gen: Arc::new(AtomicU64::new(0)),
+                music: Arc::default(),
+                synthetic_music: false,
                 join_handle: None,
             };
             let player = std::thread::spawn(move || {

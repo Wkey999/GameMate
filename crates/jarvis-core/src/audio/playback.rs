@@ -6,7 +6,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     time::{Duration, Instant},
@@ -18,6 +18,7 @@ pub(super) type PlaybackStart = (u64, Receiver<Instant>);
 pub(super) struct FilePlayback {
     main: Option<Sink>,
     bgm: Option<Sink>,
+    music: Option<Arc<Sink>>,
     stream: Option<OutputStream>,
     stream_failed: Arc<AtomicBool>,
 }
@@ -27,6 +28,7 @@ impl FilePlayback {
         if self.stream_failed.swap(false, Ordering::AcqRel) {
             self.stop_main();
             self.stop_bgm();
+            if let Some(sink) = self.music.take() { sink.stop(); }
             self.stream = None;
         }
         if self.stream.is_none() {
@@ -76,6 +78,23 @@ impl FilePlayback {
         Ok((len_ms, first_sample))
     }
 
+    pub(super) fn play_music(
+        &mut self, path: &Path, generation: &Arc<AtomicU64>, expected: u64, volume: &Arc<AtomicU32>,
+    ) -> Result<Arc<Sink>, String> {
+        if generation.load(Ordering::Acquire) != expected { return Err("播放已取消".into()); }
+        let source = open_decoder(path)?;
+        let sink = Arc::new(Sink::connect_new(self.stream()?.mixer()));
+        if generation.load(Ordering::Acquire) != expected { return Err("播放已取消".into()); }
+        let source = OwnedSource::new(source, generation, expected, None);
+        sink.append(MusicGain::new(source, volume.clone()));
+        if let Some(old) = self.music.replace(sink.clone()) { old.stop(); }
+        Ok(sink)
+    }
+
+    pub(super) fn music_device_failed(&self) -> bool {
+        self.stream_failed.load(Ordering::Acquire)
+    }
+
     pub(super) fn play_bgm(
         &mut self,
         path: &Path,
@@ -117,6 +136,40 @@ impl FilePlayback {
             sink.stop();
         }
     }
+}
+
+// Ramp on the rendering thread so phase changes do not wait for the player queue.
+struct MusicGain<S> {
+    inner: S,
+    target: Arc<AtomicU32>,
+    gain: f32,
+    step: f32,
+}
+
+impl<S: Source> MusicGain<S> {
+    fn new(inner: S, target: Arc<AtomicU32>) -> Self {
+        let gain = f32::from_bits(target.load(Ordering::Acquire));
+        let step = 1.0 / (0.04 * inner.sample_rate() as f32 * f32::from(inner.channels())).max(1.0);
+        Self { inner, target, gain, step }
+    }
+}
+
+impl<S: Source> Iterator for MusicGain<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let sample = self.inner.next()?;
+        let target = f32::from_bits(self.target.load(Ordering::Relaxed));
+        self.gain += (target - self.gain).clamp(-self.step, self.step);
+        Some(sample * self.gain)
+    }
+}
+
+impl<S: Source> Source for MusicGain<S> {
+    fn current_span_len(&self) -> Option<usize> { self.inner.current_span_len() }
+    fn channels(&self) -> u16 { self.inner.channels() }
+    fn sample_rate(&self) -> u32 { self.inner.sample_rate() }
+    fn total_duration(&self) -> Option<Duration> { self.inner.total_duration() }
 }
 
 fn open_decoder(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
@@ -216,6 +269,21 @@ mod tests {
         let samples: Vec<_> = decoder.take(1_152 * 4).collect();
         assert_eq!(samples.len(), 1_152 * 4);
         assert!(samples.iter().all(|sample| sample.is_finite()));
+    }
+
+
+    #[test]
+    fn audio_rodio_music_gain_ramps_without_stopping_the_source() {
+        let volume = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let samples = rodio::buffer::SamplesBuffer::new(2, 8_000, vec![1.0; 2_000]);
+        let mut music = MusicGain::new(samples, volume.clone());
+        assert_eq!(music.next(), Some(1.0));
+        volume.store(0.2_f32.to_bits(), Ordering::Release);
+        assert!(music.next().unwrap() > 0.2);
+        assert!((music.nth(650).unwrap() - 0.2).abs() < 0.001);
+        volume.store(1.0_f32.to_bits(), Ordering::Release);
+        assert!(music.next().unwrap() < 1.0);
+        assert_eq!(music.nth(650), Some(1.0));
     }
 
     #[test]

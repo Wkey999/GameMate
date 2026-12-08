@@ -2,6 +2,41 @@ use super::*;
 use crate::audio::bailian;
 use crate::protocol::CompanionVoiceProvider;
 
+/// The first sentence and the model's cancellation probe share one owner.
+#[derive(Clone)]
+pub(super) struct StreamingSpeechTurn {
+    generation: Arc<std::sync::Mutex<u64>>,
+    initial: u64,
+    #[cfg(test)]
+    pub observed: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+}
+
+impl StreamingSpeechTurn {
+    pub(super) fn new(initial: u64) -> Self {
+        Self {
+            generation: Arc::new(std::sync::Mutex::new(initial)),
+            initial,
+            #[cfg(test)]
+            observed: None,
+        }
+    }
+
+    pub(super) fn current(&self, global: &AtomicU64) -> Option<u64> {
+        let generation = self.generation.lock().unwrap();
+        (global.load(Ordering::SeqCst) == *generation).then_some(*generation)
+    }
+
+    pub(super) fn claim(&self, global: &AtomicU64) -> Option<u64> {
+        let mut generation = self.generation.lock().unwrap();
+        if *generation == self.initial {
+            let next = self.initial.wrapping_add(1);
+            global.compare_exchange(self.initial, next, Ordering::SeqCst, Ordering::SeqCst).ok()?;
+            *generation = next;
+        }
+        (global.load(Ordering::SeqCst) == *generation).then_some(*generation)
+    }
+}
+
 /// Pure routing policy: file caches and unsupported platforms keep file playback.
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,22 +344,12 @@ impl JarvisRuntime {
     }
 
     pub(super) async fn activate_speaking(&self, speech_gen: u64) -> bool {
-        self.activate_speaking_checked(speech_gen, None, |_| true).await
-    }
-
-    async fn activate_speaking_checked(
-        &self, speech_gen: u64, previous: Option<u64>, allowed: impl FnOnce(&SnapshotStatus) -> bool,
-    ) -> bool {
         let (duck_enabled, duck_pct) = {
             let mut guard = self.state.write().await;
-            if !allowed(&guard) { return false; }
-            if let Some(previous) = previous {
-                if self.speech_generation.compare_exchange(previous, speech_gen, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-                    return false;
-                }
-            } else if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+            if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
                 return false;
             }
+            self.tts.set_music_volume(0.20);
             self.mic_flags
                 .suppress_auto_vad
                 .store(true, Ordering::Relaxed);
@@ -358,11 +383,16 @@ impl JarvisRuntime {
             Ordering::Acquire,
         );
         *self.last_activity_at.lock().await = Instant::now();
-        self.mic_flags
-            .suppress_auto_vad
-            .store(false, Ordering::Relaxed);
+        {
+            let _state = self.state.write().await;
+            if self.speech_generation.load(Ordering::SeqCst) != speech_gen { return; }
+            self.tts.set_music_volume(1.0);
+            self.mic_flags.suppress_auto_vad.store(false, Ordering::Relaxed);
+        }
         self.ducker.lock().await.restore();
-        self.reset_to_listening().await;
+        if self.speech_generation.load(Ordering::SeqCst) == speech_gen {
+            self.reset_to_listening().await;
+        }
     }
 
     pub(super) async fn play_prepared_audio_and_wait_bounds(
@@ -450,52 +480,35 @@ impl JarvisRuntime {
         .await
     }
 
-    pub(super) async fn play_local_song_with_ducking(&self, song: ResolvedLocalSong) {
-        let speech_gen = self.begin_speaking_with_ducking().await;
-        let runtime = self.clone();
-        tokio::spawn(async move { runtime.start_local_song(song, speech_gen).await; });
+    pub(super) async fn play_local_song_with_ducking(&self, song: ResolvedLocalSong) -> bool {
+        matches!(self.play_local_song_if_current(song, |_| {
+            self.music_search_revision.fetch_add(1, Ordering::SeqCst);
+            self.active_music_search.store(0, Ordering::SeqCst);
+            true
+        }).await, Some(true))
     }
 
     pub(super) async fn play_local_song_if_current(
-        &self, song: ResolvedLocalSong, generation: u64, allowed: impl FnOnce(&SnapshotStatus) -> bool,
+        &self, song: ResolvedLocalSong, allowed: impl FnOnce(&SnapshotStatus) -> bool,
     ) -> Option<bool> {
-        let next = generation.wrapping_add(1);
-        if !self.activate_speaking_checked(next, Some(generation), allowed).await { return None; }
-        let started = self.start_local_song(song, next).await;
-        (self.speech_generation.load(Ordering::SeqCst) == next).then_some(started)
-    }
-
-    async fn start_local_song(&self, song: ResolvedLocalSong, speech_gen: u64) -> bool {
-        if self.speech_generation.load(Ordering::SeqCst) != speech_gen { return false; }
-        self.tts.stop_bgm();
-        let prep = crate::audio::PreparedTtsAudio {
-            path: Some(song.path),
-            is_wav: song.is_wav,
-            engine_label: format!("本地真唱曲库({})", song.title),
-            voice_used: song.id,
-            persistent: true,
-            fallback_est_ms: 45_000,
-            cleaned_text: String::new(),
-            fallback_reason: None,
+        let generation = {
+            let state = self.state.write().await;
+            if matches!(state.game_status, GameAttachStatus::PausedForPvp { .. }) || !allowed(&state) {
+                return None;
+            }
+            self.tts.reserve_music()
         };
-        let Some(outcome) = self.start_prepared_audio(prep, speech_gen).await else { return false };
-        if let Some(reason) = &outcome.fallback_reason {
-            self.set_tts_notice(Some(reason.clone())).await;
-        } else {
-            info!("Local song via {} [{}] ({}ms)", outcome.engine_label, outcome.voice_used, outcome.duration_ms);
-            self.set_tts_notice(None).await;
+        let tts = self.tts.clone();
+        let state = crate::audio::tts::MusicState {
+            id: song.id, title: song.title, artist: song.artist, paused: false,
+        };
+        let result = tokio::task::spawn_blocking(move || tts.play_music(song.path, generation, state)).await;
+        if self.tts.music_generation() != generation { return None; }
+        let started = matches!(&result, Ok(Ok(())));
+        if let Ok(Err(error)) = result {
+            self.set_tts_notice(Some(error)).await;
         }
-        if outcome.playback_started_at.is_none() {
-            self.finish_speaking_if_current(speech_gen).await;
-            return false;
-        }
-        let runtime = self.clone();
-        tokio::spawn(async move {
-            sleep_unless_cancelled(&runtime.speech_generation, speech_gen,
-                (outcome.duration_ms + 300).clamp(1_000, 420_000)).await;
-            runtime.finish_speaking_if_current(speech_gen).await;
-        });
-        true
+        Some(started)
     }
 
     pub(super) async fn play_search_notice_text(&self, text: &str, generation: u64, done: &AtomicBool) {
@@ -524,6 +537,15 @@ impl JarvisRuntime {
         base_req: TtsSpeakRequest,
         timing: Arc<ReplyTiming>,
     ) -> tokio::sync::mpsc::UnboundedSender<String> {
+        self.spawn_owned_streaming_tts_consumer(StreamingSpeechTurn::new(expected_initial_gen), base_req, timing)
+    }
+
+    pub(super) fn spawn_owned_streaming_tts_consumer(
+        &self,
+        turn: StreamingSpeechTurn,
+        base_req: TtsSpeakRequest,
+        timing: Arc<ReplyTiming>,
+    ) -> tokio::sync::mpsc::UnboundedSender<String> {
         let (sentence_tx, mut sentence_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let runtime = self.clone();
 
@@ -533,19 +555,7 @@ impl JarvisRuntime {
             };
             timing.trace.provider(&base_req.provider)
                 .record(crate::voice_timing::Stage::TtsSegmentReady);
-            let speech_gen = expected_initial_gen.wrapping_add(1);
-            if runtime
-                .speech_generation
-                .compare_exchange(
-                    expected_initial_gen,
-                    speech_gen,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-                .is_err()
-            {
-                return;
-            }
+            let Some(speech_gen) = turn.claim(&runtime.speech_generation) else { return };
             {
                 let mut guard = runtime.state.write().await;
                 if runtime.speech_generation.load(Ordering::SeqCst) != speech_gen {
@@ -556,6 +566,18 @@ impl JarvisRuntime {
                     phase: VoicePhase::PreparingSpeech,
                     mic_level: guard.mic_level,
                 });
+            }
+
+            #[cfg(test)]
+            if let Some(observer) = &turn.observed {
+                let mut next = Some(first_sentence);
+                while let Some(sentence) = next {
+                    if turn.current(&runtime.speech_generation).is_none() { break; }
+                    let _ = observer.send(sentence);
+                    next = sentence_rx.recv().await;
+                }
+                runtime.finish_speaking_if_current(speech_gen).await;
+                return;
             }
 
             #[cfg(windows)]
