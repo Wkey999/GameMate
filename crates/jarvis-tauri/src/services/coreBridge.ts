@@ -418,7 +418,10 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   const now = Date.now();
   if (browserPreviewState.pending_tool_approval && now >= browserPreviewState.pending_tool_approval.expires_at_ms) browserPreviewState.pending_tool_approval = null;
   for (const task of tasks) {
-    if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state) && now >= task.deadline_ms) task.state = 'expired';
+    if (['pending_approval', 'running', 'awaiting_callback'].includes(task.state) && now >= task.deadline_ms) {
+      task.error = task.state === 'pending_approval' ? 'agent_approval_expired' : 'agent_execution_timeout';
+      task.state = 'expired';
+    }
   }
   const refreshApproval = () => {
     if (['desktop_save', 'mcp_tool', 'musicdl_install'].includes(browserPreviewState.pending_tool_approval?.kind ?? '')) return;

@@ -269,7 +269,7 @@ fn preset_argv_is_closed_and_task_is_exactly_one_value() {
                     "plan",
                     "--sandbox",
                     "--print-timeout",
-                    "120s"
+                    "300s"
                 ]
             ),
             Agent::Codex => assert_eq!(
@@ -1213,4 +1213,57 @@ fn manual_export_rejects_reparse_desktop() {
     }
     let _ = junction.as_os_str().encode_wide().count();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn approval_expiry_and_execution_timeout_are_split_and_labeled() {
+    let cfg = ExternalAgentsConfig::default();
+    let reg = registry();
+    let mut gate = ActionGate::default();
+
+    // 1. L1 PendingApproval expires at 120s with agent_approval_expired.
+    let l1_id = gate.register(request(Agent::Orca), &cfg, &reg, 1_000).unwrap();
+    assert!(!gate.expire(1_000 + 119_999));
+    assert!(gate.expire(1_000 + 120_000));
+    let l1 = gate.tasks().into_iter().find(|t| t.id == l1_id).unwrap();
+    assert_eq!(l1.state, TaskState::Expired);
+    assert_eq!(l1.error.as_deref(), Some("agent_approval_expired"));
+    assert!(l1.summary.as_deref().unwrap_or_default().contains("120 秒"));
+    assert!(gate.take_announcement_with_path().is_none());
+
+    // 2. Approved L1 task gets 300s execution window: still Running at 120s, expires at 300s.
+    let l1_run = gate.register(request(Agent::Orca), &cfg, &reg, 200_000).unwrap();
+    assert!(gate.resolve(&l1_run, true, 210_000).unwrap());
+    assert!(!gate.expire(210_000 + 120_000));
+    assert_eq!(gate.state_of(&l1_run), Some(TaskState::Running));
+    assert!(gate.expire(210_000 + 300_000));
+    let l1_done = gate.tasks().into_iter().find(|t| t.id == l1_run).unwrap();
+    assert_eq!(l1_done.state, TaskState::Expired);
+    assert_eq!(l1_done.error.as_deref(), Some("agent_execution_timeout"));
+    assert!(l1_done.summary.as_deref().unwrap_or_default().contains("300 秒"));
+    assert!(gate.take_announcement_with_path().is_none());
+
+    // 3. Direct L0 task gets 300s execution window: still Running at 120s, expires at 300s.
+    let l0_id = gate.register(request(Agent::Codex), &cfg, &reg, 600_000).unwrap();
+    assert!(!gate.expire(600_000 + 120_000));
+    assert_eq!(gate.state_of(&l0_id), Some(TaskState::Running));
+    assert!(gate.expire(600_000 + 300_000));
+    let l0_done = gate.tasks().into_iter().find(|t| t.id == l0_id).unwrap();
+    assert_eq!(l0_done.state, TaskState::Expired);
+    assert_eq!(l0_done.error.as_deref(), Some("agent_execution_timeout"));
+    assert!(l0_done.summary.as_deref().unwrap_or_default().contains("300 秒"));
+
+    // 4. Executor returning TaskState::Expired directly also sets agent_execution_timeout + 300s summary.
+    let exec_id = gate.register(request(Agent::Codex), &cfg, &reg, 1_000_000).unwrap();
+    gate.execution(&exec_id).unwrap();
+    assert!(gate.finish_deferred(
+        &exec_id,
+        ExecutionResult { state: TaskState::Expired, output: Vec::new() },
+        1_299_999,
+    ));
+    let exec_done = gate.tasks().into_iter().find(|t| t.id == exec_id).unwrap();
+    assert_eq!(exec_done.state, TaskState::Expired);
+    assert_eq!(exec_done.error.as_deref(), Some("agent_execution_timeout"));
+    assert!(exec_done.summary.as_deref().unwrap_or_default().contains("300 秒"));
+    assert!(gate.take_announcement_with_path().is_none());
 }

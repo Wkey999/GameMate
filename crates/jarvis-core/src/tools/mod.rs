@@ -23,6 +23,7 @@ use std::{
 };
 
 pub const TIMEOUT: Duration = Duration::from_secs(120);
+pub const EXECUTION_TIMEOUT: Duration = Duration::from_secs(300);
 pub const OUTPUT_LIMIT: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,7 +328,7 @@ impl ToolRegistry {
                 if cfg.permission_mode == AgentPermissionMode::GuidedWrite { "accept-edits" } else { "plan" }.into(),
                 "--sandbox".into(),
                 "--print-timeout".into(),
-                "120s".into(),
+                "300s".into(),
             ],
             Agent::Codex => vec![
                 "exec".into(),
@@ -417,7 +418,9 @@ impl Entry {
         if task.summary.is_some() {
             task.summary = Some(if task.error.as_deref() == Some("agent_read_only_permission") {
                 READ_ONLY_GUIDANCE.into()
-            } else if task.output_path.is_some() {
+            } else if task.output_path.is_some()
+                || matches!(task.error.as_deref(), Some("agent_approval_expired" | "agent_execution_timeout"))
+            {
                 task.summary.clone().unwrap()
             } else if task.state == TaskState::Succeeded {
                 "外部 Agent 已完成（结果未核实）。".into()
@@ -597,7 +600,9 @@ impl ActionGate {
                     TaskState::Running
                 },
                 created_at_ms: now,
-                deadline_ms: now.saturating_add(TIMEOUT.as_millis() as u64),
+                deadline_ms: now.saturating_add(
+                    if approval == ApprovalLevel::L1 { TIMEOUT } else { EXECUTION_TIMEOUT }.as_millis() as u64,
+                ),
                 summary: None,
                 error: None,
                 announced: false,
@@ -669,6 +674,23 @@ impl ActionGate {
         for e in &mut self.entries {
             if e.task.state.active() && now >= e.task.deadline_ms {
                 e.cancelled.store(true, Ordering::Release);
+                match e.task.state {
+                    TaskState::PendingApproval => {
+                        e.task.error = Some("agent_approval_expired".into());
+                        e.task.summary = Some(format!(
+                            "审批超过 {} 秒未确认，任务已自动取消。",
+                            TIMEOUT.as_secs()
+                        ));
+                    }
+                    TaskState::Running | TaskState::AwaitingCallback => {
+                        e.task.error = Some("agent_execution_timeout".into());
+                        e.task.summary = Some(format!(
+                            "外部帮手执行超过 {} 秒未返回，已自动中止。",
+                            EXECUTION_TIMEOUT.as_secs()
+                        ));
+                    }
+                    _ => {}
+                }
                 e.task.state = TaskState::Expired;
                 changed = true;
             }
@@ -690,7 +712,7 @@ impl ActionGate {
         } else {
             TaskState::Cancelled
         };
-        e.task.deadline_ms = now.saturating_add(TIMEOUT.as_millis() as u64);
+        e.task.deadline_ms = now.saturating_add(EXECUTION_TIMEOUT.as_millis() as u64);
         if !accept {
             e.cancelled.store(true, Ordering::Release);
         }
@@ -932,6 +954,12 @@ fn complete(e: &mut Entry, result: ExecutionResult) {
     };
     if e.task.state == TaskState::Failed {
         e.task.error = Some("agent_execution_failed".into());
+    } else if e.task.state == TaskState::Expired {
+        e.task.error = Some("agent_execution_timeout".into());
+        e.task.summary = Some(format!(
+            "外部帮手执行超过 {} 秒未返回，已自动中止。",
+            EXECUTION_TIMEOUT.as_secs()
+        ));
     }
 }
 pub const READ_ONLY_GUIDANCE: &str = "现在是只读模式，帮手写不了文件。想放行就去「扩展与插件」把权限切到『允许动手』。";

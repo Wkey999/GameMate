@@ -71,11 +71,11 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
     <VStack gap={2}>
       {status.agent_tasks?.slice(0, 3).map((item) => <HStack key={item.id} gap={2} justify="between" align="start">
         <VStack gap={0.5}>
-          <Text size="sm">{AGENT_NAMES[item.agent]} · {AGENT_TASK_LABELS[item.state]}</Text>
+          <Text size="sm">{AGENT_NAMES[item.agent]} · {item.state === 'expired' ? (item.error === 'agent_execution_timeout' ? '执行超时' : '审批已过期') : AGENT_TASK_LABELS[item.state]}</Text>
           <Text size="sm" type="supporting" wordBreak="break-word">{item.task_preview}</Text>
           {item.output_path && <Text size="sm" type="supporting" wordBreak="break-word">已保存：{item.output_path}</Text>}
           {item.summary && <Text size="sm" type="supporting" wordBreak="break-word">{item.summary}</Text>}
-          {item.error && <Text size="sm" type="supporting">执行失败，可检查本机工具后重新提交。</Text>}
+          {item.error && !item.summary && <Text size="sm" type="supporting">执行失败，可检查本机工具后重新提交。</Text>}
         </VStack>
         {isAgentTaskActive(item) && <Button label="取消任务" size="sm" isDisabled={busy}
           onClick={() => void act({ cmd: 'cancel_agent_task', payload: { task_id: item.id } })} />}

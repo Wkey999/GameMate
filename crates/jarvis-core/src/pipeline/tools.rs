@@ -1,5 +1,5 @@
 use super::*;
-use crate::tools::{Agent, AgentCallback, AgentRequest, TIMEOUT, TaskState};
+use crate::tools::{Agent, AgentCallback, AgentRequest, EXECUTION_TIMEOUT, TaskState};
 
 pub(super) const AGENT_ALIASES: &[(&str, Agent)] = &[
     ("workbuddy", Agent::Codebuddy), ("workbody", Agent::Codebuddy),
@@ -208,7 +208,11 @@ impl JarvisRuntime {
                 summary: task.output_path.as_ref().map(|path| format!("已保存桌面文件 {}", std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy()))
                     .unwrap_or_else(|| format!("帮手{}「{}」", match task.state {
                     TaskState::PendingApproval => "等待你确认", TaskState::Running => "任务执行中", TaskState::AwaitingCallback => "等待结果回传",
-                    TaskState::Succeeded => "已完成", TaskState::Failed => "未完成", TaskState::Cancelled => "已取消", TaskState::Expired => "已过期",
+                    TaskState::Succeeded => "已完成", TaskState::Failed => "未完成", TaskState::Cancelled => "已取消",
+                    TaskState::Expired => match task.error.as_deref() {
+                        Some("agent_execution_timeout") => "执行超时",
+                        _ => "审批已过期",
+                    },
                 }, task.task_preview.chars().filter(|c| !c.is_control()).take(64).collect::<String>())),
                 detail: if task.error.is_some() { task.summary.clone() } else { None },
                 action_hint: (task.error.as_deref() == Some("agent_read_only_permission")).then(|| "open_agent_permissions".into()),
@@ -433,7 +437,7 @@ impl JarvisRuntime {
             }
             let result = runtime
                 .agent_executor
-                .execute(invocation, cancelled, TIMEOUT)
+                .execute(invocation, cancelled, EXECUTION_TIMEOUT)
                 .await;
             runtime
                 .agent_gate
@@ -1585,5 +1589,51 @@ mod tests {
         rt.resolve_tool_approval(&pending2.task_id, false).await.unwrap();
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn publish_agent_state_distinguishes_approval_expired_and_execution_timeout() {
+        let (rt, _fake, _) = fixture().await;
+
+        // 1. L1 PendingApproval expires -> system activity "帮手审批已过期" + 120 秒 detail.
+        let id1 = rt.dispatch_external_agent(delegation("派 Orca 检查夹具").unwrap()).await.unwrap();
+        {
+            let mut gate = rt.agent_gate.lock().await;
+            assert!(gate.expire(now_epoch_ms() + crate::tools::TIMEOUT.as_millis() as u64 + 1));
+        }
+        rt.publish_agent_state().await;
+        let act1 = rt
+            .state
+            .read()
+            .await
+            .system_activities
+            .iter()
+            .find(|a| a.task_id.as_deref() == Some(id1.as_str()) && a.id.ends_with("Expired"))
+            .cloned()
+            .unwrap();
+        assert!(act1.summary.contains("帮手审批已过期"), "summary={}", act1.summary);
+        assert!(act1.detail.as_deref().unwrap_or_default().contains("120 秒"));
+
+        // 2. Approved task (or L0) expires after 300s -> system activity "帮手执行超时" + 300 秒 detail.
+        let id2 = rt.dispatch_external_agent(delegation("派 Codex 检查夹具").unwrap()).await.unwrap();
+        {
+            let mut gate = rt.agent_gate.lock().await;
+            let now = now_epoch_ms();
+            assert!(!gate.expire(now + crate::tools::TIMEOUT.as_millis() as u64));
+            assert_eq!(gate.state_of(&id2), Some(TaskState::Running));
+            assert!(gate.expire(now + EXECUTION_TIMEOUT.as_millis() as u64 + 1));
+        }
+        rt.publish_agent_state().await;
+        let act2 = rt
+            .state
+            .read()
+            .await
+            .system_activities
+            .iter()
+            .find(|a| a.task_id.as_deref() == Some(id2.as_str()) && a.id.ends_with("Expired"))
+            .cloned()
+            .unwrap();
+        assert!(act2.summary.contains("帮手执行超时"), "summary={}", act2.summary);
+        assert!(act2.detail.as_deref().unwrap_or_default().contains("300 秒"));
     }
 }
