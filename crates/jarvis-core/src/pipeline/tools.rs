@@ -470,6 +470,13 @@ impl JarvisRuntime {
             self.agent_gate.lock().await.finish_export(id, saved);
         }
     }
+    pub(super) async fn resolve_available_agent_with_detect(&self, preferred: Agent) -> Option<Agent> {
+        let mut reg = self.agent_registry.write().await;
+        if reg.statuses().iter().all(|s| !s.available) && !self.synthetic {
+            *reg = crate::tools::ToolRegistry::detect();
+        }
+        reg.resolve_available_agent(preferred)
+    }
     pub(super) async fn handle_agent_utterance(&self, text: &str) -> bool {
         let pending = self.agent_gate.lock().await.pending();
         let reply: String = if let (Some(pending), Some(accept)) = (pending, approval_answer(text)) {
@@ -516,6 +523,68 @@ impl JarvisRuntime {
             }
             match self.dispatch_agent_with_preview(request, &preview).await {
                 Ok(_) => {
+                    self.reset_to_listening().await;
+                    return true;
+                }
+                Err(code) => agent_error_message(code).into(),
+            }
+        } else if crate::tools::document_delivery_intent(text) {
+            let (enabled, preferred, is_pvp, tone, current) = {
+                let state = self.state.read().await;
+                let current = state
+                    .recent_qa
+                    .iter()
+                    .filter(|record| {
+                        record
+                            .persona_tone
+                            .as_ref()
+                            .is_none_or(|t| *t == state.persona_config.tone)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (
+                    state.advanced_settings.external_agents.enabled,
+                    state.advanced_settings.external_agents.preferred_agent,
+                    matches!(state.game_status, GameAttachStatus::PausedForPvp { .. }),
+                    state.persona_config.tone.clone(),
+                    current,
+                )
+            };
+            if !enabled || is_pvp {
+                return false;
+            }
+            let Some(agent) = self.resolve_available_agent_with_detect(preferred).await else {
+                return false;
+            };
+            let preview = text.trim().chars().take(240).collect::<String>();
+            let request = AgentRequest {
+                agent,
+                task: task_with_context(text.trim(), &current),
+                export_to_desktop: true,
+                model: None,
+                target: None,
+            };
+            match self.dispatch_agent_with_preview(request, &preview).await {
+                Ok(_) => {
+                    let bubble = format!(
+                        "已交给 {} 整理并保存到桌面，请在上方点「允许这次」或说「可以」确认。",
+                        agent.display_name()
+                    );
+                    self.push_qa_record(QaEvidenceRecord {
+                        id: format!("agent-route-{}", now_epoch_ms()),
+                        timestamp_ms: now_epoch_ms(),
+                        question: text.into(),
+                        answer: bubble,
+                        screenshot_thumb_path: None,
+                        evidence_sources: vec![format!("外部帮手:{}", agent.display_name())],
+                        first_token_ms: 0,
+                        refused: false,
+                        failure: None,
+                        news_references: Vec::new(),
+                        persona_tone: Some(tone),
+                        latency: None,
+                    })
+                    .await;
                     self.reset_to_listening().await;
                     return true;
                 }
@@ -1477,5 +1546,44 @@ mod tests {
         rt.resolve_tool_approval(&write_id, false).await.unwrap();
 
         std::fs::remove_dir_all(desktop).unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_route_document_delivery_picks_available_agent_and_ignores_smalltalk() {
+        let dir = crate::tools::tests::fixture_dir();
+        std::fs::write(dir.join("codex.exe"), b"").unwrap();
+        std::fs::write(dir.join("orca.exe"), b"").unwrap();
+        let registry = crate::tools::ToolRegistry::from_path(dir.as_os_str());
+        assert_eq!(registry.resolve_available_agent(Agent::Codebuddy), Some(Agent::Codex));
+        assert_eq!(registry.resolve_available_agent(Agent::Orca), Some(Agent::Orca));
+
+        let (rt, _fake, _) = fixture().await;
+        *rt.agent_registry.write().await = registry;
+        rt.state.write().await.advanced_settings.external_agents.preferred_agent = Agent::Codebuddy;
+
+        // Smalltalk, Q&A and negative phrasing never trigger delegation.
+        for chat in ["早啊", "今天打几局", "谁赢了", "别整理今天的早报"] {
+            assert!(!rt.handle_agent_utterance(chat).await, "{chat} must not route");
+        }
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        assert!(rt.agent_gate.lock().await.tasks().is_empty());
+
+        // Document delivery without naming any agent auto-routes to first available (Codex) with L1 + chat bubble.
+        assert!(rt.handle_agent_utterance("整理下今天的nba早报").await);
+        let pending = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending.agent, Agent::Codex);
+        assert!(pending.export_to_desktop);
+        assert_eq!(pending.task_preview, "整理下今天的nba早报");
+        let last_qa = rt.state.read().await.recent_qa.last().cloned().unwrap();
+        assert!(last_qa.answer.contains("Codex") && last_qa.answer.contains("保存到桌面"));
+        rt.resolve_tool_approval(&pending.task_id, false).await.unwrap();
+
+        assert!(rt.handle_agent_utterance("写一份总结").await);
+        let pending2 = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending2.agent, Agent::Codex);
+        assert!(pending2.export_to_desktop);
+        rt.resolve_tool_approval(&pending2.task_id, false).await.unwrap();
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

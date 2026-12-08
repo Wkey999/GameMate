@@ -49,6 +49,17 @@ impl Agent {
             Self::Openclaw => "openclaw",
         }
     }
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Codebuddy => "CodeBuddy",
+            Self::Antigravity => "Antigravity",
+            Self::Codex => "Codex",
+            Self::Orca => "Orca",
+            Self::Goose => "Goose",
+            Self::Opencode => "OpenCode",
+            Self::Openclaw => "OpenClaw",
+        }
+    }
     pub fn approval(self) -> ApprovalLevel {
         if matches!(self, Self::Orca | Self::Goose | Self::Opencode | Self::Openclaw) {
             ApprovalLevel::L1
@@ -241,14 +252,33 @@ impl ToolRegistry {
             .get("pwsh")
             .or_else(|| self.paths.get("powershell"))
     }
+    pub fn is_available(&self, agent: Agent) -> bool {
+        self.paths.get(agent.executable()).is_some_and(|p| {
+            p.extension().is_some_and(|e| e == "exe") || self.script_host().is_some()
+        })
+    }
+    pub fn resolve_available_agent(&self, preferred: Agent) -> Option<Agent> {
+        if self.is_available(preferred) {
+            return Some(preferred);
+        }
+        [
+            Agent::Codebuddy,
+            Agent::Codex,
+            Agent::Antigravity,
+            Agent::Orca,
+            Agent::Goose,
+            Agent::Opencode,
+            Agent::Openclaw,
+        ]
+        .into_iter()
+        .find(|&agent| self.is_available(agent))
+    }
     pub fn statuses(&self) -> Vec<AgentDetection> {
         Agent::ALL
             .into_iter()
             .map(|agent| AgentDetection {
                 agent,
-                available: self.paths.get(agent.executable()).is_some_and(|p| {
-                    p.extension().is_some_and(|e| e == "exe") || self.script_host().is_some()
-                }),
+                available: self.is_available(agent),
             })
             .collect()
     }
@@ -938,8 +968,10 @@ pub(crate) fn desktop_intent(text: &str) -> bool {
 pub(crate) fn document_delivery_intent(text: &str) -> bool {
     if intent::discussion(text) { return false; }
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    // Pure inspection never becomes a document deliverable.
+    // Negative / cancellation phrasing or pure inspection never becomes a document deliverable.
     if [
+        "别整理", "不要整理", "不用整理", "别写", "不要写", "不用写", "别做", "不要做", "不用做",
+        "别生成", "不要生成", "不用生成",
         "查一下", "查一查", "查询", "检查", "分析", "排查", "看一下", "看看", "搜一下", "搜索",
         "解释", "说明", "报错", "是什么", "有哪些",
     ]

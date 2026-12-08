@@ -292,10 +292,207 @@ impl JarvisRuntime {
         true
     }
 
+    pub(super) fn record_recent_music(&self, title: &str, artist: &str) {
+        let title = title.trim();
+        if title.is_empty() { return; }
+        let entry = (title.to_string(), artist.trim().to_string());
+        if let Ok(mut recent) = self.recent_music_played.lock() {
+            recent.retain(|(t, a)| !(t.eq_ignore_ascii_case(&entry.0) && a.eq_ignore_ascii_case(&entry.1)));
+            recent.push_back(entry);
+            while recent.len() > 20 {
+                recent.pop_front();
+            }
+        }
+    }
+
+    fn recent_music_snapshot(&self) -> Vec<(String, String)> {
+        self.recent_music_played
+            .lock()
+            .map(|recent| recent.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn is_recent_music(recent: &[(String, String)], title: &str, artist: &str) -> bool {
+        let q = title.trim();
+        let a = artist.trim();
+        recent.iter().any(|(rt, ra)| {
+            rt.eq_ignore_ascii_case(q) && (a.is_empty() || ra.is_empty() || ra.eq_ignore_ascii_case(a))
+        })
+    }
+
+    async fn recommend_next_track(
+        &self,
+        prev_title: &str,
+        prev_artist: &str,
+        recent: &[(String, String)],
+    ) -> Option<(String, Option<String>)> {
+        let raw = if let Some(hook) = &self.music_recommender {
+            hook(prev_title, prev_artist, recent)
+        } else if !self.synthetic {
+            let api = self.state.read().await.advanced_settings.api.clone();
+            let key = crate::secrets::load_api_key_for_base_url_dpapi(&api.base_url).ok()??.trim().to_string();
+            if key.is_empty() { return None; }
+            let prev_title = prev_title.to_string();
+            let prev_artist = prev_artist.to_string();
+            let recent = recent.to_vec();
+            tokio::task::spawn_blocking(move || {
+                crate::brain::recommend_next_music(&api.base_url, &key, &api.vision_model, &prev_title, &prev_artist, &recent)
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        }?;
+        if crate::tools::media::is_vague_music_query(&raw.0) { return None; }
+        let query = clean_query(&raw.0).ok()?;
+        let artist = if raw.1.trim().is_empty() {
+            None
+        } else {
+            Some(crate::tools::media::clean_music_artist(&raw.1).ok()?)
+        };
+        if Self::is_recent_music(recent, &query, artist.as_deref().unwrap_or("")) {
+            return None;
+        }
+        Some((query, artist))
+    }
+
+    async fn try_radio_autonext(
+        &self,
+        generation: u64,
+        finished: &crate::audio::tts::MusicState,
+        tone: &PersonaTone,
+        dirs: Option<&[std::path::PathBuf]>,
+    ) -> bool {
+        let recent = self.recent_music_snapshot();
+        let Some((query, artist)) = self.recommend_next_track(&finished.title, &finished.artist, &recent).await else {
+            return false;
+        };
+        let local_dirs = dirs.map(|d| d.to_vec());
+        let local_tone = tone.clone();
+        let finished_id = finished.id.clone();
+        let q_match = query.clone();
+        let a_match = artist.clone();
+        let recent_match = recent.clone();
+        let cached = tokio::task::spawn_blocking(move || {
+            crate::audio::songs::local_playlist_tracks(local_dirs.as_deref(), &local_tone)
+                .into_iter()
+                .find(|track| {
+                    track.id != finished_id
+                        && !Self::is_recent_music(&recent_match, &track.title, &track.artist)
+                        && track.title.eq_ignore_ascii_case(&q_match)
+                        && a_match.as_deref().is_none_or(|a| track.artist.is_empty() || track.artist.eq_ignore_ascii_case(a))
+                })
+        })
+        .await
+        .ok()
+        .flatten();
+        let song = if let Some(song) = cached {
+            song
+        } else {
+            let Ok(song) = self.fetch_musicdl_song_silent(&query, artist.clone(), tone.clone(), generation).await else {
+                return false;
+            };
+            song
+        };
+        let credit = autoplay::display_credit(&song.title, &song.artist);
+        let started = self.play_local_song_if_current(song, |state| {
+            self.tts.music_generation() == generation
+                && autoplay::opted_in(state)
+                && !matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
+        })
+        .await;
+        if started == Some(true) {
+            self.push_system_activity(
+                SystemActivityKind::Media,
+                format!("已按《{}》风格自动连播新歌《{credit}》。", finished.title),
+                None,
+                None,
+            )
+            .await;
+            return true;
+        }
+        false
+    }
+
+    async fn fetch_musicdl_song_silent(
+        &self,
+        query: &str,
+        artist: Option<String>,
+        tone: PersonaTone,
+        generation: u64,
+    ) -> Result<ResolvedLocalSong, &'static str> {
+        let query = clean_query(query)?;
+        let backend = self.media_backend.clone();
+        let python = tokio::task::spawn_blocking(move || backend.detect_python())
+            .await
+            .ok()
+            .flatten()
+            .ok_or("musicdl_python_missing")?;
+        let allowed = |state: &SnapshotStatus| {
+            self.tts.music_generation() == generation && autoplay::opted_in(state)
+        };
+        if !allowed(&*self.state.read().await) {
+            return Err("media_cancelled");
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let backend = self.media_backend.clone();
+        let cancel_worker = cancelled.clone();
+        let alias = query.clone();
+        let mut work = tokio::task::spawn_blocking(move || {
+            let staging = crate::audio::songs::MusicdlStaging::create().map_err(|_| "musicdl_directory_failed")?;
+            let track = backend.auto_fetch_musicdl(
+                &python,
+                &alias,
+                artist.as_deref(),
+                staging.path(),
+                Duration::from_secs(25),
+                &cancel_worker,
+            )?;
+            Ok::<_, &'static str>((staging, track))
+        });
+        let result = loop {
+            tokio::select! {
+                result = &mut work => break result.unwrap_or(Err("musicdl_fetch_failed")),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                    if !allowed(&*self.state.read().await) {
+                        cancelled.store(true, Ordering::Release);
+                        break Err("media_cancelled");
+                    }
+                }
+            }
+        };
+        let (staging, track) = result?;
+        if !allowed(&*self.state.read().await) {
+            return Err("media_cancelled");
+        }
+        let songs = self.musicdl_song_dir()?;
+        let tts = self.tts.clone();
+        let song = tokio::task::spawn_blocking(move || {
+            let source = crate::audio::songs::validated_musicdl_audio(staging.path(), &track.path)
+                .ok_or("musicdl_invalid_audio")?;
+            if tts.music_generation() != generation {
+                return Err("media_cancelled");
+            }
+            crate::audio::songs::import_fetched_song_in(&source, &songs, &track.title, &track.artist, &query, &tone)
+                .map(|mut song| {
+                    song.artist = track.artist.clone();
+                    song
+                })
+                .map_err(|_| "musicdl_sync_failed")
+        })
+        .await
+        .map_err(|_| "musicdl_sync_failed")??;
+        if !allowed(&*self.state.read().await) {
+            return Err("media_cancelled");
+        }
+        Ok(song)
+    }
+
     /// Auto-continue after a track reached its natural end, never after stop, pause, PvP or a manual switch.
     pub(super) async fn tick_music_autonext(&self) {
         let Some((generation, finished)) = self.tts.take_finished_music() else { return };
-        let (tone, dirs) = {
+        let (tone, dirs, opted_in) = {
             let state = self.state.read().await;
             if !state.advanced_settings.media_control.enabled
                 || matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
@@ -305,8 +502,15 @@ impl JarvisRuntime {
             (
                 state.persona_config.tone.clone(),
                 self.synthetic.then(|| self.synthetic_song_dirs.clone()),
+                autoplay::opted_in(&state),
             )
         };
+        if opted_in && self.try_radio_autonext(generation, &finished, &tone, dirs.as_deref()).await {
+            return;
+        }
+        if self.tts.music_generation() != generation {
+            return;
+        }
         let id = finished.id.clone();
         let next = tokio::task::spawn_blocking(move || {
             crate::audio::songs::auto_next_local_song(dirs.as_deref(), &id, &tone)

@@ -499,12 +499,17 @@ impl JarvisRuntime {
             self.tts.reserve_music()
         };
         let tts = self.tts.clone();
+        let played_title = song.title.clone();
+        let played_artist = song.artist.clone();
         let state = crate::audio::tts::MusicState {
             id: song.id, title: song.title, artist: song.artist, paused: false,
         };
         let result = tokio::task::spawn_blocking(move || tts.play_music(song.path, generation, state)).await;
         if self.tts.music_generation() != generation { return None; }
         let started = matches!(&result, Ok(Ok(())));
+        if started {
+            self.record_recent_music(&played_title, &played_artist);
+        }
         if let Ok(Err(error)) = result {
             self.set_tts_notice(Some(error)).await;
         }

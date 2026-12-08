@@ -41,7 +41,13 @@ impl JarvisRuntime {
             loop {
                 tick.tick().await;
                 runtime.tick_frame_sampler(&mut last_sample_at_ms).await;
-                runtime.tick_music_autonext().await;
+                if !runtime.autonext_in_flight.swap(true, Ordering::AcqRel) {
+                    let rt = runtime.clone();
+                    tokio::spawn(async move {
+                        rt.tick_music_autonext().await;
+                        rt.autonext_in_flight.store(false, Ordering::Release);
+                    });
+                }
             }
         });
 

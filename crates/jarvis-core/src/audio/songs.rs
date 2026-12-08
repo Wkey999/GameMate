@@ -428,7 +428,16 @@ pub(crate) fn adjacent_local_song(
     tracks.into_iter().nth(next)
 }
 
-/// Ordered, deduplicated tracks that actually have playable audio.
+/// Built-in or game-scoped easter egg tracks must never enter daily playlist rotation.
+pub(crate) fn is_easter_egg_song(entry: &SongEntry) -> bool {
+    entry.id == "365_miles"
+        || entry.id == "rain_love"
+        || !entry.game_filter.is_empty()
+        || entry.passive_death_trigger_at.is_some()
+        || (!entry.id.starts_with("musicdl_") && !entry.easter_egg_triggers.is_empty())
+}
+
+/// Ordered, deduplicated daily-rotation tracks that have playable audio (excluding easter eggs).
 pub(crate) fn local_playlist_tracks(
     dirs: Option<&[PathBuf]>, tone: &PersonaTone,
 ) -> Vec<ResolvedLocalSong> {
@@ -444,6 +453,7 @@ pub(crate) fn local_playlist_tracks(
     let mut tracks = Vec::new();
     for dir in dirs {
         for entry in library_entries(dir).unwrap_or_default() {
+            if is_easter_egg_song(&entry) { continue; }
             if let Some((path, wav)) = resolve_entry_audio_in_dir(dir, &entry, tone) {
                 if seen.insert(entry.id.to_lowercase()) {
                     tracks.push(to_resolved_song(&entry, path, wav, false));
@@ -1713,6 +1723,38 @@ mod tests {
                 "{q} must not trigger playback"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daily_playlist_rotation_excludes_all_easter_egg_tracks() {
+        let dir = temp_song_dir("easter-egg-isolation");
+        fs::write(dir.join("egg365.wav"), [0u8; 512]).unwrap();
+        fs::write(dir.join("eggrain.wav"), [0u8; 512]).unwrap();
+        fs::write(dir.join("m1.wav"), [0u8; 512]).unwrap();
+        fs::write(dir.join("m2.wav"), [0u8; 512]).unwrap();
+        fs::write(
+            dir.join("songs.json"),
+            r#"{"songs":[
+                {"id":"365_miles","title":"三百六十五里路","default_file":"egg365.wav","game_filter":["elden_ring"],"easter_egg_triggers":["跑图"]},
+                {"id":"rain_love","title":"雨爱","default_file":"eggrain.wav"},
+                {"id":"musicdl_1","title":"晴天","default_file":"m1.wav","easter_egg_triggers":["晴天"]},
+                {"id":"musicdl_2","title":"夜曲","default_file":"m2.wav"}
+            ]}"#,
+        )
+        .unwrap();
+
+        let tone = PersonaTone::PureTool;
+        let tracks = local_playlist_tracks(Some(&[dir.clone()]), &tone);
+        let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["musicdl_1", "musicdl_2"]);
+        assert_eq!(first_local_song(Some(&[dir.clone()]), &tone).unwrap().id, "musicdl_1");
+        assert_eq!(auto_next_local_song(Some(&[dir.clone()]), "musicdl_1", &tone).unwrap().id, "musicdl_2");
+        assert_eq!(auto_next_local_song(Some(&[dir.clone()]), "musicdl_2", &tone).unwrap().id, "musicdl_1");
+        assert_eq!(adjacent_local_song(Some(&[dir.clone()]), "musicdl_1", true, &tone).unwrap().id, "musicdl_2");
+        assert_eq!(adjacent_local_song(Some(&[dir.clone()]), "musicdl_1", false, &tone).unwrap().id, "musicdl_2");
+        assert!(auto_next_local_song(Some(&[dir.clone()]), "365_miles", &tone).is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

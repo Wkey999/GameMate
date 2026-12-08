@@ -46,6 +46,9 @@ fn explicitly_requests_delegation(text: &str, agent: crate::tools::Agent) -> boo
     {
         return false;
     }
+    if crate::tools::document_delivery_intent(text) {
+        return true;
+    }
     let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
     let mut named = tools::AGENT_ALIASES.iter()
         .filter(|(alias, _)| compact.contains(alias)).peekable();
@@ -789,6 +792,14 @@ impl JarvisRuntime {
                     && request.agent != crate::tools::Agent::Orca
                 {
                     return FcDispatch::Invalid;
+                }
+                let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+                let explicitly_named = tools::AGENT_ALIASES.iter().any(|(alias, _)| compact.contains(alias));
+                if !explicitly_named && !self.agent_registry.read().await.is_available(request.agent) {
+                    let preferred = self.state.read().await.advanced_settings.external_agents.preferred_agent;
+                    if let Some(resolved) = self.resolve_available_agent_with_detect(preferred).await {
+                        request.agent = resolved;
+                    }
                 }
                 request.export_to_desktop |= original.contains("桌面")
                     || original.to_ascii_lowercase().contains("desktop")

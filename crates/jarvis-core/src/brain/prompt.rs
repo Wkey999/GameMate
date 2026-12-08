@@ -256,7 +256,7 @@ pub fn build_system_prompt(
         "音乐播控已开启：可说‘你去QQ音乐给我放首梨花香’或‘下一首、暂停音乐’，本地歌单优先，外部播放器可用性与游戏保护由本机检查。"
     } else { "音乐播控已关闭，需先在设置启用后才能播放或切歌。" };
     let agent_capability = if status.advanced_settings.external_agents.enabled {
-        "外部 Agent 委派已开启。仅当玩家本轮明确点名外部帮手（如 CodeBuddy、Codex、反重力、Orca、Goose），或明确要求派外部助手干活、写文件时调用。普通聊天、问答和旧话题不得触发委派。"
+        "外部 Agent 委派已开启。仅当玩家本轮明确点名外部帮手（如 CodeBuddy、Codex、反重力、Orca、Goose）、明确要求派外部助手干活，或要求撰写/整理文档早报总结并交付时调用（未点名时由本机自动顺位选择可用帮手并审批）。普通闲聊、问答和旧话题不得触发委派。"
     } else { "外部 Agent 委派已关闭，不能声称已派发任务。" };
     let persona_block = format!("{persona_block}\n{media_capability}\n{agent_capability}\n桌面保存：可说‘把刚才回答保存到桌面’，本机会预览原 Markdown，120 秒内确认或取消；新写文档可委派可用首选 Agent 并审批。只有收到实际成功文件路径才说已保存，不得声称尚未执行的播控、委派或写盘已完成。\n记忆写入和撤销由本机系统执行，你无法确认操作结果，不要声称已记住、已保存或已删除。");
     let legacy_items;

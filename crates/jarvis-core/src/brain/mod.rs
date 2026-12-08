@@ -967,6 +967,88 @@ fn image_fallback_question(question: &str, no_game: bool) -> String {
     format!("{question}\n（{note}）")
 }
 
+/// Ask the configured chat model for one real song matching the just-finished track, never repeating `recent`.
+pub fn recommend_next_music(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    prev_title: &str,
+    prev_artist: &str,
+    recent: &[(String, String)],
+) -> Option<(String, String)> {
+    let key = api_key.trim();
+    let base = base_url.trim().trim_end_matches('/');
+    let model = model.trim();
+    if key.is_empty() || base.is_empty() || model.is_empty() || prev_title.trim().is_empty() {
+        return None;
+    }
+    let recent_text = if recent.is_empty() {
+        "无".to_string()
+    } else {
+        recent
+            .iter()
+            .map(|(t, a)| if a.trim().is_empty() { format!("《{t}》") } else { format!("《{t} - {a}》") })
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    let prev = if prev_artist.trim().is_empty() {
+        prev_title.trim().to_string()
+    } else {
+        format!("{} - {}", prev_title.trim(), prev_artist.trim())
+    };
+    let prompt = format!(
+        "用户刚听完《{prev}》，请推荐 1 首同语种/同风格/同歌手的真实知名原曲，严禁重复已播列表 {recent_text}，只输出 JSON {{\"query\":\"歌名\",\"artist\":\"原唱\"}}"
+    );
+    let endpoint = format!("{base}/chat/completions");
+    let mut payload = json!({
+        "model": model,
+        "stream": false,
+        "temperature": 0.4,
+        "max_tokens": 80,
+        "response_format": { "type": "json_object" },
+        "messages": [
+            { "role": "user", "content": prompt }
+        ]
+    });
+    if should_disable_thinking(base_url, model) {
+        if http::is_siliconflow_api_url(&endpoint) {
+            payload["enable_thinking"] = json!(false);
+        } else {
+            payload["thinking"] = json!({ "type": "disabled" });
+        }
+    }
+    let body = serde_json::to_vec(&payload).ok()?;
+    let (status, bytes) = http::winhttp_post_bytes(&endpoint, key, "application/json", &body, |_| {}).ok()?;
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    let raw = String::from_utf8(bytes).ok()?;
+    let content = http::extract_non_stream_message(&raw)?;
+    parse_music_recommendation(&content)
+}
+
+pub(crate) fn parse_music_recommendation(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let candidate = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(str::trim)
+        .and_then(|s| s.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let slice = match (candidate.find('{'), candidate.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &candidate[start..=end],
+        _ => candidate,
+    };
+    let value: serde_json::Value = serde_json::from_str(slice).ok()?;
+    let query = value.get("query")?.as_str()?.trim();
+    let artist = value.get("artist").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if query.is_empty() {
+        return None;
+    }
+    Some((query.to_string(), artist.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1316,5 +1398,18 @@ mod tests {
             resolve_combat_and_max_tokens("gemini-4-hydrogen", true, true, "我打赢了"),
             (false, 1024)
         );
+    }
+
+    #[test]
+    fn parses_music_recommendation_json_and_fenced_variants() {
+        assert_eq!(
+            parse_music_recommendation(r#"{"query":"夜曲","artist":"周杰伦"}"#),
+            Some(("夜曲".into(), "周杰伦".into()))
+        );
+        assert_eq!(
+            parse_music_recommendation("```json\n{\"query\":\"アイドル\",\"artist\":\"YOASOBI\"}\n```"),
+            Some(("アイドル".into(), "YOASOBI".into()))
+        );
+        assert!(parse_music_recommendation(r#"{"query":"","artist":"周杰伦"}"#).is_none());
     }
 }

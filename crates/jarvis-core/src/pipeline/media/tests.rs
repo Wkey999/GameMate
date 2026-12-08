@@ -1668,3 +1668,69 @@ async fn media_colloquial_next_prev_bare_stop_and_idle_third_party_local_playlis
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn media_radio_autonext_recommends_fetches_avoids_recent_and_falls_back_safely() {
+    let (mut rt, backend, dir) = fixture_autoplay("").await;
+    std::fs::write(dir.join("egg.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("c1.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("c2.wav"), [0u8; 512]).unwrap();
+    std::fs::write(
+        dir.join("songs.json"),
+        r#"{"songs":[
+            {"id":"365_miles","title":"三百六十五里路","default_file":"egg.wav","game_filter":["elden_ring"]},
+            {"id":"musicdl_c1","title":"缓存一","default_file":"c1.wav"},
+            {"id":"musicdl_c2","title":"缓存二","default_file":"c2.wav"}
+        ]}"#,
+    )
+    .unwrap();
+
+    // 1. Natural end in third-party mode: recommends new song, fetches via musicdl, skips recent list, and logs activity.
+    let seen_recent = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let seen_clone = seen_recent.clone();
+    rt.music_recommender = Some(Arc::new(move |_title, _artist, recent| {
+        *seen_clone.lock().unwrap() = recent.to_vec();
+        Some(("梨花香".into(), "李宇春".into()))
+    }));
+    let c1 = crate::audio::songs::resolve_local_song_by_id_in_dirs(&[dir.clone()], "musicdl_c1", &PersonaTone::PureTool).unwrap();
+    assert!(rt.play_local_song_with_ducking(c1).await);
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    assert_eq!(backend.fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(seen_recent.lock().unwrap().as_slice(), &[("缓存一".into(), "".into())]);
+    assert_eq!(rt.tts.music_state().unwrap().title, "合成的歌曲");
+    assert!(rt.state.read().await.system_activities.iter().any(|a| a.summary.contains("已按《缓存一》风格自动连播新歌《合成的歌曲 - 歌手》")));
+
+    // 2. If recommender repeats an already-played song or fails, smoothly fall back to non-easter-egg cached playlist.
+    rt.music_recommender = Some(Arc::new(|_, _, _| Some(("合成的歌曲".into(), "歌手".into()))));
+    let c1 = crate::audio::songs::resolve_local_song_by_id_in_dirs(&[dir.clone()], "musicdl_c1", &PersonaTone::PureTool).unwrap();
+    assert!(rt.play_local_song_with_ducking(c1).await);
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    assert_eq!(backend.fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(rt.tts.music_state().unwrap().id, "musicdl_c2");
+
+    rt.music_recommender = Some(Arc::new(|_, _, _| None));
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    // Advances to the imported non-easter-egg track, then wraps to musicdl_c1 (never 365_miles!).
+    let next_id = rt.tts.music_state().unwrap().id;
+    assert!(next_id.starts_with("musicdl_") && next_id != "365_miles");
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    assert_eq!(rt.tts.music_state().unwrap().id, "musicdl_c1");
+
+    // 3. Stop or PvP blocks radio auto-next.
+    rt.stop_local_music();
+    rt.tick_music_autonext().await;
+    assert!(rt.tts.music_state().is_none());
+
+    let c1 = crate::audio::songs::resolve_local_song_by_id_in_dirs(&[dir.clone()], "musicdl_c1", &PersonaTone::PureTool).unwrap();
+    assert!(rt.play_local_song_with_ducking(c1).await);
+    rt.tts.finish_music_for_test();
+    rt.state.write().await.game_status = GameAttachStatus::PausedForPvp { process_name: "pvp.exe".into() };
+    rt.tick_music_autonext().await;
+    assert!(rt.tts.music_state().is_none());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
