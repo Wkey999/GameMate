@@ -6,7 +6,7 @@ import type { SnapshotStatus } from '../types/protocol';
 import type { SaveSettingsHandler } from './SettingsPanels';
 
 const DOUBAO_MODEL_PRESETS = [
-  { value: '', label: '账号默认（跟随 doubao 默认模型）' },
+  { value: '__default__', label: '账号默认（跟随 doubao 默认模型）' },
   { value: '9', label: 'Auto（智能路由）' },
   { value: 'person-deepseek-v4-1-flash-261017', label: 'DeepSeek V4.1 Flash' },
   { value: '4', label: 'Doubao 2.1 Turbo' },
@@ -54,14 +54,14 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
   const detections = status.agent_detections;
   const totalAgents = Object.keys(AGENT_NAMES).length;
   const readyAgents = (detections ?? []).filter((d) => d.available);
-  const summaryLine = !detections
+  const summaryLine = !detections?.length
     ? '正在检测本机帮手…'
     : readyAgents.length > 0
       ? `本机已就绪（${readyAgents.length}/${totalAgents}）：${readyAgents.map((d) => AGENT_NAMES[d.agent]).join('、')}`
       : `本机暂未检测到外部帮手（0/${totalAgents}）`;
   const savedDoubao = config.doubao_model ?? '';
-  const isPresetDoubao = DOUBAO_MODEL_PRESETS.some((p) => p.value !== '__custom__' && p.value === savedDoubao);
-  const doubaoSelectorValue = customDoubao || !isPresetDoubao ? '__custom__' : savedDoubao;
+  const isPresetDoubao = savedDoubao === '' || DOUBAO_MODEL_PRESETS.some((p) => p.value !== '__custom__' && p.value === savedDoubao);
+  const doubaoSelectorValue = customDoubao || !isPresetDoubao ? '__custom__' : savedDoubao === '' ? '__default__' : savedDoubao;
 
   return <Card padding={3}><VStack gap={3}>
     <Heading level={4}>外部 AI 帮手</Heading>
@@ -91,9 +91,10 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
             if (value === '__custom__') {
               setCustomDoubao(true);
             } else {
+              const nextModel = value === '__default__' ? '' : value;
               setCustomDoubao(false);
-              setDoubaoModel(value);
-              void save({ doubao_model: value });
+              setDoubaoModel(nextModel);
+              void save({ doubao_model: nextModel });
             }
           }} />
         {doubaoSelectorValue === '__custom__' && (
