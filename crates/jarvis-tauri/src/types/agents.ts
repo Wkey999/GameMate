@@ -1,17 +1,18 @@
-export type Agent = 'codebuddy' | 'antigravity' | 'codex' | 'orca' | 'goose' | 'opencode' | 'openclaw';
+export type Agent = 'codebuddy' | 'doubao' | 'antigravity' | 'codex' | 'orca' | 'goose' | 'opencode' | 'openclaw';
 export interface ExternalAgentsConfig {
   permission_mode: 'read_only' | 'guided_write';
   enabled: boolean;
   preferred_agent: Agent;
   codebuddy_model: string;
+  doubao_model?: string;
   orca_default_target: string;
 }
 export const DEFAULT_EXTERNAL_AGENTS: ExternalAgentsConfig = {
-  enabled: true, permission_mode: 'read_only', preferred_agent: 'codebuddy', codebuddy_model: 'hy4flash-free',
+  enabled: true, permission_mode: 'read_only', preferred_agent: 'codebuddy', codebuddy_model: 'hy4flash-free', doubao_model: '',
   orca_default_target: '龙娘的后端构建',
 };
 export const AGENT_NAMES: Record<Agent, string> = {
-  codebuddy: 'CodeBuddy / WorkBuddy', antigravity: 'Antigravity / 反重力', codex: 'Codex', orca: 'Orca',
+  codebuddy: 'CodeBuddy / WorkBuddy', doubao: '豆包 CLI', antigravity: 'Antigravity / 反重力', codex: 'Codex', orca: 'Orca',
   goose: 'Goose / 大鹅', opencode: 'OpenCode', openclaw: 'OpenClaw / 龙虾',
 };
 export interface AgentDetection { agent: Agent; available: boolean }

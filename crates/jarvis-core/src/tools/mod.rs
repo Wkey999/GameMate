@@ -30,6 +30,7 @@ pub const OUTPUT_LIMIT: usize = 16 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum Agent {
     Codebuddy,
+    Doubao,
     Antigravity,
     Codex,
     Orca,
@@ -38,10 +39,11 @@ pub enum Agent {
     Openclaw,
 }
 impl Agent {
-    pub const ALL: [Self; 7] = [Self::Codebuddy, Self::Antigravity, Self::Codex, Self::Orca, Self::Goose, Self::Opencode, Self::Openclaw];
+    pub const ALL: [Self; 8] = [Self::Codebuddy, Self::Doubao, Self::Antigravity, Self::Codex, Self::Orca, Self::Goose, Self::Opencode, Self::Openclaw];
     fn executable(self) -> &'static str {
         match self {
             Self::Codebuddy => "codebuddy",
+            Self::Doubao => "doubao",
             Self::Antigravity => "agy",
             Self::Codex => "codex",
             Self::Orca => "orca",
@@ -53,6 +55,7 @@ impl Agent {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Codebuddy => "CodeBuddy",
+            Self::Doubao => "豆包 CLI",
             Self::Antigravity => "Antigravity",
             Self::Codex => "Codex",
             Self::Orca => "Orca",
@@ -62,7 +65,7 @@ impl Agent {
         }
     }
     pub fn approval(self) -> ApprovalLevel {
-        if matches!(self, Self::Orca | Self::Goose | Self::Opencode | Self::Openclaw) {
+        if matches!(self, Self::Doubao | Self::Orca | Self::Goose | Self::Opencode | Self::Openclaw) {
             ApprovalLevel::L1
         } else {
             ApprovalLevel::L0
@@ -83,6 +86,8 @@ pub struct ExternalAgentsConfig {
     pub enabled: bool,
     pub preferred_agent: Agent,
     pub codebuddy_model: String,
+    #[serde(default)]
+    pub doubao_model: String,
     pub orca_default_target: String,
 }
 impl Default for ExternalAgentsConfig {
@@ -92,6 +97,7 @@ impl Default for ExternalAgentsConfig {
             enabled: true,
             preferred_agent: Agent::Codebuddy,
             codebuddy_model: "hy4flash-free".into(),
+            doubao_model: String::new(),
             orca_default_target: "龙娘的后端构建".into(),
         }
     }
@@ -102,6 +108,9 @@ pub enum AgentPermissionMode { #[default] ReadOnly, GuidedWrite }
 impl ExternalAgentsConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
         validate_atom(&self.codebuddy_model)?;
+        if !self.doubao_model.is_empty() {
+            validate_atom(&self.doubao_model)?;
+        }
         validate_orca_target(&self.orca_default_target)
     }
 }
@@ -233,7 +242,7 @@ impl ToolRegistry {
     pub fn from_path(path: &std::ffi::OsStr) -> Self {
         let mut paths = HashMap::new();
         for dir in std::env::split_paths(path).filter(|p| p.is_absolute() && p.is_dir()) {
-            for name in ["codebuddy", "agy", "codex", "orca", "goose", "opencode", "openclaw", "pwsh", "powershell"] {
+            for name in ["codebuddy", "doubao", "agy", "codex", "orca", "goose", "opencode", "openclaw", "pwsh", "powershell"] {
                 for ext in ["exe", "ps1"] {
                     if matches!(name, "pwsh" | "powershell") && ext != "exe" {
                         continue;
@@ -264,6 +273,7 @@ impl ToolRegistry {
         }
         [
             Agent::Codebuddy,
+            Agent::Doubao,
             Agent::Codex,
             Agent::Antigravity,
             Agent::Orca,
@@ -319,6 +329,32 @@ impl ToolRegistry {
                     .clone()
                     .unwrap_or_else(|| cfg.codebuddy_model.clone()),
             ],
+            Agent::Doubao => {
+                let mode = if cfg.permission_mode == AgentPermissionMode::GuidedWrite {
+                    "always_allow"
+                } else {
+                    "ask_risky"
+                };
+                let mut args = vec![
+                    "-p".into(),
+                    request.task.clone(),
+                    "--output-format".into(),
+                    "text".into(),
+                    "--permission-mode".into(),
+                    mode.into(),
+                ];
+                let model = request
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| cfg.doubao_model.trim());
+                if !model.is_empty() {
+                    args.push("--model".into());
+                    args.push(model.into());
+                }
+                args
+            }
             Agent::Antigravity => vec![
                 "--print".into(),
                 request.task.clone(),
@@ -938,9 +974,32 @@ impl DesktopExport {
         Ok(path)
     }
 }
+fn strip_doubao_session_lines(output: &[u8]) -> Option<Vec<u8>> {
+    let text = String::from_utf8_lossy(output);
+    let mut removed = false;
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            let is_session = trimmed.starts_with("{\"type\":\"session\",") && trimmed.ends_with('}');
+            if is_session { removed = true; }
+            !is_session
+        })
+        .collect();
+    removed.then(|| kept.join("\n").trim_matches(['\r', '\n']).as_bytes().to_vec())
+}
+
 fn complete(e: &mut Entry, result: ExecutionResult) {
     e.task.state = result.state;
-    e.output = bounded_utf8(&result.output).into_bytes();
+    e.output = if e.task.agent == Agent::Doubao && result.state == TaskState::Succeeded {
+        if let Some(cleaned) = strip_doubao_session_lines(&result.output) {
+            bounded_utf8(&cleaned).into_bytes()
+        } else {
+            bounded_utf8(&result.output).into_bytes()
+        }
+    } else {
+        bounded_utf8(&result.output).into_bytes()
+    };
     if e.permission_mode == AgentPermissionMode::ReadOnly && read_only_refusal(&e.output) {
         e.task.state = TaskState::Failed;
         e.task.error = Some("agent_read_only_permission".into());

@@ -11,11 +11,13 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
 }) {
   const config = { ...DEFAULT_EXTERNAL_AGENTS, ...status.advanced_settings.external_agents };
   const [model, setModel] = useState(config.codebuddy_model);
+  const [doubaoModel, setDoubaoModel] = useState(config.doubao_model ?? '');
   const [target, setTarget] = useState(config.orca_default_target);
   const [task, setTask] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => setModel(config.codebuddy_model), [config.codebuddy_model]);
+  useEffect(() => setDoubaoModel(config.doubao_model ?? ''), [config.doubao_model]);
   useEffect(() => setTarget(config.orca_default_target), [config.orca_default_target]);
   useEffect(() => { void onCommand({ cmd: 'detect_external_agents' }); }, []);
   const save = async (patch: Partial<ExternalAgentsConfig>) => {
@@ -37,7 +39,7 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
     <Selector label="帮手权限" value={config.permission_mode ?? 'read_only'} isDisabled={busy}
       options={[{ value: 'read_only', label: '只读看看' }, { value: 'guided_write', label: '允许动手' }]}
       onChange={value => { if (value) void save({ permission_mode: value as ExternalAgentsConfig['permission_mode'] }); }} />
-    <Text type="supporting" size="sm">只读看看：CodeBuddy 和 Antigravity 使用计划模式，Codex 使用只读沙箱。允许动手：每次派发都先确认，再允许对应工具修改工作区。Orca、Goose、OpenCode、OpenClaw 始终先确认，实际运行权限仍由对应外部工具配置决定；不会为工具内部的每个动作重复弹窗。</Text>
+    <Text type="supporting" size="sm">只读看看：CodeBuddy 和 Antigravity 使用计划模式，Codex 使用只读沙箱。允许动手：每次派发都先确认，再允许对应工具修改工作区。豆包 CLI、Orca、Goose、OpenCode、OpenClaw 始终先确认，实际运行权限仍由对应外部工具配置决定；不会为工具内部的每个动作重复弹窗。</Text>
     <VStack gap={1}>
       {(status.agent_detections ?? []).map(item => <Text key={item.agent} size="sm">{AGENT_NAMES[item.agent]} · {item.available ? '已找到' : '没装这个'}</Text>)}
     </VStack>
@@ -59,8 +61,9 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
       options={Object.entries(AGENT_NAMES).map(([value, label]) => ({ value, label }))}
       onChange={(value) => { if (value) void save({ preferred_agent: value as Agent }); }} />
     <TextInput label="CodeBuddy 模型" value={model} onChange={setModel} />
+    <TextInput label="豆包模型（留空默认）" value={doubaoModel} onChange={setDoubaoModel} />
     <TextInput label="Orca 默认机器人" value={target} onChange={setTarget} />
-    <Button label="保存 Agent 配置" isDisabled={busy} onClick={() => void save({ codebuddy_model: model, orca_default_target: target })} />
+    <Button label="保存 Agent 配置" isDisabled={busy} onClick={() => void save({ codebuddy_model: model, doubao_model: doubaoModel.trim(), orca_default_target: target })} />
     </VStack></Collapsible>
     <TextInput label="派个任务" value={task} onChange={setTask} />
     <Button label="派给帮手" isDisabled={busy || !config.enabled || !task.trim()}

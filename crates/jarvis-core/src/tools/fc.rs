@@ -66,8 +66,8 @@ pub fn builtin_tool_specs(
     if settings.external_agents.enabled {
         add(
             "delegate_external_agent",
-            "Call only when the current user explicitly asks an external helper to act or asks to export or write a file. Never delegate for casual chat, questions about capabilities, examples, or earlier-turn requests. Guided-write mode, Orca, Goose, OpenCode, OpenClaw and desktop export require local L1 approval.",
-            json!({"agent":{"type":"string","enum":["codebuddy","antigravity","codex","orca","goose","opencode","openclaw"]},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
+            "Call only when the current user explicitly asks an external helper to act or asks to export or write a file. Never delegate for casual chat, questions about capabilities, examples, or earlier-turn requests. Guided-write mode, Doubao, Orca, Goose, OpenCode, OpenClaw and desktop export require local L1 approval.",
+            json!({"agent":{"type":"string","enum":["codebuddy","doubao","antigravity","codex","orca","goose","opencode","openclaw"]},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
             json!(["agent", "task"]),
             if settings.external_agents.permission_mode == super::AgentPermissionMode::GuidedWrite { ApprovalLevel::L1 } else { ApprovalLevel::L0 },
         );

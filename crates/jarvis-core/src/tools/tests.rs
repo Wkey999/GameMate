@@ -142,11 +142,13 @@ fn tools_permission_defaults_six_argv_modes_and_all_guided_dispatches_are_l1() {
             let mut expected = registry.invocation(&req, &ExternalAgentsConfig::default(), "fixture").unwrap().args;
             if mode == AgentPermissionMode::GuidedWrite {
                 if agent == Agent::Codebuddy { expected[5] = "acceptEdits".into(); }
+                if agent == Agent::Doubao { expected[5] = "always_allow".into(); }
                 if agent == Agent::Antigravity { expected[5] = "accept-edits".into(); }
                 if agent == Agent::Codex { expected[2] = "workspace-write".into(); }
             }
             assert_eq!(invocation.args, expected, "only the permission value may change in preset argv");
             let arg = if agent == Agent::Codebuddy { if mode == AgentPermissionMode::ReadOnly { "plan" } else { "acceptEdits" } }
+                else if agent == Agent::Doubao { if mode == AgentPermissionMode::ReadOnly { "ask_risky" } else { "always_allow" } }
                 else if agent == Agent::Antigravity { if mode == AgentPermissionMode::ReadOnly { "plan" } else { "accept-edits" } }
                 else if agent == Agent::Codex { if mode == AgentPermissionMode::ReadOnly { "read-only" } else { "workspace-write" } } else { "" };
             if !arg.is_empty() { assert!(invocation.args.iter().any(|a| a == arg)); }
@@ -218,7 +220,7 @@ pub(crate) fn fixture_dir() -> PathBuf {
 }
 pub(crate) fn registry() -> ToolRegistry {
     let dir = fixture_dir();
-    for name in ["codebuddy", "agy", "codex", "orca", "goose", "opencode", "openclaw", "pwsh"] {
+    for name in ["codebuddy", "doubao", "agy", "codex", "orca", "goose", "opencode", "openclaw", "pwsh"] {
         std::fs::write(dir.join(format!("{name}.exe")), []).unwrap();
     }
     ToolRegistry::from_path(&std::env::join_paths([&dir]).unwrap())
@@ -256,6 +258,17 @@ fn preset_argv_is_closed_and_task_is_exactly_one_value() {
                     "plan",
                     "--model",
                     "hy4flash-free"
+                ]
+            ),
+            Agent::Doubao => assert_eq!(
+                invocation.args,
+                [
+                    "-p",
+                    task,
+                    "--output-format",
+                    "text",
+                    "--permission-mode",
+                    "ask_risky"
                 ]
             ),
             Agent::Antigravity => assert_eq!(
@@ -1266,4 +1279,66 @@ fn approval_expiry_and_execution_timeout_are_split_and_labeled() {
     assert_eq!(exec_done.error.as_deref(), Some("agent_execution_timeout"));
     assert!(exec_done.summary.as_deref().unwrap_or_default().contains("300 秒"));
     assert!(gate.take_announcement_with_path().is_none());
+}
+
+#[test]
+fn doubao_detection_invocation_l1_and_session_line_filtering() {
+    let dir = fixture_dir();
+    std::fs::write(dir.join("pwsh.exe"), []).unwrap();
+    std::fs::write(dir.join("doubao.ps1"), []).unwrap();
+    let reg = ToolRegistry::from_path(&std::env::join_paths([&dir]).unwrap());
+    assert!(reg.is_available(Agent::Doubao));
+    assert_eq!(reg.resolve_available_agent(Agent::Codebuddy), Some(Agent::Doubao));
+    assert_eq!(Agent::Doubao.approval(), ApprovalLevel::L1);
+
+    let mut cfg = ExternalAgentsConfig::default();
+    let ro = reg.invocation(&request(Agent::Doubao), &cfg, "id-1").unwrap();
+    assert!(ro.args.ends_with(&[
+        "-p".into(),
+        "检查 Synthetic ABC\n第二行".into(),
+        "--output-format".into(),
+        "text".into(),
+        "--permission-mode".into(),
+        "ask_risky".into(),
+    ]));
+
+    cfg.permission_mode = AgentPermissionMode::GuidedWrite;
+    cfg.doubao_model = "doubao-seed-2.0".into();
+    assert!(cfg.validate().is_ok());
+    let gw = reg.invocation(&request(Agent::Doubao), &cfg, "id-2").unwrap();
+    assert!(gw.args.ends_with(&[
+        "-p".into(),
+        "检查 Synthetic ABC\n第二行".into(),
+        "--output-format".into(),
+        "text".into(),
+        "--permission-mode".into(),
+        "always_allow".into(),
+        "--model".into(),
+        "doubao-seed-2.0".into(),
+    ]));
+
+    // Session metadata line is stripped on Succeeded + desktop export, while Failed keeps diagnostics.
+    let desktop = fixture_dir();
+    let mut gate = ActionGate { desktop: Some(desktop.clone()), ..Default::default() };
+    let mut req = request(Agent::Doubao);
+    req.export_to_desktop = true;
+    let id = gate.register(req, &ExternalAgentsConfig::default(), &reg, 0).unwrap();
+    assert!(gate.pending().is_some());
+    gate.resolve(&id, true, 1).unwrap();
+    gate.execution(&id).unwrap();
+    let raw = b"{\"type\":\"session\",\"session_id\":\"s-123\"}\r\n\n# \xe6\xa0\x87\xe9\xa2\x98\n\xe6\xad\xa3\xe6\x96\x87\n";
+    assert!(gate.finish_deferred(&id, ExecutionResult { state: TaskState::Succeeded, output: raw.to_vec() }, 2));
+    assert_eq!(gate.agent_task_output(&id).as_deref(), Some("# 标题\n正文"));
+    gate.save_export_sync(&id, 3);
+    let saved_path = gate.saved_output_path(&id).unwrap();
+    assert_eq!(std::fs::read_to_string(&saved_path).unwrap(), "# 标题\n正文");
+
+    let fail_id = gate.register(request(Agent::Doubao), &ExternalAgentsConfig::default(), &reg, 10).unwrap();
+    gate.resolve(&fail_id, true, 11).unwrap();
+    gate.execution(&fail_id).unwrap();
+    assert!(gate.finish_deferred(&fail_id, ExecutionResult { state: TaskState::Failed, output: raw.to_vec() }, 12));
+    assert!(gate.agent_task_output(&fail_id).unwrap().contains("\"type\":\"session\""));
+
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(desktop).unwrap();
 }

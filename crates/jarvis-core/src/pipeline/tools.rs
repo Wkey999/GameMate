@@ -13,6 +13,7 @@ pub(super) const AGENT_ALIASES: &[(&str, Agent)] = &[
     ("orca", Agent::Orca), ("奥卡", Agent::Orca), ("欧卡", Agent::Orca), ("龙娘", Agent::Orca),
     ("goose", Agent::Goose), ("大鹅", Agent::Goose), ("opencode", Agent::Opencode),
     ("openclaw", Agent::Openclaw), ("龙虾", Agent::Openclaw),
+    ("豆包cli", Agent::Doubao), ("豆包", Agent::Doubao), ("doubao", Agent::Doubao),
 ];
 
 /// Require an imperative at the beginning, an explicit named agent and an action.
@@ -1635,5 +1636,41 @@ mod tests {
             .unwrap();
         assert!(act2.summary.contains("帮手执行超时"), "summary={}", act2.summary);
         assert!(act2.detail.as_deref().unwrap_or_default().contains("300 秒"));
+    }
+
+    #[tokio::test]
+    async fn doubao_voice_aliases_and_fc_dispatch_require_l1() {
+        let req1 = delegation("让豆包整理今天的NBA早报").unwrap();
+        assert_eq!(req1.agent, Agent::Doubao);
+        assert!(req1.export_to_desktop);
+        assert_eq!(req1.task, "整理今天的NBA早报");
+
+        let req2 = delegation("让豆包cli总结这份内容").unwrap();
+        assert_eq!(req2.agent, Agent::Doubao);
+        assert_eq!(req2.task, "总结这份内容");
+
+        let req3 = delegation("让豆包cli整理这份总结").unwrap();
+        assert_eq!(req3.agent, Agent::Doubao);
+        assert!(req3.export_to_desktop);
+        assert_eq!(req3.task, "整理这份总结");
+
+        let (rt, fake, _) = fixture().await;
+        let status = rt.state.read().await.clone();
+        let fence = fc::FcFence::new(&status, 0);
+        let specs = crate::tools::fc::builtin_tool_specs(&status.advanced_settings, false);
+        let call = crate::tools::fc::ToolCall {
+            id: "doubao-fc".into(),
+            name: "delegate_external_agent".into(),
+            arguments: r#"{"agent":"doubao","task":"整理今日早报"}"#.into(),
+        };
+        assert_eq!(
+            rt.handle_fc_calls(&[call], &specs, "让豆包整理今日早报", &fence).await,
+            fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。")
+        );
+        let pending = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending.agent, Agent::Doubao);
+        assert!(pending.export_to_desktop);
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        rt.resolve_tool_approval(&pending.task_id, false).await.unwrap();
     }
 }
