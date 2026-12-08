@@ -130,10 +130,9 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
     let leading = [crate::tools::intent::COURTESY, &["去", "到", "在"]].concat();
     text = crate::tools::intent::strip_leading(text, &leading);
     let action = match text {
-        "下一首" | "切歌" | "换一首" | "换首歌" | "切下一首" | "跳过这首" => {
-            Some(MediaAction::Next)
-        }
-        "上一首" | "上首歌" | "切回上一首" | "放上一首" => {
+        "下一首" | "下一首歌" | "切歌" | "换一首" | "换首歌" | "换首歌听" | "再来一首"
+        | "切下一首" | "切下一首歌" | "放下一首" | "跳过这首" => Some(MediaAction::Next),
+        "上一首" | "上一首歌" | "上首歌" | "切回上一首" | "切回上一首歌" | "放上一首" => {
             Some(MediaAction::Previous)
         }
         command if crate::tools::media::is_music_stop_command(command) => {
@@ -142,7 +141,7 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
         "暂停音乐" | "暂停播放" | "暂停一下音乐" | "停一下歌" | "音乐暂停" => {
             Some(MediaAction::Pause)
         }
-        "继续播放" | "恢复播放" | "继续放歌" | "音乐继续" | "播放音乐" => {
+        "继续播放" | "恢复播放" | "继续放歌" | "音乐继续" | "播放音乐" | "放歌" => {
             Some(MediaAction::Play)
         }
         "现在放的什么歌" | "这首歌叫什么" | "当前在放什么歌" | "现在听的是什么歌" => {
@@ -279,6 +278,92 @@ fn error_reply(code: &str) -> &'static str {
 }
 
 impl JarvisRuntime {
+    /// A bare stop word only means music when built-in music is the thing playing.
+    pub(super) async fn stop_local_music_if_bare_stop(&self, text: &str) -> bool {
+        let command = text.trim().trim_end_matches(['。', '！', '!', '.', '，', ',']);
+        if !matches!(command, "停止" | "停" | "停一下" | "别放了" | "不要放了") { return false; }
+        let speaking = matches!(
+            self.state.read().await.voice_phase,
+            VoicePhase::Speaking | VoicePhase::PreparingSpeech
+        );
+        if speaking || self.tts.music_state().is_none() { return false; }
+        self.stop_local_music();
+        self.push_system_activity(SystemActivityKind::Media, "已停止内置音乐。".into(), None, None).await;
+        true
+    }
+
+    /// Auto-continue after a track reached its natural end, never after stop, pause, PvP or a manual switch.
+    pub(super) async fn tick_music_autonext(&self) {
+        let Some((generation, finished)) = self.tts.take_finished_music() else { return };
+        let (tone, dirs) = {
+            let state = self.state.read().await;
+            if !state.advanced_settings.media_control.enabled
+                || matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
+            {
+                return;
+            }
+            (
+                state.persona_config.tone.clone(),
+                self.synthetic.then(|| self.synthetic_song_dirs.clone()),
+            )
+        };
+        let id = finished.id.clone();
+        let next = tokio::task::spawn_blocking(move || {
+            crate::audio::songs::auto_next_local_song(dirs.as_deref(), &id, &tone)
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(next) = next else { return };
+        let title = autoplay::display_credit(&next.title, &next.artist);
+        let started = self.play_local_song_if_current(next, |state| {
+            self.tts.music_generation() == generation
+                && state.advanced_settings.media_control.enabled
+                && !matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
+        })
+        .await;
+        if started == Some(true) {
+            self.push_system_activity(
+                SystemActivityKind::Media,
+                format!("已自动连播下一首《{title}》。"),
+                None,
+                None,
+            )
+            .await;
+        }
+    }
+
+    /// Third-party mode with an idle player: start the local playlist instead of reporting no SMTC session.
+    async fn start_idle_local_playlist(&self, action: MediaAction, generation: u64) -> Option<String> {
+        if !matches!(action, MediaAction::Next | MediaAction::Previous | MediaAction::Play) { return None; }
+        let (tone, dirs) = {
+            let state = self.state.read().await;
+            if !autoplay::opted_in(&state) || self.tts.music_state().is_some() { return None; }
+            (
+                state.persona_config.tone.clone(),
+                self.synthetic.then(|| self.synthetic_song_dirs.clone()),
+            )
+        };
+        let song = tokio::task::spawn_blocking(move || {
+            crate::audio::songs::first_local_song(dirs.as_deref(), &tone)
+        })
+        .await
+        .ok()
+        .flatten()?;
+        let title = autoplay::display_credit(&song.title, &song.artist);
+        match self.play_local_song_if_current(song, |state| {
+            self.media_request_current(generation, None)
+                && autoplay::opted_in(state)
+                && self.tts.music_state().is_none()
+        })
+        .await
+        {
+            Some(true) => Some(format!("已开始播放本地歌单里的《{title}》。")),
+            Some(false) => Some(format!("已找到本地歌单里的《{title}》，但播放未能启动。")),
+            None => None,
+        }
+    }
+
     pub(super) async fn request_musicdl_install(&self) {
         let backend = self.media_backend.clone();
         let python = tokio::task::spawn_blocking(move || backend.detect_python()).await.ok().flatten();
@@ -335,6 +420,7 @@ impl JarvisRuntime {
     }
     /// Route after Agent approval/delegation and before any QA, capture, memory or cloud work.
     pub(super) async fn handle_music_utterance(&self, text: &str) -> bool {
+        if self.stop_local_music_if_bare_stop(text).await { return true; }
         let request = media_intent(text);
         if matches!(request, Some(MediaRequest::Download(_) | MediaRequest::Search { artist: Some(_), .. })) {
             return self.handle_media_utterance(text).await;
@@ -846,6 +932,9 @@ impl JarvisRuntime {
             }
             MediaRequest::Control(action) => {
                 if let Some(answer) = self.control_local_music(*action, generation).await? {
+                    return Ok(answer);
+                }
+                if let Some(answer) = self.start_idle_local_playlist(*action, generation).await {
                     return Ok(answer);
                 }
                 if *action != MediaAction::NowPlaying {

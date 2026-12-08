@@ -1539,3 +1539,132 @@ async fn media_controls_local_track_before_smtc_and_cycles_in_both_directions() 
     assert!(!rt.play_local_song_with_ducking(song).await);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn media_local_autonext_cycles_multi_track_and_stops_for_single_pause_stop_or_pvp() {
+    let (mut rt, _) = fixture();
+    rt.state.write().await.running = true;
+    rt.reset_to_listening().await;
+    let dir = crate::tools::tests::fixture_dir();
+    rt.synthetic_song_dirs = vec![dir.clone()];
+    std::fs::write(dir.join("one.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("two.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("songs.json"), r#"{"songs":[
+        {"id":"one","title":"第一首","default_file":"one.wav"},
+        {"id":"two","title":"第二首","default_file":"two.wav"}
+    ]}"#).unwrap();
+
+    // Multi-track: natural end auto-continues to next track without locking mic or Speaking.
+    let one = crate::audio::songs::resolve_local_song_by_id_in_dirs(
+        &[dir.clone()], "one", &PersonaTone::PureTool,
+    ).unwrap();
+    assert!(rt.play_local_song_with_ducking(one).await);
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    assert_eq!(rt.tts.music_state().unwrap().id, "two");
+    assert_eq!(rt.state.read().await.voice_phase, VoicePhase::Listening);
+    assert!(!rt.mic_flags.suppress_auto_vad.load(Ordering::Relaxed));
+    assert!(rt.state.read().await.system_activities.iter().any(|a| a.summary.contains("已自动连播下一首")));
+
+    // Wraps around from last track back to first.
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    assert_eq!(rt.tts.music_state().unwrap().id, "one");
+
+    // Paused track: never auto-switches.
+    assert!(rt.tts.pause_music());
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    let paused = rt.tts.music_state().unwrap();
+    assert_eq!(paused.id, "one");
+    assert!(paused.paused);
+
+    // Explicit stop: cancels pending auto-continue.
+    rt.stop_local_music();
+    rt.tick_music_autonext().await;
+    assert!(rt.tts.music_state().is_none());
+
+    // PvP: blocks auto-continue even after natural end.
+    let one = crate::audio::songs::resolve_local_song_by_id_in_dirs(
+        &[dir.clone()], "one", &PersonaTone::PureTool,
+    ).unwrap();
+    assert!(rt.play_local_song_with_ducking(one).await);
+    rt.tts.finish_music_for_test();
+    rt.state.write().await.game_status = GameAttachStatus::PausedForPvp { process_name: "pvp.exe".into() };
+    rt.tick_music_autonext().await;
+    assert!(rt.tts.music_state().is_none());
+    rt.state.write().await.game_status = GameAttachStatus::NoGame;
+
+    // Single-track library: never loops endlessly.
+    std::fs::remove_file(dir.join("two.wav")).unwrap();
+    let one = crate::audio::songs::resolve_local_song_by_id_in_dirs(
+        &[dir.clone()], "one", &PersonaTone::PureTool,
+    ).unwrap();
+    assert!(rt.play_local_song_with_ducking(one).await);
+    rt.tts.finish_music_for_test();
+    rt.tick_music_autonext().await;
+    assert!(rt.tts.music_state().is_none());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn media_colloquial_next_prev_bare_stop_and_idle_third_party_local_playlist() {
+    let (mut rt, fake) = fixture();
+    let dir = crate::tools::tests::fixture_dir();
+    rt.synthetic_song_dirs = vec![dir.clone()];
+    std::fs::write(dir.join("one.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("two.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("songs.json"), r#"{"songs":[
+        {"id":"one","title":"第一首","default_file":"one.wav"},
+        {"id":"two","title":"第二首","default_file":"two.wav"}
+    ]}"#).unwrap();
+
+    let one = crate::audio::songs::resolve_local_song_by_id_in_dirs(
+        &[dir.clone()], "one", &PersonaTone::PureTool,
+    ).unwrap();
+    assert!(rt.play_local_song_with_ducking(one).await);
+
+    // Colloquial "下一首歌" / "上一首歌"
+    assert!(rt.handle_media_utterance("下一首歌").await);
+    assert_eq!(rt.tts.music_state().unwrap().id, "two");
+    assert!(rt.handle_media_utterance("上一首歌").await);
+    assert_eq!(rt.tts.music_state().unwrap().id, "one");
+
+    // While speaking, bare "停止" prioritizes speech interruption over music.
+    rt.state.write().await.voice_phase = VoicePhase::Speaking;
+    assert!(!rt.stop_local_music_if_bare_stop("停止").await);
+    assert_eq!(rt.tts.music_state().unwrap().id, "one");
+    rt.state.write().await.voice_phase = VoicePhase::Listening;
+
+    // While playing built-in music (not speaking), bare "停止" / "别放了" stops built-in music.
+    rt.execute_qa_pipeline("停止".into(), false, None, None, Instant::now()).await;
+    assert!(rt.tts.music_state().is_none());
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    let two = crate::audio::songs::resolve_local_song_by_id_in_dirs(
+        &[dir.clone()], "two", &PersonaTone::PureTool,
+    ).unwrap();
+    assert!(rt.play_local_song_with_ducking(two).await);
+    rt.execute_qa_pipeline("别放了".into(), false, None, None, Instant::now()).await;
+    assert!(rt.tts.music_state().is_none());
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    // Third-party mode with idle player: "下一首" and "继续播放" start local playlist first.
+    {
+        let mut state = rt.state.write().await;
+        state.advanced_settings.media_control.enabled = true;
+        state.advanced_settings.media_control.musicdl_bridge_enabled = true;
+        state.advanced_settings.media_control.musicdl_auto_play = true;
+    }
+    assert!(rt.handle_media_utterance("下一首").await);
+    assert_eq!(rt.tts.music_state().unwrap().id, "one");
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    rt.stop_local_music();
+    assert!(rt.handle_media_utterance("继续播放").await);
+    assert_eq!(rt.tts.music_state().unwrap().id, "one");
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}

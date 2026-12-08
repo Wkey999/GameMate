@@ -117,6 +117,8 @@ struct MusicOutput {
     generation: Arc<AtomicU64>,
     volume: Arc<AtomicU32>,
     track: std::sync::Mutex<Option<MusicTrack>>,
+    /// A track that drained on its own, kept until the runtime decides whether to continue.
+    finished: std::sync::Mutex<Option<(u64, MusicState)>>,
 }
 
 impl Default for MusicOutput {
@@ -125,6 +127,7 @@ impl Default for MusicOutput {
             generation: Arc::new(AtomicU64::new(0)),
             volume: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
             track: std::sync::Mutex::new(None),
+            finished: std::sync::Mutex::new(None),
         }
     }
 }
@@ -141,6 +144,8 @@ impl MusicOutput {
             sink.stop();
         }
         *track = None;
+        // Any explicit stop or manual switch cancels a pending auto-continue.
+        *self.finished.lock().unwrap() = None;
         Some(next)
     }
 
@@ -150,10 +155,19 @@ impl MusicOutput {
         track.as_ref().map(|track| track.state.clone())
     }
 
+    /// Only a source that drained by itself counts; a paused track never does.
+    #[cfg(any(windows, test))]
+    fn record_finished(&self, track: Option<MusicTrack>) {
+        if let Some(track) = track.filter(|track| !track.state.paused) {
+            let generation = self.generation.load(Ordering::Acquire);
+            *self.finished.lock().unwrap() = Some((generation, track.state));
+        }
+    }
+
     #[cfg(windows)]
     fn remove_finished(&self, track: &mut Option<MusicTrack>) {
         if track.as_ref().and_then(|track| track.sink.as_ref()).is_some_and(|sink| sink.empty()) {
-            *track = None;
+            self.record_finished(track.take());
         }
     }
 
@@ -239,6 +253,23 @@ impl TtsHandle {
     }
 
     pub(crate) fn music_state(&self) -> Option<MusicState> { self.music.state() }
+
+    /// A track that played to its natural end, still owned by the current generation.
+    pub(crate) fn take_finished_music(&self) -> Option<(u64, MusicState)> {
+        let mut track = self.music.track.lock().unwrap();
+        self.music.remove_finished(&mut track);
+        drop(track);
+        let finished = self.music.finished.lock().unwrap().take()?;
+        (finished.0 == self.music.generation.load(Ordering::Acquire)).then_some(finished)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_music_for_test(&self) {
+        let mut track = self.music.track.lock().unwrap();
+        if track.as_ref().is_some_and(|track| !track.state.paused) {
+            self.music.record_finished(track.take());
+        }
+    }
 
     pub(crate) fn stop_music(&self) { self.music.reserve(None); }
 

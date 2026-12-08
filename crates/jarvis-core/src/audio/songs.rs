@@ -421,6 +421,17 @@ pub(crate) fn resolve_local_song_by_id_in_dirs(
 pub(crate) fn adjacent_local_song(
     dirs: Option<&[PathBuf]>, current_id: &str, backwards: bool, tone: &PersonaTone,
 ) -> Option<ResolvedLocalSong> {
+    let tracks = local_playlist_tracks(dirs, tone);
+    let index = tracks.iter().position(|track| track.id == current_id)?;
+    let len = tracks.len();
+    let next = if backwards { (index + len - 1) % len } else { (index + 1) % len };
+    tracks.into_iter().nth(next)
+}
+
+/// Ordered, deduplicated tracks that actually have playable audio.
+pub(crate) fn local_playlist_tracks(
+    dirs: Option<&[PathBuf]>, tone: &PersonaTone,
+) -> Vec<ResolvedLocalSong> {
     let native_dirs;
     let dirs = match dirs {
         Some(dirs) => dirs,
@@ -440,10 +451,23 @@ pub(crate) fn adjacent_local_song(
             }
         }
     }
+    tracks
+}
+
+/// Auto-continue after a natural end: never replays a one-track library.
+pub(crate) fn auto_next_local_song(
+    dirs: Option<&[PathBuf]>, current_id: &str, tone: &PersonaTone,
+) -> Option<ResolvedLocalSong> {
+    let tracks = local_playlist_tracks(dirs, tone);
+    if tracks.len() < 2 { return None; }
     let index = tracks.iter().position(|track| track.id == current_id)?;
-    let len = tracks.len();
-    let next = if backwards { (index + len - 1) % len } else { (index + 1) % len };
+    let next = (index + 1) % tracks.len();
     tracks.into_iter().nth(next)
+}
+
+/// Start an idle local playlist from its first playable track.
+pub(crate) fn first_local_song(dirs: Option<&[PathBuf]>, tone: &PersonaTone) -> Option<ResolvedLocalSong> {
+    local_playlist_tracks(dirs, tone).into_iter().next()
 }
 
 pub fn ensure_default_song_dir_and_template() -> Result<(PathBuf, bool), String> {

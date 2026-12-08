@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Text, VStack } from '@astryxdesign/core';
-import { copyActivityContent, getAgentTaskOutput, openAgentSavedFile } from '../services/coreBridge';
+import { copyActivityContent, getAgentTaskOutput, openAgentSavedFile, saveAgentTaskToDesktop } from '../services/coreBridge';
 import type { AgentTask } from '../types/agents';
 import type { SystemActivityItem } from '../types/protocol';
 
@@ -11,10 +11,11 @@ function ActivityRow({ item, completed, results, onPermissions }: { item: System
   const [output, setOutput] = useState<string | null>(null);
   const [loadError, setLoadError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
+  const [savedPath, setSavedPath] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
-    setOutput(null); setLoadError(''); setActionMessage('');
+    setOutput(null); setLoadError(''); setActionMessage(''); setSavedPath(null);
     if (item.kind === 'agent' && item.task_id && completed) {
       const id = item.task_id;
       let pending = results.get(id);
@@ -25,7 +26,8 @@ function ActivityRow({ item, completed, results, onPermissions }: { item: System
     return () => { current = false; };
   }, [item.kind, item.task_id, completed, results, attempt]);
   const text = (completed ? output : null) ?? item.detail ?? '';
-  const filename = item.output_path?.split(/[\\/]/).pop();
+  const outputPath = savedPath ?? item.output_path;
+  const filename = outputPath?.split(/[\\/]/).pop();
   return <VStack gap={1}>
     <Text type="supporting" size="sm">{new Date(item.timestamp_ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })} · {names[item.kind]}</Text>
     <Text wordBreak="break-word">{item.summary}</Text>
@@ -36,9 +38,17 @@ function ActivityRow({ item, completed, results, onPermissions }: { item: System
       try { await copyActivityContent(text); setActionMessage('已复制'); }
       catch { setActionMessage('复制失败，请重试。'); }
     }} />}
-    {item.output_path && item.task_id && <>
+    {text && item.kind === 'agent' && item.task_id && !outputPath && <Button label="保存到桌面" size="sm" clickAction={async () => {
+      setActionMessage('');
+      try {
+        const path = await saveAgentTaskToDesktop(item.task_id!);
+        setSavedPath(path);
+        setActionMessage(`已保存到桌面：${path.split(/[\\/]/).pop()}`);
+      } catch (error) { setActionMessage(typeof error === 'string' ? error : error instanceof Error ? error.message : '保存到桌面失败，请重试。'); }
+    }} />}
+    {outputPath && item.task_id && <>
       <Text weight="medium" wordBreak="break-word">{filename}</Text>
-      <Text type="supporting" wordBreak="break-all">{item.output_path}</Text>
+      <Text type="supporting" wordBreak="break-all">{outputPath}</Text>
       <Button label="打开文件" size="sm" clickAction={async () => {
         setActionMessage('');
         try { await openAgentSavedFile(item.task_id!); }

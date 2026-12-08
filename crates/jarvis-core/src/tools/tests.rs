@@ -1133,3 +1133,84 @@ fn deferred_export_releases_gate_and_never_announces_before_disk_commit() {
     assert!(gate.take_announcement().is_none());
     std::fs::remove_dir_all(desktop).unwrap();
 }
+
+#[test]
+fn document_delivery_intent_and_manual_export_safety() {
+    for text in [
+        "写一份今天的 NBA 早报",
+        "把总结写下来",
+        "整理一份报告",
+        "整理一份项目文档",
+        "生成一份周报",
+    ] {
+        assert!(document_delivery_intent(text), "expected document delivery: {text}");
+    }
+    for text in [
+        "查一下这个报错",
+        "检查一下代码",
+        "看一下这个文档",
+        "分析一下这份报告",
+        "为什么写一份早报这么慢",
+    ] {
+        assert!(!document_delivery_intent(text), "expected non-delivery: {text}");
+    }
+
+    // Manual export uses create_new(true) (never overwrites) and validates saved path.
+    let desktop = fixture_dir();
+    let cfg = ExternalAgentsConfig::default();
+    let mut gate = ActionGate {
+        desktop: Some(desktop.clone()),
+        ..Default::default()
+    };
+    let id = gate.register(request(Agent::Codex), &cfg, &registry(), 0).unwrap();
+    gate.resolve(&id, true, 1).unwrap();
+    gate.execution(&id).unwrap();
+    gate.finish_deferred(
+        &id,
+        ExecutionResult {
+            state: TaskState::Succeeded,
+            output: b"# NBA Morning Brief".to_vec(),
+        },
+        2,
+    );
+    let now = 5_000;
+    // Pre-create the first candidate name to prove create_new(true) picks a fresh suffix without overwriting.
+    let existing = desktop.join("GameMate-整理-19700101-0000.md");
+    std::fs::write(&existing, b"keep-existing").unwrap();
+    let job = gate.take_manual_export(&id, now).unwrap();
+    let path = job.save_checked().unwrap();
+    assert_ne!(path, existing);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep-existing");
+    assert_eq!(std::fs::read(&path).unwrap(), b"# NBA Morning Brief");
+    gate.finish_manual_export(&id, Ok(path.clone()));
+    assert_eq!(gate.take_manual_export(&id, now).err(), Some("agent_already_saved"));
+    assert_eq!(gate.saved_output_path(&id).as_deref(), Some(path.as_path()));
+    std::fs::remove_dir_all(desktop).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn manual_export_rejects_reparse_desktop() {
+    use std::os::windows::ffi::OsStrExt;
+    let root = fixture_dir();
+    let target = root.join("real-target");
+    let junction = root.join("desktop-junction");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir(&junction).unwrap();
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "rmdir", &junction.to_string_lossy(), "&&", "mklink", "/J", &junction.to_string_lossy(), &target.to_string_lossy()])
+        .status()
+        .unwrap();
+    if status.success() {
+        let mut gate = ActionGate { desktop: Some(junction.clone()), ..Default::default() };
+        let id = gate.register(request(Agent::Codex), &ExternalAgentsConfig::default(), &registry(), 0).unwrap();
+        gate.resolve(&id, true, 1).unwrap();
+        gate.execution(&id).unwrap();
+        gate.finish_deferred(&id, ExecutionResult { state: TaskState::Succeeded, output: b"secret".to_vec() }, 2);
+        let job = gate.take_manual_export(&id, 5_000).unwrap();
+        assert!(job.save_checked().is_err());
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    }
+    let _ = junction.as_os_str().encode_wide().count();
+    std::fs::remove_dir_all(root).unwrap();
+}

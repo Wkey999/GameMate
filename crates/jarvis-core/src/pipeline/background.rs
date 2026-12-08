@@ -41,6 +41,7 @@ impl JarvisRuntime {
             loop {
                 tick.tick().await;
                 runtime.tick_frame_sampler(&mut last_sample_at_ms).await;
+                runtime.tick_music_autonext().await;
             }
         });
 

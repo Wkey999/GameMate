@@ -793,7 +793,9 @@ impl JarvisRuntime {
                 request.export_to_desktop |= original.contains("桌面")
                     || original.to_ascii_lowercase().contains("desktop")
                     || request.task.contains("桌面")
-                    || request.task.to_ascii_lowercase().contains("desktop");
+                    || request.task.to_ascii_lowercase().contains("desktop")
+                    || crate::tools::document_delivery_intent(original)
+                    || crate::tools::document_delivery_intent(&request.task);
                 let preview = request.task.clone();
                 request.task =
                     tools::task_with_context(&request.task, &self.state.read().await.recent_qa);

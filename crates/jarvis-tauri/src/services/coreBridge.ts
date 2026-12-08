@@ -141,6 +141,16 @@ export async function openAgentSavedFile(taskId: string): Promise<void> {
   if (!(task?.state === 'succeeded' && task.output_path) && !receipt) throw new Error('这项任务没有已保存的文件。');
   activityPreviewEffects.opened.push(taskId);
 }
+export async function saveAgentTaskToDesktop(taskId: string): Promise<string> {
+  if (isTauri()) return invoke<string>('save_agent_task_to_desktop', { taskId });
+  if (activityPreviewEffects.failOpen) throw new Error('保存的文件已删除或无法访问。');
+  const task = browserPreviewState.agent_tasks?.find(t => t.id === taskId);
+  if (!task || !['succeeded', 'failed'].includes(task.state)) throw new Error('这项任务没有可保存的正文。');
+  const path = `C:/Users/预览/Desktop/GameMate-整理-${taskId}.md`;
+  task.output_path = path;
+  activityPreviewEffects.opened.push(taskId);
+  return path;
+}
 export async function copyActivityContent(text: string): Promise<void> {
   if (isTauri()) { await navigator.clipboard.writeText(text); return; }
   if (activityPreviewEffects.failCopy) throw new Error('复制失败，请重试。');

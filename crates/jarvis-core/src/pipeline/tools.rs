@@ -49,7 +49,8 @@ pub(super) fn delegation(text: &str) -> Option<AgentRequest> {
     Some(AgentRequest {
         agent,
         task: task.to_owned(),
-        export_to_desktop: crate::tools::desktop_intent(task),
+        export_to_desktop: crate::tools::desktop_intent(task)
+            || crate::tools::document_delivery_intent(task),
         model: None,
         target: None,
     })
@@ -177,6 +178,23 @@ impl JarvisRuntime {
         open(&path)
     }
 
+    /// One-click desktop save for a finished task that has no file yet. Repeating it is a no-op.
+    pub async fn save_agent_task_to_desktop(&self, task_id: &str) -> Result<String, String> {
+        let mut gate = self.agent_gate.lock().await;
+        if let Some(path) = gate.saved_output_path(task_id) {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        let job = gate
+            .take_manual_export(task_id, now_epoch_ms())
+            .map_err(str::to_owned)?;
+        let saved = job.save_checked();
+        let path = saved.clone().map_err(str::to_owned)?;
+        gate.finish_manual_export(task_id, saved);
+        drop(gate);
+        self.publish_agent_state().await;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
     pub(super) async fn publish_agent_state(&self) {
         // Keep publication under the gate lock so older snapshots cannot overwrite a newer decision.
         let mut gate = self.agent_gate.lock().await;
@@ -232,7 +250,8 @@ impl JarvisRuntime {
         &self,
         mut request: AgentRequest,
     ) -> Result<String, &'static str> {
-        request.export_to_desktop |= crate::tools::desktop_intent(&request.task);
+        request.export_to_desktop |= crate::tools::desktop_intent(&request.task)
+            || crate::tools::document_delivery_intent(&request.task);
         let preview = request.task.chars().take(240).collect::<String>();
         self.dispatch_agent_with_preview(request, &preview).await
     }
@@ -283,7 +302,7 @@ impl JarvisRuntime {
         }
         self.queue_agent_notice(
             if request.export_to_desktop {
-                "整理结果将由 GameMate 保存为桌面 Markdown，需要确认。确认执行，还是取消？"
+                "整理结果将由 GameMate 保存为桌面 Markdown，需要确认。确认后将在桌面创建新的 Markdown 文件，不覆盖已有文件。确认执行，还是取消？"
             } else if needs_approval {
                 "这次派发需要先确认。允许这次，还是这次不行？"
             } else {
@@ -1416,5 +1435,47 @@ mod tests {
         );
         assert!(rt.agent_notices.lock().unwrap().is_empty());
         assert!(spoken.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn document_delivery_delegation_defaults_desktop_and_save_agent_task_to_desktop_is_idempotent() {
+        let write_req = delegation("派 Codex 写一份今天的 NBA 早报").unwrap();
+        assert!(write_req.export_to_desktop);
+        let summary_req = delegation("让 Codex 把总结写下来").unwrap();
+        assert!(summary_req.export_to_desktop);
+        let inspect_req = delegation("派 Codex 查一下这个报错").unwrap();
+        assert!(!inspect_req.export_to_desktop);
+        let code_req = delegation("让 Codex 检查一下代码").unwrap();
+        assert!(!code_req.export_to_desktop);
+
+        let (rt, fake, _) = fixture().await;
+        let desktop = crate::tools::tests::fixture_dir();
+        rt.agent_gate.lock().await.desktop = Some(desktop.clone());
+        let id = rt.dispatch_external_agent(inspect_req).await.unwrap();
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        assert!(!rt.agent_gate.lock().await.tasks()[0].export_to_desktop);
+        fake.release.add_permits(1);
+        settle(&rt, TaskState::Succeeded).await;
+        assert!(rt.agent_gate.lock().await.tasks()[0].output_path.is_none());
+
+        let first = rt.save_agent_task_to_desktop(&id).await.unwrap();
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 1);
+        assert_eq!(
+            rt.state.read().await.agent_tasks[0].output_path.as_deref(),
+            Some(first.as_str())
+        );
+        let second = rt.save_agent_task_to_desktop(&id).await.unwrap();
+        assert_eq!(second, first);
+        assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 1);
+        assert!(rt.save_agent_task_to_desktop("unknown-task").await.is_err());
+
+        // Document delivery defaults to export_to_desktop=true and still requires L1 approval.
+        let write_id = rt.dispatch_external_agent(write_req).await.unwrap();
+        let pending = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending.task_id, write_id);
+        assert!(pending.export_to_desktop);
+        rt.resolve_tool_approval(&write_id, false).await.unwrap();
+
+        std::fs::remove_dir_all(desktop).unwrap();
     }
 }

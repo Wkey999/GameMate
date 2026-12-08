@@ -509,7 +509,8 @@ impl ActionGate {
         registry: &ToolRegistry,
         now: u64,
     ) -> Result<String, &'static str> {
-        request.export_to_desktop |= desktop_intent(&request.task);
+        request.export_to_desktop |= desktop_intent(&request.task)
+            || document_delivery_intent(&request.task);
         let preview = request.task.chars().take(240).collect::<String>();
         self.register_with_preview(request, &preview, cfg, registry, now)
     }
@@ -817,6 +818,31 @@ impl ActionGate {
             self.finish_export(id, job.save());
         }
     }
+    /// One-click save of a finished task's own output. Never overwrites and never writes twice.
+    pub(crate) fn take_manual_export(&mut self, id: &str, now: u64) -> Result<DesktopExport, &'static str> {
+        let desktop = self.desktop_dir().ok_or("系统桌面目录不可用")?;
+        let e = self
+            .entries
+            .iter()
+            .find(|e| e.task.id == id && matches!(e.task.state, TaskState::Succeeded | TaskState::Failed))
+            .ok_or("agent_unknown_task")?;
+        if e.task.output_path.is_some() {
+            return Err("agent_already_saved");
+        }
+        let output = bounded_utf8(&e.output);
+        if output.trim().is_empty() {
+            return Err("输出为空");
+        }
+        Ok(DesktopExport { desktop: Some(desktop), output: output.into_bytes(), now })
+    }
+    pub(crate) fn finish_manual_export(&mut self, id: &str, saved: Result<PathBuf, &'static str>) {
+        if let Ok(path) = saved
+            && let Some(e) = self.entries.iter_mut().find(|e| e.task.id == id)
+        {
+            e.task.output_path = Some(path.to_string_lossy().into_owned());
+            self.register_saved_desktop(id, path);
+        }
+    }
     pub(crate) fn desktop_dir(&self) -> Option<PathBuf> {
         #[cfg(test)]
         {
@@ -848,6 +874,16 @@ pub(crate) struct DesktopExport {
 impl DesktopExport {
     pub(crate) fn save(self) -> Result<PathBuf, &'static str> {
         save_markdown(self.desktop.as_deref(), &self.output, self.now)
+    }
+    /// Same non-overwriting write, then the shared link/ADS/desktop validation.
+    pub(crate) fn save_checked(self) -> Result<PathBuf, &'static str> {
+        let desktop = self.desktop.clone().ok_or("系统桌面目录不可用")?;
+        let path = self.save()?;
+        if validate_saved_output(&path, &desktop).is_err() {
+            let _ = std::fs::remove_file(&path);
+            return Err("桌面文件未通过安全校验");
+        }
+        Ok(path)
     }
 }
 fn complete(e: &mut Entry, result: ExecutionResult) {
@@ -896,6 +932,41 @@ pub(crate) fn desktop_intent(text: &str) -> bool {
     .iter()
     .any(|s| compact.contains(s))
         && ["写", "存", "放到", "导出", "生成", "整理"].iter().any(|s| compact.contains(s))
+}
+
+/// A request for a standalone written deliverable, which GameMate saves to the desktop by default.
+pub(crate) fn document_delivery_intent(text: &str) -> bool {
+    if intent::discussion(text) { return false; }
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    // Pure inspection never becomes a document deliverable.
+    if [
+        "查一下", "查一查", "查询", "检查", "分析", "排查", "看一下", "看看", "搜一下", "搜索",
+        "解释", "说明", "报错", "是什么", "有哪些",
+    ]
+    .iter()
+    .any(|s| compact.contains(s))
+    {
+        return false;
+    }
+    if [
+        "写一份", "写个", "写一篇", "写下来", "写出来", "写成", "整理一份", "整理成", "做一份",
+        "做个", "生成一份", "生成个", "汇总一份", "撰写", "起草",
+    ]
+    .iter()
+    .any(|s| compact.contains(s))
+    {
+        return true;
+    }
+    let noun = [
+        "早报", "日报", "周报", "月报", "报告", "总结", "攻略", "文档", "笔记", "清单", "纪要",
+        "方案", "大纲", "手册", "文章",
+    ]
+    .iter()
+    .any(|s| compact.contains(s));
+    let verb = ["写", "整理", "做", "生成", "汇总", "输出", "保存", "存", "导出"]
+        .iter()
+        .any(|s| compact.contains(s));
+    noun && verb
 }
 pub(crate) fn truncate_utf8(text: &str, limit: usize) -> &str {
     let mut end = text.len().min(limit);

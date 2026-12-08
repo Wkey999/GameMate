@@ -1965,6 +1965,7 @@ impl JarvisRuntime {
         }
         let cleaned_question = match decision {
             UtteranceDecision::BargeInStop => {
+                if self.stop_local_music_if_bare_stop(&raw_question).await { return; }
                 self.interrupt_active_speech().await;
                 return;
             }

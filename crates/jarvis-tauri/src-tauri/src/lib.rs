@@ -10,13 +10,17 @@ use tauri::{
 mod custom_companion;
 mod system_readings;
 
-fn trusted_result_window(window: &tauri::WebviewWindow) -> Result<(), String> {
-    let url = window.url().map_err(|_| "无法确认本机应用窗口。")?;
+fn trusted_result_target(label: &str, url: &tauri::Url) -> bool {
     let packaged = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost") && url.port().is_none());
     let development = cfg!(debug_assertions) && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1") && url.port() == Some(1420);
-    if window.label() == "main" && (packaged || development) { Ok(()) }
+    label == "main" && (packaged || development)
+}
+
+fn trusted_result_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let url = window.url().map_err(|_| "无法确认本机应用窗口。")?;
+    if trusted_result_target(window.label(), &url) { Ok(()) }
     else { Err("帮手结果仅供本机应用主窗口使用。".into()) }
 }
 
@@ -24,6 +28,12 @@ fn trusted_result_window(window: &tauri::WebviewWindow) -> Result<(), String> {
 async fn get_agent_task_output(window: tauri::WebviewWindow, state: tauri::State<'_, JarvisRuntime>, task_id: String) -> Result<Option<String>, String> {
     trusted_result_window(&window)?;
     Ok(state.agent_task_output(&task_id).await)
+}
+
+#[tauri::command]
+async fn save_agent_task_to_desktop(window: tauri::WebviewWindow, state: tauri::State<'_, JarvisRuntime>, task_id: String) -> Result<String, String> {
+    trusted_result_window(&window)?;
+    state.save_agent_task_to_desktop(&task_id).await
 }
 
 #[tauri::command]
@@ -1088,6 +1098,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_agent_task_output,
+            save_agent_task_to_desktop,
             open_agent_saved_file,
             pick_and_import_local_song_audio,
             save_local_song_entry,
