@@ -840,6 +840,16 @@ pub enum CoreCommand {
     GetSnapshotStatus,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MusicLyricSnapshot {
+    pub active: bool,
+    pub paused: bool,
+    pub title: String,
+    pub artist: String,
+    pub current_line: String,
+    pub next_line: Option<String>,
+}
+
 /// Real-time events pushed from `jarvis-core` to any subscribed shell/plugin host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
@@ -847,6 +857,7 @@ pub enum CoreEvent {
     SystemActivityAdded(SystemActivityItem),
     McpStatusChanged { revision: u64, statuses: Vec<crate::tools::mcp::McpServerStatus> },
     MediaStatusChanged(MediaStatus),
+    MusicLyricChanged(MusicLyricSnapshot),
     AgentTasksChanged {
         revision: u64,
         tasks: Vec<crate::tools::AgentTask>,

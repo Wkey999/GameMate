@@ -35,12 +35,13 @@ impl JarvisRuntime {
 
         let runtime = self.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            let mut tick = tokio::time::interval(Duration::from_millis(250));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut last_sample_at_ms = 0u64;
             loop {
                 tick.tick().await;
                 runtime.tick_frame_sampler(&mut last_sample_at_ms).await;
+                runtime.tick_music_lyrics().await;
                 if !runtime.autonext_in_flight.swap(true, Ordering::AcqRel) {
                     let rt = runtime.clone();
                     tokio::spawn(async move {

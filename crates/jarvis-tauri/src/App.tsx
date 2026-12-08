@@ -23,11 +23,15 @@ import {
   type ApiKeyProvider,
   type CompanionArtwork,
   previewSubtitleOverlay,
+  resetSubtitleOverlayPosition,
   saveSubtitleStyle,
+  setLyricsOverlayEnabled,
   setSubtitleOverlayEnabled,
+  setSubtitleOverlayLocked,
   showMainModelSettings,
   subscribeCoreEvents,
   subscribePreparationReportChanged,
+  subscribeSubtitlePositionChanged,
   updateSubtitleOverlayStyle,
   type SubtitleStyleConfig,
 } from './services/coreBridge';
@@ -103,6 +107,8 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
       return ev.payload.revision < (prev.mcp_revision ?? 0) ? prev : { ...prev, mcp_revision: ev.payload.revision, mcp_statuses: ev.payload.statuses };
     case 'media_status_changed':
       return { ...prev, media_status: ev.payload };
+    case 'music_lyric_changed':
+      return prev;
     case 'agent_tasks_changed':
       if (ev.payload.revision < (prev.agent_revision ?? 0)) return prev;
       return { ...prev, agent_revision: ev.payload.revision, agent_tasks: ev.payload.tasks, pending_tool_approval: ev.payload.pending, agent_detections: ev.payload.detections };
@@ -202,14 +208,36 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleConfig>(() =>
     loadSubtitleStyle(),
   );
+  const [subtitleLocked, setSubtitleLocked] = useState<boolean>(true);
+  const lyricsEnabled = Boolean(subtitleStyle.lyricsEnabled);
 
   useEffect(() => {
     if (!isPreparationReport) void setSubtitleOverlayEnabled(subtitleEnabled);
   }, [isPreparationReport, subtitleEnabled]);
 
   useEffect(() => {
-    if (!isPreparationReport) void updateSubtitleOverlayStyle(subtitleStyle, false);
-  }, []);
+    if (isPreparationReport) return;
+    void setLyricsOverlayEnabled(Boolean(subtitleStyle.lyricsEnabled));
+    void setSubtitleOverlayLocked(true);
+    void updateSubtitleOverlayStyle(subtitleStyle, false);
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void subscribeSubtitlePositionChanged((pos) => {
+      if (!active) return;
+      setSubtitleStyle((prev) => {
+        const next = { ...prev, posX: pos.x, posY: pos.y };
+        saveSubtitleStyle(next);
+        return next;
+      });
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isPreparationReport]);
 
   // 性能护栏：游戏附着状态交给外观 Provider（配合"自动降级"开关切到 data-perf="low"）。
   const { setGameAttached } = useAppearance();
@@ -586,8 +614,34 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
     await previewSubtitleOverlay();
   }
 
+  function handleToggleLyrics() {
+    setSubtitleStyle((prev) => {
+      const next = { ...prev, lyricsEnabled: !prev.lyricsEnabled };
+      saveSubtitleStyle(next);
+      void setLyricsOverlayEnabled(Boolean(next.lyricsEnabled));
+      return next;
+    });
+  }
+
+  function handleToggleSubtitleLock() {
+    setSubtitleLocked((prev) => {
+      const next = !prev;
+      void setSubtitleOverlayLocked(next);
+      return next;
+    });
+  }
+
+  function handleResetSubtitlePosition() {
+    setSubtitleStyle((prev) => {
+      const next = { ...prev, posX: null, posY: null };
+      saveSubtitleStyle(next);
+      return next;
+    });
+    void resetSubtitleOverlayPosition();
+  }
+
   function handleResetSubtitleStyle() {
-    handleSubtitleStyleChange({ ...DEFAULT_SUBTITLE_STYLE });
+    handleSubtitleStyleChange({ ...DEFAULT_SUBTITLE_STYLE, lyricsEnabled });
   }
 
   const preparationActions = {
@@ -639,8 +693,13 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       isBrowserPreview={!isTauri()}
       sessionPending={sessionPending}
       subtitleEnabled={subtitleEnabled}
+      lyricsEnabled={lyricsEnabled}
+      subtitleLocked={subtitleLocked}
       subtitleStyle={subtitleStyle}
       onToggleSubtitle={handleToggleSubtitle}
+      onToggleLyrics={handleToggleLyrics}
+      onToggleSubtitleLock={handleToggleSubtitleLock}
+      onResetSubtitlePosition={handleResetSubtitlePosition}
       onSubtitleStyleChange={handleSubtitleStyleChange}
       onPreviewSubtitle={handlePreviewSubtitle}
       onResetSubtitleStyle={handleResetSubtitleStyle}

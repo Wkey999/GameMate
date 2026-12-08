@@ -20,7 +20,9 @@ use crate::audio::masters::persona_to_master_key;
 use crate::protocol::{LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, PersonaTone};
 mod musicdl;
 pub use musicdl::{delete_cached_musicdl_song, inspect_musicdl_cache, musicdl_download_dir_in, sync_downloaded_songs_in};
-pub(crate) use musicdl::{MusicdlStaging, import_fetched_song_in, validated_musicdl_audio};
+pub(crate) use musicdl::{
+    MusicdlStaging, import_fetched_song_with_lyric_in, validated_musicdl_audio,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SongCatalog {
@@ -1756,6 +1758,35 @@ mod tests {
         assert_eq!(adjacent_local_song(Some(&[dir.clone()]), "musicdl_1", false, &tone).unwrap().id, "musicdl_2");
         assert!(auto_next_local_song(Some(&[dir.clone()]), "365_miles", &tone).is_none());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn musicdl_import_saves_sidecar_lrc_and_delete_cleans_it_up() {
+        let dir = temp_song_dir("musicdl-lrc-sidecar");
+        let src = dir.join("raw.wav");
+        let mut wav = vec![0u8; 512];
+        wav[..12].copy_from_slice(b"RIFF\0\0\0\0WAVE");
+        fs::write(&src, wav).unwrap();
+
+        let tone = PersonaTone::PureTool;
+        let song = import_fetched_song_with_lyric_in(
+            &src,
+            &dir,
+            "测试歌",
+            "测试歌手",
+            "测试歌",
+            Some("[00:01.00]歌词一\n[00:02.00]歌词二"),
+            &tone,
+        )
+        .unwrap();
+        let lrc_path = song.path.with_extension("lrc");
+        assert!(lrc_path.is_file());
+        assert!(crate::audio::lyrics::load_sidecar_lrc(&song.path).is_some());
+
+        musicdl::delete_cached_musicdl_song_in(&song.id, &tone, &dir).unwrap();
+        assert!(!song.path.exists());
+        assert!(!lrc_path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

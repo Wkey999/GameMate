@@ -452,9 +452,19 @@ export type CoreCommand =
 export type SystemActivityKind = 'media' | 'agent' | 'mcp' | 'desktop' | 'extension';
 export interface SystemActivityItem { id: string; timestamp_ms: number; kind: SystemActivityKind; summary: string; detail?: string | null; action_hint?: string | null; task_id?: string | null; output_path?: string | null }
 
+export interface MusicLyricSnapshot {
+  active: boolean;
+  paused: boolean;
+  title: string;
+  artist: string;
+  current_line: string;
+  next_line: string | null;
+}
+
 export type CoreEvent =
   | { event: 'system_activity_added'; payload: SystemActivityItem }
   | { event: 'media_status_changed'; payload: import('./media').MediaStatus }
+  | { event: 'music_lyric_changed'; payload: MusicLyricSnapshot }
   | { event: 'agent_tasks_changed'; payload: { revision: number; tasks: AgentTask[]; pending: PendingToolApproval | null; detections: AgentDetection[] } }
   | { event: 'mcp_status_changed'; payload: { revision: number; statuses: import('./mcp').McpServerStatus[] } }
   | { event: 'preparation_answered'; payload: { request_id: string; reply: { Ok: string } | { Err: string } } }

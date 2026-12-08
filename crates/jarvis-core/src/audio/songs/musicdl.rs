@@ -79,6 +79,7 @@ pub(crate) fn delete_cached_musicdl_song_in(
                 Err(restore) => Err(format!("无法删除缓存文件，也无法恢复歌单：{error}；{restore}")),
             };
         }
+        crate::audio::lyrics::remove_sidecar_lrc(&path);
     }
     Ok(inspect_musicdl_cache_in(Some(songs), tone))
 }
@@ -246,8 +247,15 @@ fn audio_extension(path: &Path) -> Option<String> {
     Some(path.extension()?.to_str()?.to_ascii_lowercase())
 }
 
+#[cfg(test)]
 pub(crate) fn import_fetched_song_in(
     src: &Path, songs_dir: &Path, title: &str, artist: &str, query_alias: &str, tone: &PersonaTone,
+) -> Result<ResolvedLocalSong, String> {
+    import_fetched_song_with_lyric_in(src, songs_dir, title, artist, query_alias, None, tone)
+}
+
+pub(crate) fn import_fetched_song_with_lyric_in(
+    src: &Path, songs_dir: &Path, title: &str, artist: &str, query_alias: &str, lyric: Option<&str>, tone: &PersonaTone,
 ) -> Result<ResolvedLocalSong, String> {
     let _lock = SYNC_LOCK.lock().map_err(|e| e.to_string())?;
     if !songs_dir.is_absolute() || !songs_dir.ancestors().all(plain) {
@@ -256,7 +264,12 @@ pub(crate) fn import_fetched_song_in(
     let ext = audio_extension(src).filter(|ext| LOCAL_AUDIO_EXTENSIONS.contains(&ext.as_str()))
         .ok_or("音频格式无效")?;
     let (_, id) = import_one(src, songs_dir, tone, &ext, Some((title, artist, query_alias)))?;
-    resolve_local_song_by_id_in_dirs(&[songs_dir.to_path_buf()], &id, tone).ok_or("曲目无法加入歌单".into())
+    let song = resolve_local_song_by_id_in_dirs(&[songs_dir.to_path_buf()], &id, tone)
+        .ok_or("曲目无法加入歌单")?;
+    if let Some(raw) = lyric.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = crate::audio::lyrics::save_sidecar_lrc(&song.path, raw);
+    }
+    Ok(song)
 }
 
 fn import_one(

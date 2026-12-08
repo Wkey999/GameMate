@@ -8,6 +8,7 @@ use tauri::{
 };
 
 mod custom_companion;
+mod subtitle_native;
 mod system_readings;
 
 fn trusted_result_target(label: &str, url: &tauri::Url) -> bool {
@@ -898,97 +899,106 @@ fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
 }
 
-fn configure_subtitle_overlay_window(sub_win: &tauri::WebviewWindow) {
-    let _ = sub_win.set_always_on_top(true);
-    let _ = sub_win.set_ignore_cursor_events(true);
-}
-
-fn compute_subtitle_bounds(
-    app: &tauri::AppHandle,
-    bottom_offset: f64,
-) -> (f64, f64, Option<(f64, f64)>) {
-    let clamped_offset = bottom_offset.clamp(8.0, 420.0);
-    let win_h = 180.0_f64;
-    match app.primary_monitor() {
-        Ok(Some(monitor)) => {
-            let scale = monitor.scale_factor().max(1.0);
-            let mon_w = monitor.size().width as f64 / scale;
-            let mon_h = monitor.size().height as f64 / scale;
-            let mon_x = monitor.position().x as f64 / scale;
-            let mon_y = monitor.position().y as f64 / scale;
-            let w = 960.0_f64.min((mon_w - 80.0).max(480.0));
-            let x = mon_x + (mon_w - w) / 2.0;
-            let y = mon_y + mon_h - win_h - clamped_offset;
-            (w, win_h, Some((x, y)))
-        }
-        _ => (960.0_f64, win_h, None),
+fn persona_display_name(tone: &jarvis_core::protocol::PersonaTone) -> &'static str {
+    use jarvis_core::protocol::PersonaTone;
+    match tone {
+        PersonaTone::PureTool => "GameMate",
+        PersonaTone::GentleBuddy => "温柔搭档",
+        PersonaTone::TsundereTease => "傲娇毒舌",
+        PersonaTone::SavageRoast => "毒舌损友",
+        PersonaTone::ClaudeGentle => "Claude 搭档",
+        PersonaTone::QwenLively => "通义千问",
+        PersonaTone::GeminiQuirky => "Gemini 搭档",
+        PersonaTone::GlmFox => "智谱清言",
+        PersonaTone::KimiMoon => "Kimi 搭档",
+        PersonaTone::LlamaSleepy => "Llama 搭档",
+        PersonaTone::ThanosBro => "灭霸哥",
+        PersonaTone::Custom => "自定义搭档",
     }
 }
-
-fn position_subtitle_window(
-    app: &tauri::AppHandle,
-    sub_win: &tauri::WebviewWindow,
-    bottom_offset: f64,
-) {
-    let (_, _, pos_xy) = compute_subtitle_bounds(app, bottom_offset);
-    if let Some((x, y)) = pos_xy {
-        let _ = sub_win.set_position(tauri::LogicalPosition::new(x, y));
-    }
-}
-
-static SUBTITLE_OVERLAY_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
-fn set_subtitle_overlay_enabled(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
-    SUBTITLE_OVERLAY_ENABLED.store(enabled, Ordering::Relaxed);
-    if !enabled && let Some(sub_win) = app.get_webview_window("subtitle") {
-        sub_win.hide().map_err(|e| e.to_string())?;
-    }
+fn set_subtitle_overlay_enabled(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+    enabled: bool,
+) -> Result<bool, String> {
+    overlay.set_subtitle_enabled(enabled);
     Ok(enabled)
 }
 
 #[tauri::command]
-fn get_subtitle_overlay_enabled() -> bool {
-    SUBTITLE_OVERLAY_ENABLED.load(Ordering::Relaxed)
+fn get_subtitle_overlay_enabled(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+) -> bool {
+    overlay.is_subtitle_enabled()
 }
 
 #[tauri::command]
-fn set_subtitle_overlay_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
-    if window.label() != "subtitle" {
-        return Err("字幕窗口不可用。".to_string());
-    }
-    if visible && get_subtitle_overlay_enabled() {
-        configure_subtitle_overlay_window(&window);
-        window.show().map_err(|e| e.to_string())
-    } else {
-        window.hide().map_err(|e| e.to_string())
-    }
+fn set_lyrics_overlay_enabled(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+    enabled: bool,
+) -> Result<bool, String> {
+    overlay.set_lyrics_enabled(enabled);
+    Ok(enabled)
 }
 
 #[tauri::command]
-fn update_subtitle_overlay_style(
+fn get_lyrics_overlay_enabled(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+) -> bool {
+    overlay.is_lyrics_enabled()
+}
+
+#[tauri::command]
+fn set_subtitle_overlay_locked(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+    locked: bool,
+) -> Result<bool, String> {
+    overlay.set_locked(locked);
+    Ok(locked)
+}
+
+#[tauri::command]
+fn get_subtitle_overlay_locked(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+) -> bool {
+    overlay.is_locked()
+}
+
+#[tauri::command]
+fn reset_subtitle_overlay_position(
     app: tauri::AppHandle,
-    bottom_offset: f64,
-    style_json: String,
-    show_preview: bool,
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
 ) -> Result<(), String> {
-    if let Some(sub_win) = app.get_webview_window("subtitle") {
-        position_subtitle_window(&app, &sub_win, bottom_offset);
-        let _ = sub_win.emit("subtitle-style-updated", style_json);
-        if show_preview && get_subtitle_overlay_enabled() {
-            let _ = sub_win.emit("subtitle-preview", ());
-        }
-    }
+    overlay.reset_position();
+    let _ = app.emit(
+        "subtitle-position-changed",
+        serde_json::json!({ "x": serde_json::Value::Null, "y": serde_json::Value::Null }),
+    );
     Ok(())
 }
 
 #[tauri::command]
-fn preview_subtitle_overlay(app: tauri::AppHandle) -> Result<(), String> {
-    if get_subtitle_overlay_enabled()
-        && let Some(sub_win) = app.get_webview_window("subtitle")
-    {
-        sub_win.emit("subtitle-preview", ()).map_err(|e| e.to_string())?;
-    }
+fn set_subtitle_overlay_visible(_visible: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[tauri::command]
+fn update_subtitle_overlay_style(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+    bottom_offset: f64,
+    style_json: String,
+    show_preview: bool,
+) -> Result<(), String> {
+    overlay.update_style(bottom_offset, &style_json, show_preview);
+    Ok(())
+}
+
+#[tauri::command]
+fn preview_subtitle_overlay(
+    overlay: tauri::State<'_, subtitle_native::SubtitleOverlayController>,
+) -> Result<(), String> {
+    overlay.preview();
     Ok(())
 }
 
@@ -1002,11 +1012,21 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(&format!("GameMate v{}", app.package_info().version));
             }
+            let overlay = subtitle_native::SubtitleOverlayController::start(app.handle().clone());
+            app.manage(overlay.clone());
+
             let show_item = MenuItem::with_id(app, "show", "显示控制台", true, None::<&str>)?;
             let toggle_subtitle_item =
                 MenuItem::with_id(app, "toggle_subtitle", "切换电影字幕", true, None::<&str>)?;
+            let toggle_lyrics_item =
+                MenuItem::with_id(app, "toggle_lyrics", "切换桌面歌词", true, None::<&str>)?;
+            let toggle_lock_item =
+                MenuItem::with_id(app, "toggle_subtitle_lock", "解锁/锁定字幕拖动", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 GameMate", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &toggle_subtitle_item, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_item, &toggle_subtitle_item, &toggle_lyrics_item, &toggle_lock_item, &quit_item],
+            )?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -1019,8 +1039,16 @@ pub fn run() {
                         }
                     }
                     "toggle_subtitle" => {
-                        let enabled = !get_subtitle_overlay_enabled();
-                        let _ = set_subtitle_overlay_enabled(app.clone(), enabled);
+                        let ctl = app.state::<subtitle_native::SubtitleOverlayController>();
+                        ctl.set_subtitle_enabled(!ctl.is_subtitle_enabled());
+                    }
+                    "toggle_lyrics" => {
+                        let ctl = app.state::<subtitle_native::SubtitleOverlayController>();
+                        ctl.set_lyrics_enabled(!ctl.is_lyrics_enabled());
+                    }
+                    "toggle_subtitle_lock" => {
+                        let ctl = app.state::<subtitle_native::SubtitleOverlayController>();
+                        ctl.set_locked(!ctl.is_locked());
                     }
                     "quit" => {
                         app.exit(0);
@@ -1032,31 +1060,6 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             tray_builder.build(app)?;
-
-            let mut sub_builder = tauri::WebviewWindowBuilder::new(
-                app,
-                "subtitle",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .title("GameMate Subtitle")
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .focused(false)
-            .focusable(false)
-            .visible(false);
-
-            let (win_w, win_h, pos_xy) = compute_subtitle_bounds(app.handle(), 46.0);
-            sub_builder = sub_builder.inner_size(win_w, win_h);
-            if let Some((x, y)) = pos_xy {
-                sub_builder = sub_builder.position(x, y);
-            }
-            if let Ok(sub_win) = sub_builder.build() {
-                configure_subtitle_overlay_window(&sub_win);
-            }
 
             // 兜底：前端 5 秒内未主动显示（异常/崩溃）则强制显示，避免"启动了却看不到窗口"。
             {
@@ -1073,12 +1076,33 @@ pub fn run() {
 
             let runtime_bg = runtime.clone();
             let app_handle = app.handle().clone();
+            let overlay_bg = overlay.clone();
             tauri::async_runtime::spawn(async move {
                 runtime_bg.spawn_background_tasks().await;
                 let mut rx = runtime_bg.subscribe();
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
+                            match &ev {
+                                jarvis_core::protocol::CoreEvent::QaCompleted(rec) => {
+                                    let speaker = rec
+                                        .persona_tone
+                                        .as_ref()
+                                        .map(persona_display_name)
+                                        .unwrap_or("GameMate");
+                                    overlay_bg.push_dialogue(speaker, &rec.answer);
+                                }
+                                jarvis_core::protocol::CoreEvent::VoicePhaseChanged {
+                                    phase: jarvis_core::protocol::VoicePhase::Interrupted,
+                                    ..
+                                } => {
+                                    overlay_bg.clear_dialogue();
+                                }
+                                jarvis_core::protocol::CoreEvent::MusicLyricChanged(snapshot) => {
+                                    overlay_bg.update_lyrics(snapshot.clone());
+                                }
+                                _ => {}
+                            }
                             let _ = app_handle.emit("jarvis-core-event", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -1133,6 +1157,11 @@ pub fn run() {
             hide_to_tray,
             set_subtitle_overlay_enabled,
             get_subtitle_overlay_enabled,
+            set_lyrics_overlay_enabled,
+            get_lyrics_overlay_enabled,
+            set_subtitle_overlay_locked,
+            get_subtitle_overlay_locked,
+            reset_subtitle_overlay_position,
             set_subtitle_overlay_visible,
             update_subtitle_overlay_style,
             preview_subtitle_overlay,

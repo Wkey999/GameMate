@@ -1,5 +1,5 @@
 use super::*;
-use crate::audio::songs::{MusicdlStaging, import_fetched_song_in, validated_musicdl_audio};
+use crate::audio::songs::{MusicdlStaging, import_fetched_song_with_lyric_in, validated_musicdl_audio};
 
 pub(super) enum MusicSearchOutcome {
     PlaybackReceipt(String),
@@ -183,7 +183,15 @@ impl JarvisRuntime {
             if search.load(Ordering::SeqCst) != revision {
                 return Err("media_cancelled");
             }
-            import_fetched_song_in(&source, &songs, &track.title, &track.artist, &query, &tone)
+            import_fetched_song_with_lyric_in(
+                &source,
+                &songs,
+                &track.title,
+                &track.artist,
+                &query,
+                track.lyric.as_deref(),
+                &tone,
+            )
                 .map(|mut song| {
                     song.artist = track.artist.clone();
                     (song, track.artist)

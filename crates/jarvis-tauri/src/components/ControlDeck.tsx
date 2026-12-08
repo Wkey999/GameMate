@@ -116,8 +116,13 @@ interface ControlDeckProps {
   isBrowserPreview: boolean;
   sessionPending: boolean;
   subtitleEnabled: boolean;
+  lyricsEnabled: boolean;
+  subtitleLocked: boolean;
   subtitleStyle: SubtitleStyleConfig;
   onToggleSubtitle: () => void;
+  onToggleLyrics: () => void;
+  onToggleSubtitleLock: () => void;
+  onResetSubtitlePosition: () => void;
   onSubtitleStyleChange: (next: SubtitleStyleConfig) => void;
   onPreviewSubtitle: () => void;
   onResetSubtitleStyle: () => void;
@@ -251,8 +256,13 @@ export function ControlDeck({
   isBrowserPreview,
   sessionPending,
   subtitleEnabled,
+  lyricsEnabled,
+  subtitleLocked,
   subtitleStyle,
   onToggleSubtitle,
+  onToggleLyrics,
+  onToggleSubtitleLock,
+  onResetSubtitlePosition,
   onSubtitleStyleChange,
   onPreviewSubtitle,
   onResetSubtitleStyle,
@@ -1392,8 +1402,13 @@ export function ControlDeck({
           {activeTab === 'subtitle' && (
             <SubtitleSettingsPanel
               subtitleEnabled={subtitleEnabled}
+              lyricsEnabled={lyricsEnabled}
+              subtitleLocked={subtitleLocked}
               subtitleStyle={subtitleStyle}
               onToggleSubtitle={onToggleSubtitle}
+              onToggleLyrics={onToggleLyrics}
+              onToggleSubtitleLock={onToggleSubtitleLock}
+              onResetSubtitlePosition={onResetSubtitlePosition}
               onSubtitleStyleChange={onSubtitleStyleChange}
               onPreviewSubtitle={onPreviewSubtitle}
               onResetSubtitleStyle={onResetSubtitleStyle}

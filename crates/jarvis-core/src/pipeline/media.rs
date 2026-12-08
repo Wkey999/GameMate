@@ -277,7 +277,108 @@ fn error_reply(code: &str) -> &'static str {
     }
 }
 
+#[derive(Default)]
+pub(super) struct LyricRuntimeCache {
+    pub generation: u64,
+    pub lyrics: Option<crate::audio::lyrics::ParsedLyrics>,
+    pub fetch_attempted: bool,
+    pub last_snapshot: crate::protocol::MusicLyricSnapshot,
+}
+
 impl JarvisRuntime {
+    pub(super) async fn tick_music_lyrics(&self) {
+        let Some(track) = self.tts.music_state() else {
+            let mut guard = self.lyric_cache.lock().unwrap();
+            if guard.last_snapshot.active {
+                *guard = LyricRuntimeCache::default();
+                let _ = self.events_tx.send(CoreEvent::MusicLyricChanged(
+                    crate::protocol::MusicLyricSnapshot::default(),
+                ));
+            }
+            return;
+        };
+        let generation = self.tts.music_generation();
+        let need_load = self.lyric_cache.lock().unwrap().generation != generation;
+        if need_load {
+            let path = track.path.clone();
+            let loaded = tokio::task::spawn_blocking(move || {
+                crate::audio::lyrics::load_sidecar_lrc(&path)
+            })
+            .await
+            .ok()
+            .flatten();
+            let should_fetch = {
+                let mut guard = self.lyric_cache.lock().unwrap();
+                if self.tts.music_generation() != generation {
+                    return;
+                }
+                guard.generation = generation;
+                guard.lyrics = loaded;
+                guard.fetch_attempted = guard.lyrics.is_some() || self.synthetic;
+                !guard.fetch_attempted
+            };
+            if should_fetch {
+                {
+                    self.lyric_cache.lock().unwrap().fetch_attempted = true;
+                }
+                let runtime = self.clone();
+                let title = track.title.clone();
+                let artist = track.artist.clone();
+                let path = track.path.clone();
+                tokio::spawn(async move {
+                    let fetched = tokio::task::spawn_blocking(move || {
+                        crate::audio::lyrics::fetch_lrclib_lyrics(&title, &artist)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let Some(raw) = fetched else { return };
+                    if runtime.tts.music_generation() != generation {
+                        return;
+                    }
+                    let parsed = crate::audio::lyrics::ParsedLyrics::parse(&raw);
+                    if parsed.is_empty() {
+                        return;
+                    }
+                    let save_path = path.clone();
+                    let raw_clone = raw.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = crate::audio::lyrics::save_sidecar_lrc(&save_path, &raw_clone);
+                    })
+                    .await;
+                    let mut guard = runtime.lyric_cache.lock().unwrap();
+                    if guard.generation == generation && runtime.tts.music_generation() == generation {
+                        guard.lyrics = Some(parsed);
+                    }
+                });
+            }
+        }
+        let pos_ms = self.tts.music_position_ms().unwrap_or(0);
+        let mut guard = self.lyric_cache.lock().unwrap();
+        if guard.generation != generation {
+            return;
+        }
+        let (current_line, next_line) = match guard.lyrics.as_ref() {
+            Some(lyrics) => match lyrics.current_and_next(pos_ms) {
+                Some((cur, next)) => (cur.to_string(), next.map(str::to_string)),
+                None => (String::new(), lyrics.first_line().map(str::to_string)),
+            },
+            None => (String::new(), None),
+        };
+        let snapshot = crate::protocol::MusicLyricSnapshot {
+            active: true,
+            paused: track.paused,
+            title: track.title,
+            artist: track.artist,
+            current_line,
+            next_line,
+        };
+        if snapshot != guard.last_snapshot {
+            guard.last_snapshot = snapshot.clone();
+            let _ = self.events_tx.send(CoreEvent::MusicLyricChanged(snapshot));
+        }
+    }
+
     /// A bare stop word only means music when built-in music is the thing playing.
     pub(super) async fn stop_local_music_if_bare_stop(&self, text: &str) -> bool {
         let command = text.trim().trim_end_matches(['。', '！', '!', '.', '，', ',']);
@@ -474,7 +575,15 @@ impl JarvisRuntime {
             if tts.music_generation() != generation {
                 return Err("media_cancelled");
             }
-            crate::audio::songs::import_fetched_song_in(&source, &songs, &track.title, &track.artist, &query, &tone)
+            crate::audio::songs::import_fetched_song_with_lyric_in(
+                &source,
+                &songs,
+                &track.title,
+                &track.artist,
+                &query,
+                track.lyric.as_deref(),
+                &tone,
+            )
                 .map(|mut song| {
                     song.artist = track.artist.clone();
                     song

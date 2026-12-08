@@ -104,6 +104,7 @@ pub(crate) struct MusicState {
     pub id: String,
     pub title: String,
     pub artist: String,
+    pub path: PathBuf,
     pub paused: bool,
 }
 
@@ -119,6 +120,8 @@ struct MusicOutput {
     track: std::sync::Mutex<Option<MusicTrack>>,
     /// A track that drained on its own, kept until the runtime decides whether to continue.
     finished: std::sync::Mutex<Option<(u64, MusicState)>>,
+    #[cfg(test)]
+    synthetic_pos_ms: Arc<AtomicU64>,
 }
 
 impl Default for MusicOutput {
@@ -128,6 +131,8 @@ impl Default for MusicOutput {
             volume: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
             track: std::sync::Mutex::new(None),
             finished: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            synthetic_pos_ms: Arc::new(AtomicU64::new(0)),
         }
     }
 }
@@ -253,6 +258,27 @@ impl TtsHandle {
     }
 
     pub(crate) fn music_state(&self) -> Option<MusicState> { self.music.state() }
+
+    pub(crate) fn music_position_ms(&self) -> Option<u64> {
+        let mut track = self.music.track.lock().unwrap();
+        self.music.remove_finished(&mut track);
+        let current = track.as_ref()?;
+        #[cfg(windows)]
+        if let Some(sink) = current.sink.as_ref() {
+            return Some(sink.get_pos().as_millis() as u64);
+        }
+        #[cfg(test)]
+        if self.synthetic_music {
+            return Some(self.music.synthetic_pos_ms.load(Ordering::Acquire));
+        }
+        let _ = current;
+        Some(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_music_position_for_test(&self, pos_ms: u64) {
+        self.music.synthetic_pos_ms.store(pos_ms, Ordering::Release);
+    }
 
     /// A track that played to its natural end, still owned by the current generation.
     pub(crate) fn take_finished_music(&self) -> Option<(u64, MusicState)> {
@@ -2228,7 +2254,7 @@ mod tests {
         let (sink, mut render) = rodio::Sink::new();
         sink.append(rodio::buffer::SamplesBuffer::new(1, 8_000, vec![0.1; 32]));
         *tts.music.track.lock().unwrap() = Some(MusicTrack {
-            state: MusicState { id: "id".into(), title: "短曲".into(), artist: String::new(), paused: false },
+            state: MusicState { id: "id".into(), title: "短曲".into(), artist: String::new(), path: PathBuf::new(), paused: false },
             sink: Some(Arc::new(sink)),
         });
         assert!(tts.music_state().is_some());

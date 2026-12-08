@@ -1148,8 +1148,13 @@ export function ModelsAndVoicePanel({
 
 interface SubtitleSettingsPanelProps {
   subtitleEnabled: boolean;
+  lyricsEnabled: boolean;
+  subtitleLocked: boolean;
   subtitleStyle: SubtitleStyleConfig;
   onToggleSubtitle: () => void;
+  onToggleLyrics: () => void;
+  onToggleSubtitleLock: () => void;
+  onResetSubtitlePosition: () => void;
   onSubtitleStyleChange: (next: SubtitleStyleConfig) => void;
   onPreviewSubtitle: () => void;
   onResetSubtitleStyle: () => void;
@@ -1157,8 +1162,13 @@ interface SubtitleSettingsPanelProps {
 
 export function SubtitleSettingsPanel({
   subtitleEnabled,
+  lyricsEnabled,
+  subtitleLocked,
   subtitleStyle,
   onToggleSubtitle,
+  onToggleLyrics,
+  onToggleSubtitleLock,
+  onResetSubtitlePosition,
   onSubtitleStyleChange,
   onPreviewSubtitle,
   onResetSubtitleStyle,
@@ -1168,28 +1178,45 @@ export function SubtitleSettingsPanel({
       <VStack gap={4}>
         <HStack justify="between" align="center" wrap="wrap" gap={2}>
           <VStack gap={0.5}>
-            <Heading level={4}>游戏内电影字幕</Heading>
+            <Heading level={4}>游戏内电影字幕与桌面歌词</Heading>
             <Text type="supporting" size="sm">
-              屏幕底部居中透明浮字，鼠标完全穿透且不抢游戏焦点（需将游戏设置为无边框窗口）
+              支持搭档对话字幕与内置音乐同步歌词，可自由拖放位置并锁定鼠标穿透
             </Text>
           </VStack>
           <HStack gap={2} align="center">
-            <Button variant="secondary" size="sm" label="预览字幕" onClick={onPreviewSubtitle} />
+            <Button variant="secondary" size="sm" label="预览效果" onClick={onPreviewSubtitle} />
+            <Button variant="secondary" size="sm" label="居中归位" onClick={onResetSubtitlePosition} />
             <Button variant="ghost" size="sm" label="重置默认" onClick={onResetSubtitleStyle} />
           </HStack>
         </HStack>
 
         <Banner
-          status="error"
-          title="实测部分游戏在播报时开启电影字幕可掉帧约 30%，因此默认关闭。"
+          status="success"
+          title="已采用纯原生 Win32 分层窗口渲染（零 WebView2 显存占用）：锁定态鼠标完全穿透游戏，解锁后可像 QQ 音乐一样自由拖到屏幕任意位置或副屏。"
         />
         <Switch
-          label="开启屏幕底部居中电影字幕"
+          label="开启游戏内电影字幕"
           value={subtitleEnabled}
           labelPosition="start"
           labelSpacing="spread"
           width="100%"
           onChange={() => onToggleSubtitle()}
+        />
+        <Switch
+          label="开启桌面同步歌词"
+          value={lyricsEnabled}
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+          onChange={() => onToggleLyrics()}
+        />
+        <Switch
+          label="解锁自由拖动位置"
+          value={!subtitleLocked}
+          labelPosition="start"
+          labelSpacing="spread"
+          width="100%"
+          onChange={() => onToggleSubtitleLock()}
         />
 
         <HStack gap={4} wrap="wrap" align="center">
@@ -1199,7 +1226,7 @@ export function SubtitleSettingsPanel({
               className="gm-sub-slider"
               type="range"
               min={14}
-              max={28}
+              max={36}
               step={1}
               value={subtitleStyle.fontSize}
               onChange={(e) =>

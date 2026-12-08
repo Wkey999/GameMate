@@ -867,14 +867,20 @@ export interface SubtitleStyleConfig {
   opacity: number;
   bottomOffset: number;
   bgOpacity: number;
+  posX?: number | null;
+  posY?: number | null;
+  lyricsEnabled?: boolean;
 }
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
-  fontSize: 18,
+  fontSize: 22,
   fontWeight: 400,
-  opacity: 90,
-  bottomOffset: 46,
-  bgOpacity: 0,
+  opacity: 95,
+  bottomOffset: 56,
+  bgOpacity: 32,
+  posX: null,
+  posY: null,
+  lyricsEnabled: false,
 };
 
 const SUBTITLE_STYLE_STORAGE_KEY = 'gamemate_subtitle_style';
@@ -895,6 +901,9 @@ export function loadSubtitleStyle(): SubtitleStyleConfig {
           : DEFAULT_SUBTITLE_STYLE.bottomOffset,
       bgOpacity:
         typeof parsed.bgOpacity === 'number' ? parsed.bgOpacity : DEFAULT_SUBTITLE_STYLE.bgOpacity,
+      posX: typeof parsed.posX === 'number' ? parsed.posX : null,
+      posY: typeof parsed.posY === 'number' ? parsed.posY : null,
+      lyricsEnabled: typeof parsed.lyricsEnabled === 'boolean' ? parsed.lyricsEnabled : false,
     };
   } catch {
     return { ...DEFAULT_SUBTITLE_STYLE };
@@ -923,6 +932,55 @@ export async function getSubtitleOverlayEnabled(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function setLyricsOverlayEnabled(enabled: boolean): Promise<boolean> {
+  try {
+    return await invoke<boolean>('set_lyrics_overlay_enabled', { enabled });
+  } catch {
+    return enabled;
+  }
+}
+
+export async function getLyricsOverlayEnabled(): Promise<boolean> {
+  try {
+    return await invoke<boolean>('get_lyrics_overlay_enabled');
+  } catch {
+    return false;
+  }
+}
+
+export async function setSubtitleOverlayLocked(locked: boolean): Promise<boolean> {
+  try {
+    return await invoke<boolean>('set_subtitle_overlay_locked', { locked });
+  } catch {
+    return locked;
+  }
+}
+
+export async function getSubtitleOverlayLocked(): Promise<boolean> {
+  try {
+    return await invoke<boolean>('get_subtitle_overlay_locked');
+  } catch {
+    return true;
+  }
+}
+
+export async function resetSubtitleOverlayPosition(): Promise<void> {
+  try {
+    await invoke('reset_subtitle_overlay_position');
+  } catch {
+    // Browser preview fallback ignores Tauri invoke.
+  }
+}
+
+export async function subscribeSubtitlePositionChanged(
+  handler: (pos: { x: number | null; y: number | null }) => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen<{ x: number | null; y: number | null }>('subtitle-position-changed', (ev) => {
+    handler(ev.payload);
+  });
 }
 
 export async function setSubtitleOverlayVisible(visible: boolean): Promise<void> {

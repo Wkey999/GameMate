@@ -73,6 +73,7 @@ pub struct FetchedMusicdlTrack {
     pub path: PathBuf,
     pub title: String,
     pub artist: String,
+    pub lyric: Option<String>,
 }
 
 pub trait MediaBackend: Send + Sync {

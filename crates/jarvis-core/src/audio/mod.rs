@@ -12,6 +12,7 @@ pub mod earcon;
 pub(crate) mod fish_stream;
 pub mod hotkey;
 pub mod local_asr;
+pub mod lyrics;
 pub mod masters;
 pub mod mic;
 pub mod model_fetch;

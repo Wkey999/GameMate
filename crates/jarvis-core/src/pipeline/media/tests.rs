@@ -1250,13 +1250,13 @@ impl MediaBackend for AutoplayFixture {
         let path = staging.join(if self.mode == "format" { "test.aac" } else { "test.wav" });
         if self.mode == "escape" {
             return Ok(crate::tools::media::FetchedMusicdlTrack {
-                path: staging.join("..").join("escape.wav"), title: "拒绝路径".into(), artist: "".into(),
+                path: staging.join("..").join("escape.wav"), title: "拒绝路径".into(), artist: "".into(), lyric: None,
             });
         }
         let mut bytes = vec![0u8; 512];
         bytes[..12].copy_from_slice(b"RIFF\0\0\0\0WAVE");
         std::fs::write(&path, bytes).unwrap();
-        Ok(crate::tools::media::FetchedMusicdlTrack { path, title: "合成的歌曲".into(), artist: "歌手".into() })
+        Ok(crate::tools::media::FetchedMusicdlTrack { path, title: "合成的歌曲".into(), artist: "歌手".into(), lyric: None })
     }
 }
 
@@ -1731,6 +1731,61 @@ async fn media_radio_autonext_recommends_fetches_avoids_recent_and_falls_back_sa
     rt.state.write().await.game_status = GameAttachStatus::PausedForPvp { process_name: "pvp.exe".into() };
     rt.tick_music_autonext().await;
     assert!(rt.tts.music_state().is_none());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn media_lyric_ticks_dedup_line_changes_and_clear_on_stop() {
+    let (mut rt, _) = fixture();
+    let dir = crate::tools::tests::fixture_dir();
+    rt.synthetic_song_dirs = vec![dir.clone()];
+    std::fs::write(dir.join("s1.wav"), [0u8; 512]).unwrap();
+    std::fs::write(dir.join("s1.lrc"), "[00:01.00]第一句\n[00:03.00]第二句\n").unwrap();
+    std::fs::write(
+        dir.join("songs.json"),
+        r#"{"songs":[{"id":"musicdl_s1","title":"晴天","default_file":"s1.wav"}]}"#,
+    )
+    .unwrap();
+    let song = crate::audio::songs::resolve_local_song_by_id_in_dirs(&[dir.clone()], "musicdl_s1", &PersonaTone::PureTool).unwrap();
+    assert!(rt.play_local_song_with_ducking(song).await);
+
+    let mut rx = rt.subscribe();
+    rt.tts.set_music_position_for_test(1_200);
+    rt.tick_music_lyrics().await;
+    let ev1 = rx.try_recv().unwrap();
+    match ev1 {
+        CoreEvent::MusicLyricChanged(snap) => {
+            assert!(snap.active);
+            assert_eq!(snap.current_line, "第一句");
+            assert_eq!(snap.next_line.as_deref(), Some("第二句"));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    // Same line at 1500ms -> deduplicated, no event emitted.
+    rt.tts.set_music_position_for_test(1_500);
+    rt.tick_music_lyrics().await;
+    assert!(rx.try_recv().is_err());
+
+    // Line advances at 3200ms -> emits new line.
+    rt.tts.set_music_position_for_test(3_200);
+    rt.tick_music_lyrics().await;
+    match rx.try_recv().unwrap() {
+        CoreEvent::MusicLyricChanged(snap) => {
+            assert_eq!(snap.current_line, "第二句");
+            assert_eq!(snap.next_line, None);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    // Stopping music emits active=false.
+    rt.stop_local_music();
+    rt.tick_music_lyrics().await;
+    match rx.try_recv().unwrap() {
+        CoreEvent::MusicLyricChanged(snap) => assert!(!snap.active),
+        other => panic!("unexpected event: {other:?}"),
+    }
 
     std::fs::remove_dir_all(dir).unwrap();
 }

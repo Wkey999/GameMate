@@ -154,6 +154,15 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
                 continue
         return candidates
 
+    def extract_lyric(chosen):
+        try:
+            raw = getattr(chosen, 'lyric', None)
+            if isinstance(raw, str) and '[' in raw and raw.strip():
+                return raw.strip()[:262144]
+        except Exception:
+            pass
+        return None
+
     def download_candidate(candidate):
         high_quality, _, client, chosen, approved_path = candidate
         try:
@@ -170,6 +179,7 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
                 'ok': True, 'path': str(downloaded), 'title': (chosen.song_name or '')[:120],
                 'artist': credit(chosen)[:120], 'preferred': high_quality,
                 'duration_s': duration_seconds(chosen),
+                'lyric': extract_lyric(chosen),
             }
         except ModuleNotFoundError as error:
             if error.name == 'musicdl':

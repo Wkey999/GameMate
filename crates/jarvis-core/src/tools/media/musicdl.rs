@@ -82,6 +82,7 @@ struct FetchReply {
     path: Option<PathBuf>,
     title: Option<String>,
     artist: Option<String>,
+    lyric: Option<String>,
     reason: Option<String>,
 }
 
@@ -103,10 +104,16 @@ fn fetch_marker(bytes: &[u8], marker: &str) -> Result<FetchedMusicdlTrack, &'sta
     }
     let clean = |value: Option<String>| value.unwrap_or_default().chars()
         .filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_owned();
+    let lyric = message.lyric.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty() && trimmed.len() <= crate::audio::lyrics::MAX_LRC_BYTES)
+            .then(|| trimmed.to_owned())
+    });
     Ok(FetchedMusicdlTrack {
         path: message.path.ok_or("musicdl_invalid_audio")?,
         title: clean(message.title),
         artist: clean(message.artist),
+        lyric,
     })
 }
 
