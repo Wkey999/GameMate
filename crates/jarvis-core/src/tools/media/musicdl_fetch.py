@@ -15,6 +15,7 @@ def local_drive_path(path):
 
 query, destination = sys.argv[1:3]
 root = Path(local_drive_path(str(Path(local_drive_path(destination)).resolve(strict=True))))
+AUDIO_FORMATS = ('mp3', 'wav', 'flac', 'ogg')
 # Preserve user site-packages but exclude the staging CWD from imports.
 if sys.path and not sys.path[0]:
     sys.path.pop(0)
@@ -32,7 +33,7 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
         relative = path.relative_to(root)
         if not relative.parts or any(p == '..' or ':' in p for p in relative.parts):
             raise ValueError()
-        if path.suffix.lower() not in ('.mp3', '.wav'):
+        if path.suffix.lower()[1:] not in AUDIO_FORMATS:
             raise ValueError()
         for part in (path, *path.parents):
             if part == root:
@@ -54,6 +55,10 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
                 header = audio.read(12)
             if path.suffix.lower() == '.wav':
                 valid = header[:4] in (b'RIFF', b'RF64') and header[8:12] == b'WAVE'
+            elif path.suffix.lower() == '.flac':
+                valid = header.startswith(b'fLaC')
+            elif path.suffix.lower() == '.ogg':
+                valid = header.startswith(b'OggS')
             else:
                 valid = header.startswith(b'ID3') or (
                     len(header) >= 2 and header[0] == 0xff and header[1] & 0xe0 == 0xe0
@@ -70,7 +75,7 @@ with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as result_str
         candidates = []
         for item in results.get(source, ()):
             size = item.file_size_bytes
-            if ((item.ext or '').lower().lstrip('.') in ('mp3', 'wav')
+            if ((item.ext or '').lower().lstrip('.') in AUDIO_FORMATS
                     and item.with_valid_download_url
                     and (size is None or 0 < size <= 25 * 1024 * 1024)):
                 try:

@@ -1209,7 +1209,7 @@ impl MediaBackend for AutoplayFixture {
             self.observed_cancel.store(cancelled.load(Ordering::Acquire), Ordering::Release);
             return Err("media_cancelled");
         }
-        let path = staging.join(if self.mode == "format" { "test.flac" } else { "test.wav" });
+        let path = staging.join(if self.mode == "format" { "test.aac" } else { "test.wav" });
         if self.mode == "escape" {
             return Ok(crate::tools::media::FetchedMusicdlTrack {
                 path: staging.join("..").join("escape.wav"), title: "拒绝路径".into(), artist: "".into(),

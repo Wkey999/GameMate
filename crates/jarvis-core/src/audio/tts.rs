@@ -1,4 +1,4 @@
-//! Multi-backend interruptible Neural TTS engine with Windows MCI playback & SAPI 5 fallback.
+//! Multi-backend interruptible Neural TTS engine with Rodio file playback and Windows SAPI 5 fallback.
 //!
 //! Backends:
 //! - `edge-tts`: Microsoft Edge Neural TTS (`edge_tts` v7.3.1+ Python sidecar, zero console window)
@@ -6,8 +6,7 @@
 //! - `openai-tts`: OpenAI-compatible `/audio/speech` (SiliconFlow CosyVoice2, OpenAI, GPT-SoVITS, Kokoro)
 //! - `local-sapi` / `local-sherpa`: Windows SAPI 5 offline fallback (`ISpVoice`)
 //!
-//! Playback uses a single dedicated Windows player thread (`jarvis-tts-player`) owning both the
-//! `mciSendStringW` alias `"jarvis_tts"` and COM STA `ISpVoice`, enabling `< 10ms` instant Barge-In stop.
+//! A single Windows player thread owns the Rodio mixer and COM STA SAPI voice.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,7 +51,7 @@ pub struct TtsPlayOutcome {
     pub fallback_reason: Option<String>,
 }
 
-/// Pre-synthesized audio asset ready for immediate 0ms MCI playback (used by pipelined prefetch).
+/// Pre-synthesized audio asset ready for playback (used by pipelined prefetch).
 #[derive(Debug, Clone)]
 pub struct PreparedTtsAudio {
     pub path: Option<PathBuf>,
@@ -79,9 +78,8 @@ pub fn bgm_fade_steps(from: u16, to: u16, steps: usize) -> Vec<u16> {
 enum PlayerMsg {
     PlayFile {
         path: PathBuf,
-        is_wav: bool,
         play_gen: u64,
-        reply_tx: Sender<Result<(u64, Instant), String>>,
+        reply_tx: Sender<Result<(u64, mpsc::Receiver<Instant>), String>>,
     },
     PlaySapi {
         text: String,
@@ -252,47 +250,66 @@ impl TtsHandle {
         };
 
         let (reply_tx, reply_rx) = mpsc::channel();
-        if self
-            .tx
-            .send(PlayerMsg::PlayFile {
-                path: path.clone(),
-                is_wav: prepared.is_wav,
-                play_gen,
-                reply_tx,
-            })
-            .is_ok()
-        {
-            if let Ok(Ok((duration_ms, playback_started_at))) = reply_rx.recv() {
-                if !prepared.persistent {
-                    cleanup_old_cache_files(&path);
-                }
-                let effective_ms = if duration_ms > 0 {
-                    duration_ms
-                } else {
-                    prepared.fallback_est_ms
-                };
+        let start = self.tx.send(PlayerMsg::PlayFile { path: path.clone(), play_gen, reply_tx })
+            .map_err(|_| "音频播放线程不可用".to_owned())
+            .and_then(|()| reply_rx.recv().map_err(|_| "音频播放线程已结束".to_owned())?)
+            .and_then(|(duration, first_sample)| {
+                first_sample.recv_timeout(Duration::from_secs(2))
+                    .map_err(|_| "音频输出没有开始".to_owned())
+                    .map(|started| (duration, started))
+            });
+
+        if let Ok((duration_ms, playback_started_at)) = start {
+            if self.active_gen.load(Ordering::SeqCst) == play_gen {
+                if !prepared.persistent { cleanup_old_cache_files(&path); }
                 return TtsPlayOutcome {
                     engine_label: prepared.engine_label,
                     voice_used: prepared.voice_used,
-                    duration_ms: effective_ms,
+                    duration_ms: if duration_ms > 0 { duration_ms } else { prepared.fallback_est_ms },
                     playback_started_at: Some(playback_started_at),
                     fallback_reason: prepared.fallback_reason,
                 };
             }
         }
 
-        let reason = "MCI 音频播放失败，已切换至 SAPI 5 离线兜底".to_string();
-        warn!("{reason}");
-        if !prepared.persistent {
-            let _ = fs::remove_file(&path);
+        if !prepared.persistent { let _ = fs::remove_file(&path); }
+        if self.active_gen.load(Ordering::SeqCst) != play_gen {
+            return TtsPlayOutcome {
+                engine_label: prepared.engine_label,
+                voice_used: prepared.voice_used,
+                duration_ms: 0,
+                playback_started_at: None,
+                fallback_reason: Some("interrupted before playback".to_string()),
+            };
         }
+
+        let reason = start.err().unwrap_or_else(|| "音频输出没有开始".to_owned());
+        warn!(%reason, "File audio playback failed");
+        if prepared.cleaned_text.trim().is_empty() {
+            let _ = self.stop_generation(play_gen);
+            return TtsPlayOutcome {
+                engine_label: prepared.engine_label,
+                voice_used: prepared.voice_used,
+                duration_ms: 0,
+                playback_started_at: None,
+                fallback_reason: Some(format!("音频播放失败：{reason}")),
+            };
+        }
+
         let playback_started_at = self.play_sapi_if_current(&prepared.cleaned_text, play_gen);
+        let (engine_label, voice_used, fallback_reason) = if playback_started_at.is_some() {
+            ("Windows SAPI 5（离线兜底）".into(), "SAPI5".into(),
+                format!("音频播放失败，已切换至 SAPI 5 离线兜底：{reason}"))
+        } else {
+            (prepared.engine_label, prepared.voice_used,
+                format!("音频播放失败，SAPI 5 也未能启动：{reason}"))
+        };
         TtsPlayOutcome {
-            engine_label: "Windows SAPI 5（离线兜底）".to_string(),
-            voice_used: "SAPI5".to_string(),
+            engine_label,
+            voice_used,
             duration_ms: prepared.fallback_est_ms,
             playback_started_at,
-            fallback_reason: Some(reason),
+            fallback_reason: Some(fallback_reason),
         }
     }
 
@@ -1839,76 +1856,6 @@ fn synthesize_openai_to_file(
 }
 
 #[cfg(windows)]
-fn mci_send(cmd: &str) -> Result<String, String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Media::Multimedia::mciSendStringW;
-
-    let cmd_w: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut ret_buf = [0u16; 256];
-    let rc = unsafe { mciSendStringW(PCWSTR(cmd_w.as_ptr()), Some(&mut ret_buf), None) };
-    if rc != 0 {
-        return Err(format!("MCI error code {rc} on `{cmd}`"));
-    }
-    let end = ret_buf.iter().position(|&c| c == 0).unwrap_or(ret_buf.len());
-    Ok(String::from_utf16_lossy(&ret_buf[..end]).trim().to_string())
-}
-
-#[cfg(windows)]
-fn mci_stop_and_close() {
-    let _ = mci_send("stop jarvis_tts");
-    let _ = mci_send("close jarvis_tts");
-}
-
-#[cfg(windows)]
-fn mci_play_file(path: &Path, is_wav: bool) -> Result<u64, String> {
-    mci_stop_and_close();
-    let path_str = path.to_string_lossy();
-    let media_type = if is_wav { "waveaudio" } else { "mpegvideo" };
-    mci_send(&format!("open \"{path_str}\" type {media_type} alias jarvis_tts"))?;
-    let _ = mci_send("set jarvis_tts time format milliseconds");
-    let len_ms = mci_send("status jarvis_tts length")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-    if let Err(err) = mci_send("play jarvis_tts") {
-        mci_stop_and_close();
-        return Err(err);
-    }
-    Ok(len_ms)
-}
-
-#[cfg(windows)]
-fn mci_stop_and_close_bgm() {
-    let _ = mci_bgm_command("stop jarvis_bgm");
-    let _ = mci_bgm_command("close jarvis_bgm");
-}
-
-#[cfg(windows)]
-fn mci_bgm_command(command: &str) -> Result<String, String> {
-    mci_send(command).inspect_err(|err| warn!(%err, "BGM MCI command failed"))
-}
-
-#[cfg(windows)]
-fn mci_play_bgm(path: &Path, volume: u16, generation: &AtomicU64, expected: u64) -> Result<(), String> {
-    mci_stop_and_close_bgm();
-    if generation.load(Ordering::SeqCst) != expected { return Ok(()); }
-    let path_str = path.to_string_lossy();
-    let media_type = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) { "waveaudio" } else { "mpegvideo" };
-    mci_bgm_command(&format!("open \"{path_str}\" type {media_type} alias jarvis_bgm"))?;
-    let result = (|| {
-        mci_bgm_command("setaudio jarvis_bgm volume to 0")?;
-        if volume > 0 && generation.load(Ordering::SeqCst) == expected {
-            mci_bgm_command("play jarvis_bgm repeat")?;
-        }
-        Ok(())
-    })();
-    if result.is_err() || generation.load(Ordering::SeqCst) != expected {
-        mci_stop_and_close_bgm();
-    }
-    result
-}
-
-#[cfg(windows)]
 struct BgmFade {
     generation: u64,
     steps: std::vec::IntoIter<u16>,
@@ -1935,19 +1882,14 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
         let voice: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
         let sapi_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
 
-        let stop_tts_only = || {
-            mci_stop_and_close();
+        let purge_sapi = || {
             if let Some(ref v) = voice {
                 let empty: [u16; 1] = [0];
                 let _ = v.Speak(PCWSTR(empty.as_ptr()), sapi_flags, None);
             }
         };
 
-        let stop_all = || {
-            stop_tts_only();
-            mci_stop_and_close_bgm();
-        };
-
+        let mut playback = super::playback::FilePlayback::default();
         let mut fade: Option<BgmFade> = None;
         let mut playing_generation = None;
         let mut bgm_volume = 0;
@@ -1961,27 +1903,22 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
             let msg = match received {
                 Ok(msg) => Some(msg),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => { stop_all(); break; }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
-            // Process a queued Stop before any fade step or MCI volume command.
+            // Process a queued Stop before any fade step.
             if msg.is_none() && fade.as_ref().is_some_and(|f| f.generation != bgm_gen.load(Ordering::SeqCst)) {
                 fade = None;
                 bgm_volume = 0;
-                mci_stop_and_close_bgm();
+                playback.stop_bgm();
             }
             if let Some(f) = fade.as_mut().filter(|_| msg.is_none()) {
                 if Instant::now() >= f.next_step {
                     if let Some(volume) = f.steps.next() {
-                        if mci_bgm_command(&format!("setaudio jarvis_bgm volume to {volume}")).is_err() {
-                            mci_stop_and_close_bgm();
-                            fade = None;
-                            bgm_volume = 0;
-                        } else {
-                            bgm_volume = volume;
-                            f.next_step = Instant::now() + Duration::from_millis(40);
-                        }
+                        playback.set_bgm_volume(volume);
+                        bgm_volume = volume;
+                        f.next_step = Instant::now() + Duration::from_millis(10);
                     } else {
-                        if f.close_when_done { mci_stop_and_close_bgm(); bgm_volume = 0; }
+                        if f.close_when_done { playback.stop_bgm(); bgm_volume = 0; }
                         fade = None;
                     }
                 }
@@ -1990,7 +1927,6 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
             match msg {
                 PlayerMsg::PlayFile {
                     path,
-                    is_wav,
                     play_gen,
                     reply_tx,
                 } => {
@@ -1998,16 +1934,18 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                         let _ = reply_tx.send(Err("interrupted".to_string()));
                         continue;
                     }
-                    stop_tts_only();
-                    playing_generation = Some(play_gen);
-                    let res = mci_play_file(&path, is_wav).map(|duration| (duration, Instant::now()));
+                    playback.stop_main();
+                    purge_sapi();
+                    let res = playback.play_main(&path, &active_gen, play_gen);
+                    playing_generation = res.as_ref().ok().map(|_| play_gen);
                     let _ = reply_tx.send(res);
                 }
                 PlayerMsg::PlaySapi { text, play_gen, reply_tx } => {
                     if active_gen.load(Ordering::SeqCst) != play_gen {
                         continue;
                     }
-                    stop_tts_only();
+                    playback.stop_main();
+                    purge_sapi();
                     playing_generation = Some(play_gen);
                     if let Some(ref v) = voice {
                         let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -2022,17 +1960,22 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                     if bgm_gen.load(Ordering::SeqCst) != expected { continue; }
                     fade = None;
                     bgm_volume = 0;
-                    if mci_play_bgm(&path, volume, &bgm_gen, expected).is_ok() && volume > 0 {
-                        fade = Some(BgmFade {
-                            generation: expected, steps: bgm_fade_steps(0, volume, 6).into_iter(),
+                    if volume == 0 {
+                        playback.stop_bgm();
+                        continue;
+                    }
+                    match playback.play_bgm(&path, &bgm_gen, expected) {
+                        Ok(()) => fade = Some(BgmFade {
+                            generation: expected, steps: bgm_fade_steps(0, volume, 21).into_iter(),
                             next_step: Instant::now(), close_when_done: false,
-                        });
+                        }),
+                        Err(error) => warn!(%error, "BGM playback failed"),
                     }
                 }
                 PlayerMsg::StopBgmFade { bgm_gen: expected } => {
                     if bgm_gen.load(Ordering::SeqCst) == expected {
                         fade = Some(BgmFade {
-                            generation: expected, steps: bgm_fade_steps(bgm_volume, 0, 5).into_iter(),
+                            generation: expected, steps: bgm_fade_steps(bgm_volume, 0, 17).into_iter(),
                             next_step: Instant::now(), close_when_done: true,
                         });
                     }
@@ -2040,11 +1983,12 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                 PlayerMsg::StopBgm => {
                     fade = None;
                     bgm_volume = 0;
-                    mci_stop_and_close_bgm();
+                    playback.stop_bgm();
                 }
                 PlayerMsg::StopGeneration { play_gen, reply_tx } => {
                     if playing_generation == Some(play_gen) {
-                        stop_tts_only();
+                        playback.stop_main();
+                        purge_sapi();
                         playing_generation = None;
                     }
                     let _ = reply_tx.send(());
@@ -2053,15 +1997,18 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                     playing_generation = None;
                     fade = None;
                     bgm_volume = 0;
-                    stop_all();
+                    playback.stop_main();
+                    playback.stop_bgm();
+                    purge_sapi();
                 }
-                PlayerMsg::Shutdown => {
-                    stop_all();
-                    break;
-                }
+                PlayerMsg::Shutdown => break,
             }
         }
 
+        playback.stop_main();
+        playback.stop_bgm();
+        purge_sapi();
+        drop(playback);
         drop(voice);
         if should_uninit {
             CoUninitialize();
@@ -2688,6 +2635,55 @@ mod tests {
     }
 
     #[test]
+    fn failed_audio_file_uses_sapi_only_when_text_is_available() {
+        for text in ["", "这句仍可播报"] {
+            let (tx, rx) = mpsc::channel();
+            let tts = TtsHandle {
+                tx,
+                active_gen: Arc::new(AtomicU64::new(0)),
+                bgm_gen: Arc::new(AtomicU64::new(0)),
+                join_handle: None,
+            };
+            let player = std::thread::spawn(move || {
+                let PlayerMsg::PlayFile { reply_tx, .. } = rx.recv().unwrap() else {
+                    panic!("expected audio file")
+                };
+                reply_tx.send(Err("损坏的音频".into())).unwrap();
+                match rx.recv_timeout(Duration::from_secs(1)).unwrap() {
+                    PlayerMsg::StopGeneration { .. } => false,
+                    PlayerMsg::PlaySapi { text, reply_tx, .. } => {
+                        assert!(!text.is_empty());
+                        reply_tx.unwrap().send(Instant::now()).unwrap();
+                        true
+                    }
+                    _ => panic!("expected cancel or SAPI fallback"),
+                }
+            });
+            let outcome = tts.play_prepared_audio(PreparedTtsAudio {
+                path: Some(PathBuf::from("damaged-audio.mp3")),
+                is_wav: false,
+                engine_label: "本地歌曲".into(),
+                voice_used: String::new(),
+                persistent: true,
+                fallback_est_ms: 100,
+                cleaned_text: text.to_owned(),
+                fallback_reason: None,
+            }, Some(0));
+            assert_eq!(player.join().unwrap(), !text.is_empty());
+            let reason = outcome.fallback_reason.unwrap();
+            if text.is_empty() {
+                assert!(!reason.contains("SAPI"));
+                assert!(reason.contains("损坏的音频"));
+                assert_eq!(outcome.engine_label, "本地歌曲");
+                assert!(outcome.playback_started_at.is_none());
+            } else {
+                assert!(reason.contains("已切换至 SAPI 5"));
+                assert!(outcome.playback_started_at.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn play_prepared_audio_does_not_drop_file_backed_song_with_empty_text() {
         let tts = TtsHandle::new();
         let prep = PreparedTtsAudio {
@@ -2700,7 +2696,7 @@ mod tests {
             cleaned_text: String::new(),
             fallback_reason: None,
         };
-        // Future generation keeps the unit test quiet: no MCI playback happens.
+        // Future generation keeps the unit test quiet: no audio playback happens.
         let outcome = tts.play_prepared_audio(prep, Some(tts.playback_generation() + 999));
         assert_eq!(outcome.engine_label, "本地真唱曲库(测试)");
         assert_eq!(outcome.fallback_reason.as_deref(), Some("interrupted before playback"));

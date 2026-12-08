@@ -101,7 +101,7 @@ function LocalSongEditor({ song, existingIds, onSaved, onClose }: {
         <HStack gap={2} align="end" wrap="wrap">
           <TextInput label="音频文件名 default_file" value={entry.default_file} isDisabled={busy}
             description="填写纯文件名；留空时按标识查找音频。" onChange={(default_file) => setEntry({ ...entry, default_file })} />
-          <Button label="选择并导入本地 MP3/WAV" isDisabled={busy} onClick={() => {
+          <Button label="选择并导入本地 MP3/WAV/FLAC/OGG" isDisabled={busy} onClick={() => {
             setBusy(true); setNotice('');
             void pickAndImportLocalSongAudio().then((file) => {
               if (file) { setEntry((prev) => ({ ...prev, default_file: file })); setNotice(`已导入：${file}`); }
@@ -1088,7 +1088,7 @@ export function ModelsAndVoicePanel({
                 <Button label="停止当前试听" size="sm" onClick={onInterruptSpeech} />
               </HStack>
               {songNotice && <Text size="sm" role="status">{songNotice}</Text>}
-              {songLibrary?.songs.length === 0 && <Text type="supporting" size="sm">暂无曲目。点击「新增曲目」可选择并导入本地 MP3 / WAV，也可生成示例后放入音频。</Text>}
+              {songLibrary?.songs.length === 0 && <Text type="supporting" size="sm">暂无曲目。点击「新增曲目」可选择并导入本地 MP3 / WAV / FLAC / OGG，也可生成示例后放入音频。</Text>}
               <VStack gap={3}>
                 {songLibrary?.songs.map((song) => (
                   <HStack key={song.id} gap={3} justify="between" align="center" wrap="wrap">

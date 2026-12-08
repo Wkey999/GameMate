@@ -59,3 +59,4 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
 ] }
+rodio = { version = "=0.21.1", default-features = false, features = ["playback", "mp3", "wav", "flac", "vorbis", "mp4"] }

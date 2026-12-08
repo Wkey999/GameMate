@@ -1,4 +1,4 @@
-//! Hot-loadable local song library (`songs.json` + `.mp3`/`.wav` vocal tracks).
+//! Hot-loadable local song library (`songs.json` + local audio files).
 //!
 //! Search priority:
 //! 1. `GAMEMATE_SONGS_DIR` env (dev/custom library override)
@@ -122,6 +122,7 @@ pub fn default_user_song_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|d| d.join("GameMate").join("songs"))
 }
 
+const LOCAL_AUDIO_EXTENSIONS: [&str; 4] = ["mp3", "wav", "flac", "ogg"];
 const MAX_SONG_AUDIO_BYTES: u64 = 50 * 1024 * 1024;
 static SONG_CATALOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -169,8 +170,8 @@ fn safe_audio_file_name(name: &str) -> Result<&str, String> {
         return Err("音频文件名不安全，不能包含路径、盘符、控制字符或 ..".into());
     }
     let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or_default();
-    if !["mp3", "wav"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
-        return Err("仅支持 MP3 / WAV 音频文件".into());
+    if !LOCAL_AUDIO_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        return Err("仅支持 MP3 / WAV / FLAC / OGG 音频文件".into());
     }
     Ok(name)
 }
@@ -319,7 +320,7 @@ fn filename_entries(dir: &Path) -> Option<Vec<SongEntry>> {
     let songs: Vec<_> = paths.into_iter().filter_map(|path| {
         let file = path.file_name()?.to_str()?;
         let ext = path.extension()?.to_str()?;
-        if !["mp3", "wav"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+        if !LOCAL_AUDIO_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e))
             || resolve_audio_candidate(dir, file).is_none() {
             return None;
         }
@@ -487,10 +488,6 @@ fn resolve_audio_candidate(dir: &Path, rel: &str) -> Option<(PathBuf, bool)> {
     let trimmed = rel.trim();
     safe_audio_file_name(trimmed).ok()?;
     let path = dir.join(trimmed);
-    let extension = path.extension()?.to_str()?;
-    if !["mp3", "wav"].iter().any(|ext| extension.eq_ignore_ascii_case(ext)) {
-        return None;
-    }
     if !path.is_file() {
         return None;
     }
@@ -519,15 +516,13 @@ fn resolve_entry_audio_in_dir(
     }
     let id = entry.id.trim();
     if !id.is_empty() {
-        candidates.push(format!("{master_key}_{id}.mp3"));
-        candidates.push(format!("{master_key}_{id}.wav"));
+        candidates.extend(LOCAL_AUDIO_EXTENSIONS.map(|ext| format!("{master_key}_{id}.{ext}")));
     }
     if !entry.default_file.trim().is_empty() {
         candidates.push(entry.default_file.clone());
     }
     if !id.is_empty() {
-        candidates.push(format!("{id}.mp3"));
-        candidates.push(format!("{id}.wav"));
+        candidates.extend(LOCAL_AUDIO_EXTENSIONS.map(|ext| format!("{id}.{ext}")));
     }
 
     for rel in candidates {

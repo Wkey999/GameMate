@@ -17,6 +17,8 @@ pub mod mic;
 pub mod model_fetch;
 #[cfg(windows)]
 mod sensevoice;
+#[cfg(windows)]
+mod playback;
 pub mod songs;
 pub mod tts;
 

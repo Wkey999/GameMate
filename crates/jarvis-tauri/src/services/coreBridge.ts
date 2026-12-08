@@ -421,29 +421,17 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         task_preview: '安装 musicdl · 确认后在后台运行 Python pip，完成后会刷新检测结果。', target: null };
       browserPreviewState.system_activities.unshift({ id: `install-preview-${now}`, timestamp_ms: now, kind: 'extension', summary: '浏览器预览：安装请求等待审批，未启动进程。' });
       break;
-    case 'play_external_song': {
-      const media = browserPreviewState.media_status ?? EMPTY_MEDIA_STATUS;
-      const config = browserPreviewState.advanced_settings.media_control ?? DEFAULT_MEDIA_CONFIG;
-      const canAuto = config.enabled && config.musicdl_bridge_enabled && config.musicdl_auto_play && media.musicdl_auto_available;
+    case 'sync_downloaded_songs':
+    case 'open_recommended_plugin_url': {
       browserPreviewState.system_activities.unshift({
-        id: 'song-preview-' + now + '-' + ++previewReceiptSequence, timestamp_ms: now, kind: 'media',
-        summary: canAuto ? '浏览器预览：已模拟后台找歌、加入本地歌单和播放。' : '浏览器预览：已模拟打开正版搜索页。',
+        id: 'music-setup-preview-' + now + '-' + ++previewReceiptSequence, timestamp_ms: now, kind: 'extension',
+        summary: cmd.cmd === 'sync_downloaded_songs'
+          ? '浏览器预览：已模拟扫描本地歌单。'
+          : '浏览器预览：已模拟打开上游入口。',
       });
       browserPreviewState.system_activities = browserPreviewState.system_activities.slice(0, 40);
       break;
     }
-    case 'media_control':
-    case 'launch_musicdl_download':
-    case 'sync_downloaded_songs':
-    case 'open_recommended_plugin_url':
-      // Browser fixture is deliberately disconnected from native SMTC, registry and URI launch.
-      browserPreviewState.recent_qa.unshift({
-        id: `media-receipt-preview-${now}-${++previewReceiptSequence}`, timestamp_ms: now, question: '媒体播控预览',
-        answer: '浏览器预览：操作已模拟；未检测本机、访问网络、启动终端、导入音频或控制真实播放器。',
-        screenshot_thumb_path: null, evidence_sources: ['浏览器本地预览'], first_token_ms: 0, refused: false,
-      });
-      browserPreviewState.recent_qa = browserPreviewState.recent_qa.slice(0, 20);
-      break;
     case 'detect_external_agents':
       browserPreviewState.agent_detections = (['codebuddy', 'antigravity', 'codex', 'orca', 'goose', 'opencode', 'openclaw'] as Agent[]).map((agent) => ({ agent, available: true }));
       break;

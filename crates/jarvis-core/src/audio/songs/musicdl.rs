@@ -28,7 +28,7 @@ impl std::fmt::Display for SyncResult {
             if self.failed > 0 {
                 "部分复制或登记失败，未覆盖已有文件；检查权限或歌单后可重试。"
             } else if self.imported == 0 {
-                "没有新歌导入；仅支持 MP3/WAV，可检查下载目录后重试。"
+                "没有新歌导入；仅支持 MP3/WAV/FLAC/OGG，可检查下载目录后重试。"
             } else {
                 "已加入本地歌单。"
             }
@@ -78,7 +78,7 @@ pub fn sync_downloaded_songs_in(songs: &Path, tone: &PersonaTone) -> Result<Sync
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "mp3" | "wav") {
+        if !LOCAL_AUDIO_EXTENSIONS.contains(&ext.as_str()) {
             result.unsupported += 1;
             continue;
         }
@@ -156,7 +156,7 @@ pub(crate) fn validated_musicdl_audio(staging: &Path, path: &Path) -> Option<Pat
         return None;
     }
     let path = path.canonicalize().ok()?;
-    if !path.starts_with(staging) || !matches!(audio_extension(&path).as_deref(), Some("mp3" | "wav")) {
+    if !path.starts_with(staging) || audio_extension(&path).is_none_or(|ext| !LOCAL_AUDIO_EXTENSIONS.contains(&ext.as_str())) {
         return None;
     }
     let meta = fs::symlink_metadata(&path).ok()?;
@@ -174,7 +174,7 @@ pub(crate) fn import_fetched_song_in(
     if !songs_dir.is_absolute() || !songs_dir.ancestors().all(plain) {
         return Err("曲库目录不可用".into());
     }
-    let ext = audio_extension(src).filter(|ext| matches!(ext.as_str(), "mp3" | "wav"))
+    let ext = audio_extension(src).filter(|ext| LOCAL_AUDIO_EXTENSIONS.contains(&ext.as_str()))
         .ok_or("音频格式无效")?;
     let (_, id) = import_one(src, songs_dir, tone, &ext, Some((title, artist, query_alias)))?;
     resolve_local_song_by_id_in_dirs(&[songs_dir.to_path_buf()], &id, tone).ok_or("曲目无法加入歌单".into())
@@ -200,8 +200,8 @@ fn import_one(
     if bytes.len() as u64 != metadata.len() {
         return Err("音频复制期间发生变化".into());
     }
-    if labels.is_some() && !valid_audio_header(&bytes, ext) {
-        return Err("下载文件不是可识别的 MP3/WAV".into());
+    if (labels.is_some() || matches!(ext, "flac" | "ogg")) && !valid_audio_header(&bytes, ext) {
+        return Err("下载文件不是可识别的 MP3/WAV/FLAC/OGG".into());
     }
     // Reuse the workspace's SHA-256 dependency; identical downloads have one stable catalog ID.
     use sha2::{Digest, Sha256};
@@ -290,6 +290,8 @@ fn valid_audio_header(bytes: &[u8], ext: &str) -> bool {
             && bytes.get(8..12) == Some(b"WAVE"),
         "mp3" => bytes.starts_with(b"ID3") || bytes.starts_with(&[0xff])
             && bytes.get(1).is_some_and(|byte| byte & 0xe0 == 0xe0),
+        "flac" => bytes.starts_with(b"fLaC"),
+        "ogg" => bytes.starts_with(b"OggS"),
         _ => false,
     }
 }
@@ -342,13 +344,36 @@ mod tests {
     }
 
     #[test]
+    fn songs_musicdl_flac_and_ogg_magic_and_local_lookup() {
+        let dir = Temp::new();
+        let songs = dir.0.join("library");
+        fs::create_dir(&songs).unwrap();
+        let tone = PersonaTone::PureTool;
+        for (file, magic, title) in [
+            ("无损.flac", b"fLaC", "无损"),
+            ("压缩.ogg", b"OggS", "压缩"),
+        ] {
+            let path = dir.0.join(file);
+            let mut bytes = vec![0; 512];
+            bytes[..4].copy_from_slice(magic);
+            fs::write(&path, bytes).unwrap();
+            let track = import_fetched_song_in(&path, &songs, title, "", title, &tone).unwrap();
+            assert_eq!(track.title, title);
+            assert_eq!(track.path.extension(), Path::new(file).extension());
+            fs::write(&path, [0; 512]).unwrap();
+            assert!(import_fetched_song_in(&path, &songs, title, "", title, &tone)
+                .unwrap_err().contains("下载文件不是可识别的"));
+        }
+    }
+
+    #[test]
     fn songs_musicdl_sync_depth_formats_dedup_and_titles() {
         let dir = Temp::new();
         dir.file("musicdl_downloads/晴天.mp3", 1);
         dir.file("musicdl_downloads/a/另一个文件名.MP3", 1);
         dir.file("musicdl_downloads/a/b/孤勇者.WAV", 2);
         dir.file("musicdl_downloads/a/b/c/过深.mp3", 3);
-        dir.file("musicdl_downloads/无损.flac", 4);
+        dir.file("musicdl_downloads/其他.m4a", 4);
         dir.file("musicdl_downloads/其他.aac", 5);
         let result = sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool).unwrap();
         assert_eq!(
@@ -411,7 +436,7 @@ mod tests {
                 .contains("没有新歌")
         );
         assert!(!musicdl_download_dir_in(&dir.0).exists());
-        dir.file("musicdl_downloads/unsupported.flac", 9);
+        dir.file("musicdl_downloads/unsupported.aac", 9);
         assert_eq!(
             sync_downloaded_songs_in(&dir.0, &PersonaTone::PureTool)
                 .unwrap()

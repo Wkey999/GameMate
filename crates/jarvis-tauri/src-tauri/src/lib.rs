@@ -39,8 +39,8 @@ async fn open_agent_saved_file(window: tauri::WebviewWindow, state: tauri::State
 async fn pick_and_import_local_song_audio(window: tauri::Window) -> Result<Option<String>, String> {
     let picked = select_file_dialog(
         &window,
-        "选择本地歌曲（MP3 / WAV）",
-        "本地音频\0*.mp3;*.wav\0\0",
+        "选择本地歌曲（MP3 / WAV / FLAC / OGG）",
+        "本地音频\0*.mp3;*.wav;*.flac;*.ogg\0\0",
     ).await?;
     let Some(path) = picked else { return Ok(None); };
     tauri::async_runtime::spawn_blocking(move || {

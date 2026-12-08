@@ -85,7 +85,7 @@ impl JarvisRuntime {
                 let cause = match code {
                     "musicdl_python_missing" => "没找到可用的 Python",
                     "musicdl_package_missing" => "这个 Python 还没安装 musicdl",
-                    "musicdl_no_track" => "没有找到可用的 MP3 或 WAV",
+                    "musicdl_no_track" => "没有找到可用的 MP3、WAV、FLAC 或 OGG",
                     "musicdl_fetch_timeout" => "自动找歌超时",
                     "musicdl_invalid_audio" => "下载文件未通过音频检查",
                     "musicdl_sync_failed" => "下载曲目未能加入本地歌单",
