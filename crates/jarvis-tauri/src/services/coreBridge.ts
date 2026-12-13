@@ -68,6 +68,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
       bailian_workspace_id: '',
       bailian_voice_map_path: '',
       character_voice_overrides: {},
+      character_voice_bindings: {},
       tts_api_key_configured: false,
       asr_mode: 'local_cpu_low_priority',
       asr_base_url: 'https://api.siliconflow.cn/v1',

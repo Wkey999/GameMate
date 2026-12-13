@@ -723,7 +723,8 @@ pub fn format_text_for_tts_backend(input: &str, provider: &str, model: &str) -> 
             || !model.trim().to_ascii_lowercase().starts_with("speech-")
             || model.trim().to_ascii_lowercase().starts_with("speech-2.8"));
 
-    let cleaned = sanitize_tts_text(input);
+    let prepared = super::spoken::prepare_for_tts(input, super::spoken::SpokenStyle::Normal);
+    let cleaned = sanitize_tts_text(&prepared.spoken_text);
     // Keep evidence/UI text intact; only the synthesis copy speaks these provenance tags.
     let mut text = cleaned
         .replace(
@@ -792,7 +793,7 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
 /// Resolve character-specific custom voice override if configured, otherwise fallback to manifest Fish ID (for fish-tts) or global `tts_voice`.
 pub fn resolve_effective_voice_override(api: &ApiProviderConfig, tone: &PersonaTone) -> String {
     let is_fish = api.tts_provider.trim().eq_ignore_ascii_case("fish-tts");
-    if let Some(custom) = api.character_voice_overrides.get(tone.as_id()) {
+    if let Some(custom) = api.voice_override_for(&api.tts_provider, tone.as_id()) {
         let trimmed = custom.trim();
         if trimmed.eq_ignore_ascii_case("auto") {
             return if is_fish {
@@ -801,8 +802,7 @@ pub fn resolve_effective_voice_override(api: &ApiProviderConfig, tone: &PersonaT
                 api.tts_voice.clone()
             };
         }
-        let is_fish_id = trimmed.len() == 32 && trimmed.bytes().all(|b| b.is_ascii_hexdigit());
-        if !trimmed.is_empty() && (is_fish || !is_fish_id) {
+        if !trimmed.is_empty() {
             return trimmed.to_string();
         }
     }

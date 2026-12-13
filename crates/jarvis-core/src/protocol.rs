@@ -466,6 +466,8 @@ pub struct ApiProviderConfig {
     #[serde(default)]
     pub character_voice_overrides: HashMap<String, String>,
     #[serde(default)]
+    pub character_voice_bindings: HashMap<String, HashMap<String, String>>,
+    #[serde(default)]
     pub character_voice_providers: HashMap<String, CompanionVoiceProvider>,
     #[serde(default)]
     pub bailian_workspace_id: String,
@@ -500,6 +502,7 @@ impl Default for ApiProviderConfig {
             tts_model: default_tts_model(),
             tts_voice: default_tts_voice(),
             character_voice_overrides: HashMap::new(),
+            character_voice_bindings: HashMap::new(),
             character_voice_providers: HashMap::new(),
             bailian_workspace_id: String::new(),
             bailian_voice_map_path: String::new(),
@@ -513,6 +516,93 @@ impl Default for ApiProviderConfig {
             deepseek_key_configured: false,
             api_key_configured: false,
         }
+    }
+}
+
+impl ApiProviderConfig {
+    /// Normalize provider identifier so short aliases (`fish`, `bailian`) map to canonical keys.
+    pub fn normalized_provider_key(provider: &str) -> String {
+        let lower = provider.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "fish" | "fish-tts" => "fish-tts".to_owned(),
+            "bailian" | "bailian-tts" => "bailian-tts".to_owned(),
+            "mimo" | "mimo-tts" => "mimo-tts".to_owned(),
+            "minimax" | "minimax-tts" => "minimax-tts".to_owned(),
+            "openai" | "openai-tts" | "siliconflow" => "openai-tts".to_owned(),
+            "edge" | "edge-tts" => "edge-tts".to_owned(),
+            "" => "local-sapi".to_owned(),
+            _ => lower,
+        }
+    }
+
+    fn is_fish_hex_id(v: &str) -> bool {
+        v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    fn is_compatible_legacy_override(provider_key: &str, trimmed: &str) -> bool {
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.eq_ignore_ascii_case("auto") {
+            return provider_key == "fish-tts";
+        }
+        if Self::is_fish_hex_id(trimmed) {
+            return provider_key == "fish-tts";
+        }
+        if trimmed.starts_with("speech:") {
+            return provider_key == "openai-tts";
+        }
+        if trimmed.starts_with("cosyvoice-") {
+            return provider_key == "bailian-tts";
+        }
+        true
+    }
+
+    /// Read custom voice binding for `(provider, persona_id)` with backward-compatible fallback.
+    pub fn voice_override_for(&self, provider: &str, persona_id: &str) -> Option<String> {
+        let key = Self::normalized_provider_key(provider);
+        if let Some(bound) = self
+            .character_voice_bindings
+            .get(&key)
+            .and_then(|map| map.get(persona_id))
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            return Some(bound.to_owned());
+        }
+        if key == "bailian-tts"
+            && let Some(bailian_id) = self
+                .bailian_voice_ids
+                .get(persona_id)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+        {
+            return Some(bailian_id.to_owned());
+        }
+        self.character_voice_overrides
+            .get(persona_id)
+            .map(|v| v.trim())
+            .filter(|v| Self::is_compatible_legacy_override(&key, v))
+            .map(ToOwned::to_owned)
+    }
+
+    /// Write or remove custom voice binding strictly for `(provider, persona_id)` without touching other providers.
+    pub fn set_voice_override_for(&mut self, provider: &str, persona_id: &str, voice_id: &str) {
+        let key = Self::normalized_provider_key(provider);
+        let trimmed = voice_id.trim();
+        if trimmed.is_empty() {
+            if let Some(map) = self.character_voice_bindings.get_mut(&key) {
+                map.remove(persona_id);
+                if map.is_empty() {
+                    self.character_voice_bindings.remove(&key);
+                }
+            }
+            return;
+        }
+        self.character_voice_bindings
+            .entry(key)
+            .or_default()
+            .insert(persona_id.to_owned(), trimmed.to_owned());
     }
 }
 
@@ -1055,6 +1145,50 @@ mod tests {
         let command: CoreCommand = serde_json::from_str(r#"{"cmd":"preview_local_song","payload":{"song_id":"365_miles"}}"#).unwrap();
         assert!(matches!(&command, CoreCommand::PreviewLocalSong { song_id } if song_id == "365_miles"));
         assert_eq!(serde_json::to_value(command).unwrap()["cmd"], "preview_local_song");
+    }
+
+    #[test]
+    fn voice_bindings_isolate_providers_without_overwriting() {
+        let mut api = ApiProviderConfig::default();
+        let fish_id = "0123456789abcdef0123456789abcdef";
+        api.set_voice_override_for("fish-tts", "deepseek", fish_id);
+        api.set_voice_override_for("openai-tts", "deepseek", "speech:alex");
+        api.set_voice_override_for("bailian-tts", "deepseek", "cosyvoice-v3.5-plus-gm1");
+        api.set_voice_override_for("minimax-tts", "deepseek", "female-yujie");
+
+        assert_eq!(api.voice_override_for("fish-tts", "deepseek").as_deref(), Some(fish_id));
+        assert_eq!(api.voice_override_for("openai-tts", "deepseek").as_deref(), Some("speech:alex"));
+        assert_eq!(api.voice_override_for("bailian-tts", "deepseek").as_deref(), Some("cosyvoice-v3.5-plus-gm1"));
+        assert_eq!(api.voice_override_for("minimax-tts", "deepseek").as_deref(), Some("female-yujie"));
+
+        // Clearing one provider leaves all other providers intact
+        api.set_voice_override_for("openai-tts", "deepseek", "");
+        assert!(api.voice_override_for("openai-tts", "deepseek").is_none());
+        assert_eq!(api.voice_override_for("fish-tts", "deepseek").as_deref(), Some(fish_id));
+    }
+
+    #[test]
+    fn voice_bindings_prevent_cross_provider_leakage_and_keep_legacy_fallback() {
+        let mut api = ApiProviderConfig::default();
+        let fish_id = "abcdef0123456789abcdef0123456789";
+        api.character_voice_overrides.insert("deepseek".into(), fish_id.into());
+        api.character_voice_overrides.insert("claude".into(), "speech:claire".into());
+        api.bailian_voice_ids.insert("deepseek".into(), "cosyvoice-v3.5-plus-legacy".into());
+
+        // Legacy Fish 32-hex ID is readable for fish-tts, never leaked to openai/minimax
+        assert_eq!(api.voice_override_for("fish-tts", "deepseek").as_deref(), Some(fish_id));
+        assert!(api.voice_override_for("openai-tts", "deepseek").is_none());
+        assert!(api.voice_override_for("minimax-tts", "deepseek").is_none());
+
+        // Legacy speech: ID is readable for openai-tts, never leaked to fish-tts
+        assert_eq!(api.voice_override_for("openai-tts", "claude").as_deref(), Some("speech:claire"));
+        assert!(api.voice_override_for("fish-tts", "claude").is_none());
+
+        // Legacy bailian_voice_ids fallback still works
+        assert_eq!(
+            api.voice_override_for("bailian-tts", "deepseek").as_deref(),
+            Some("cosyvoice-v3.5-plus-legacy")
+        );
     }
 }
 
