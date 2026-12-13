@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 #[path = "wuthering_watch.rs"]
 pub(crate) mod watch;
+#[path = "wuthering_cards.rs"]
+pub(crate) mod cards;
 
 use serde::Deserialize;
 

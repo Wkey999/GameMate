@@ -826,6 +826,7 @@ pub(super) fn wuthering_question_context(
     let mechanic = ["声骸", "合鸣", "共鸣链", "唤取", "几链"]
         .iter()
         .any(|word| question.contains(word))
+        || wuthering::cards::is_card_question(question)
         || wuthering::has_distinct_alias(question)
         || (wuthering::is_chain_question(question)
             && !wuthering::named_resonators(&wuthering::expand_glossary(question, true))
@@ -3829,6 +3830,21 @@ impl JarvisRuntime {
             if !card_hits.is_empty() {
                 sources.push("鸣潮 · 角色卡参考".to_string());
                 rag_clone.extend(card_hits);
+            }
+            if wuthering::cards::is_card_question(&wuthering_question) {
+                sources.push("鸣潮 · 荣耀之丘".to_string());
+                rag_clone.push(crate::brain::rag::RagHit {
+                    entry: crate::brain::rag::WikiEntry {
+                        id: "wuwa-glory-hill-guide".into(),
+                        game_id: "wuthering_waves".into(),
+                        title: "荣耀之丘打牌语音指导".into(),
+                        aliases: vec!["荣耀之丘".into(), "激斗重燃".into()],
+                        anti_trap_warning: None,
+                        content: wuthering::cards::lookup_card_guide(&wuthering_question),
+                        source_tag: "鸣潮 · 荣耀之丘".into(),
+                    },
+                    score: 1.0,
+                });
             }
         }
         let web_clone = web_snippets.clone();

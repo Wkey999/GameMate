@@ -42,6 +42,11 @@ pub(super) fn add_reads(specs: &mut Vec<ToolSpec>, web: bool, game: &GameAttachS
             true,
         ),
         (
+            "lookup_wuwa_card_guide",
+            "查询《鸣潮》荣耀之丘打牌规则、词条与流派思路（纯语音指导，不代操作）。",
+            true,
+        ),
+        (
             "web_search",
             "本地证据不足时查公开资料，禁止发送玩家隐私。",
             true,
@@ -184,6 +189,7 @@ struct Round {
     fence: fc::FcFence,
     turn: speech::StreamingSpeechTurn,
     results: Arc<Mutex<Results>>,
+    question: String,
     #[cfg(test)]
     mock: Option<NewsReference>,
 }
@@ -250,6 +256,7 @@ impl Round {
                 | "web_search"
                 | "lookup_game_wiki"
                 | "inspect_minecraft_modpack"
+                | "lookup_wuwa_card_guide"
                 | "get_weather"
                 | "search_local_files"
                 | "pot_translate"
@@ -285,6 +292,13 @@ impl Round {
                 }
                 let mc = companion::Adapter::for_capture(&state.game_status, false)
                     == companion::Adapter::Minecraft;
+                let card_prompt = (is_wuthering_waves(&match &state.game_status {
+                    GameAttachStatus::Attached { game_id, display_name, .. } => {
+                        format!("{game_id} {display_name}")
+                    }
+                    _ => String::new(),
+                }) && wuthering::cards::wants_board_vision(&self.question))
+                .then(|| wuthering::cards::board_vision_prompt(&self.question));
                 let guard = self.clone();
                 let api = state.advanced_settings.api;
                 tokio::task::spawn_blocking(move || {
@@ -316,11 +330,22 @@ impl Round {
                                 .ok()
                                 .flatten()
                         },
-                        crate::brain::describe_game_frame,
+                        |img, cfg, key, cancel| {
+                            crate::brain::describe_game_frame_with_prompt(
+                                img,
+                                cfg,
+                                key,
+                                cancel,
+                                card_prompt.as_deref(),
+                            )
+                        },
                     )
                 })
                 .await
                 .unwrap_or_else(|_| NO_VISION.into())
+            }
+            "lookup_wuwa_card_guide" => {
+                crate::brain::wuthering::cards::lookup_card_guide(q).into()
             }
             "lookup_game_wiki" => {
                 if let Some(hit) = pbz_wiki::answer(q, None).or_else(|| pbz_wiki::mention(q)) {
@@ -618,6 +643,7 @@ pub(super) async fn run(
         fence: fence.clone(),
         turn: turn.clone(),
         results: Default::default(),
+        question: question.to_owned(),
         #[cfg(test)]
         mock: None,
     };
@@ -641,6 +667,7 @@ mod tests {
             fence: fc::FcFence::new(&s, 0),
             turn: speech::StreamingSpeechTurn::new(0),
             results: Default::default(),
+            question: String::new(),
             mock: Some(NewsReference {
                 title: "资料".into(),
                 url: "https://example.org/proof".into(),
