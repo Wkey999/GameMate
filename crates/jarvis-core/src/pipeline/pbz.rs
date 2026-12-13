@@ -537,7 +537,7 @@ pub(super) fn wants_frame(q: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn foreground(pid: u32) -> bool {
+pub(super) fn foreground(pid: u32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowThreadProcessId,
     };
@@ -548,7 +548,7 @@ fn foreground(pid: u32) -> bool {
     pid != 0 && current == pid
 }
 #[cfg(not(windows))]
-fn foreground(_: u32) -> bool {
+pub(super) fn foreground(_: u32) -> bool {
     false
 }
 
@@ -585,24 +585,38 @@ fn exchange(session: &str, now: u64, send: bool, gear: Option<u64>) -> Option<Fr
 impl JarvisRuntime {
     // Piggyback a one-shot request on the existing foreground worker. No new
     // game thread timer, slot polling, or cached cross-question equipment.
-    pub(super) async fn pbz_context(&self, pid:u32) -> Option<String> {
-        let nonce=now_epoch_ms();
+    pub(super) async fn pbz_context(&self, pid: u32, refresh_gear: bool) -> Option<String> {
+        self.pbz_context_with(pid, refresh_gear, foreground).await
+    }
+
+    async fn pbz_context_with(
+        &self, pid: u32, refresh_gear: bool, is_foreground: impl Fn(u32) -> bool,
+    ) -> Option<String> {
+        let nonce = now_epoch_ms();
         {
-            let mut tracker=self.pbz.lock().await;
-            let frame=tracker.current(pid,nonce)?;
-            if frame.bridge!=Some(2) || !foreground(pid) { return Some(frame.context(nonce)); }
-            tracker.gear_request=Some(nonce);
+            let mut tracker = self.pbz.lock().await;
+            let frame = tracker.current(pid, nonce)?;
+            if !refresh_gear || frame.bridge != Some(2) || !is_foreground(pid) {
+                // A slot sample can predate its enclosing frame. Check both ages.
+                let selected = frame.gear.as_ref()
+                    .filter(|g| nonce.checked_sub(g.nonce).is_some_and(|age| age <= AGE))
+                    .map_or(nonce, |g| g.nonce);
+                return Some(frame.context(selected));
+            }
+            tracker.gear_request = Some(nonce);
         }
-        for i in 0..20 {
+        for attempt in 1..=12 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let tracker=self.pbz.lock().await;
-            let frame=tracker.current(pid,now_epoch_ms())?;
-            if i==19 || frame.gear.as_ref().is_some_and(|g|g.nonce==nonce) {
-                return foreground(pid).then(||frame.context(nonce));
+            if !is_foreground(pid) { return None; }
+            let tracker = self.pbz.lock().await;
+            let frame = tracker.current(pid, now_epoch_ms())?;
+            if attempt == 12 || frame.gear.as_ref().is_some_and(|g| g.nonce == nonce) {
+                return Some(frame.context(nonce));
             }
         }
         None
     }
+
     pub(super) async fn pbz_slot(&self, pid: u32, q: &str) -> Option<String> {
         let slot = slot_query(q)?;
         let nonce = now_epoch_ms();

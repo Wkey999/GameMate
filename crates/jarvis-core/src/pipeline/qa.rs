@@ -3833,7 +3833,7 @@ impl JarvisRuntime {
                 .iter().map(|item| item.id.clone()).collect::<Vec<_>>()
         };
         // General chat/tool QA only; image, game evidence and dedicated lookup paths retain their prompts.
-        self.refresh_game_context(&mut snapshot_for_llm).await;
+        self.refresh_game_context(&mut snapshot_for_llm, false).await;
         snapshot_for_llm.conversation_revision = conversation_revision;
         let mut fc_fence = fc::FcFence::new(&snapshot_for_llm,initial_speech_gen);
         if !self.fc_fence_valid(&fc_fence).await { return; }

@@ -65,6 +65,10 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
     try {
       const ok = await onSaveSettings({ ...status.advanced_settings, external_agents: { ...config, ...patch } }, null, null, null);
       setNotice(ok ? '联动设置已保存。' : '保存失败，请检查配置后重试。');
+      return ok;
+    } catch {
+      setNotice('保存失败，请检查配置后重试。');
+      return false;
     } finally { setBusy(false); }
   };
   const act = async (command: AgentCommand) => {
@@ -79,14 +83,20 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
   const [cliName, setCliName] = useState('');
   const [cliPath, setCliPath] = useState('');
   const [cliArgs, setCliArgs] = useState('["{task}"]');
-  const addCli = () => {
+  const addCli = async () => {
     try {
       const args: unknown = JSON.parse(cliArgs);
       if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')
         || args.filter(arg => arg === '{task}').length !== 1) throw new Error();
-      void save({ custom_agents: [...config.custom_agents, {
+      const saved = await save({ custom_agents: [...config.custom_agents, {
         id: cliId.trim(), display_name: cliName.trim(), executable: cliPath.trim(), args_template: args,
       }] });
+      if (saved) {
+        setCliId('');
+        setCliName('');
+        setCliPath('');
+        setCliArgs('["{task}"]');
+      }
     } catch { setNotice('参数必须是字符串数组，且包含一个独立的 {task}。'); }
   };
   const readyAgents = (detections ?? []).filter((d) => d.available);

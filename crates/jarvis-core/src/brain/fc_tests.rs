@@ -433,3 +433,20 @@ fn fc_loopback_cancelled_response_never_retries_or_caches() {
     assert!(!http::tools_unsupported(&url, "fixture"));
     handle.join().unwrap();
 }
+
+#[test]
+fn game_observation_uses_user_image_without_tools() {
+    let (url, handle) = server(vec![(200, text_reply())]);
+    let mut api = crate::protocol::ApiProviderConfig::default();
+    api.base_url = url.strip_suffix("/chat/completions").unwrap().into();
+    api.vision_model = "fixture-vision".into();
+    let answer = super::describe_game_frame(b"\x89PNG\r\n\x1a\nfixture", &api, "loopback-only", &|| false).unwrap();
+    assert_eq!(answer, "兼容文本回答。");
+    let bodies = handle.join().unwrap();
+    assert!(bodies[0].get("tools").is_none());
+    let messages = bodies[0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(messages[1]["content"][1]["type"], "image_url");
+    assert!(messages[0]["content"].as_str().unwrap().contains("不可信只读数据"));
+}

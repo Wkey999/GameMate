@@ -6,12 +6,17 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 ## 下载
 
-在 [Releases](https://github.com/Wkey999/GameMate/releases/latest) 下载最新安装包：
+当前开发版本为 **v2.2.0**，尚未发布。可用版本请以 [Releases](https://github.com/Wkey999/GameMate/releases) 为准。
 
-- 当前版本为 **2.0.0**。Windows x64 安装包默认安装到 `%LOCALAPPDATA%\GameMate`。[下载安装包](https://github.com/Wkey999/GameMate/releases/download/v2.0.0/GameMate-Setup-2.0.0.exe) · [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.0.0/SHA256SUMS.txt)
-- 个人开源作品暂未购买商业代码签名证书；若 Windows SmartScreen 弹出提示，点击「**更多信息 → 仍要运行**」即可，可在 Release 页面核对安装包 SHA256。
+发布后可使用 [Windows x64 安装包 GameMate-Setup-2.2.0.exe](https://github.com/Wkey999/GameMate/releases/download/v2.2.0/GameMate-Setup-2.2.0.exe) 和 [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.2.0/SHA256SUMS.txt)。发布前链接可能无法访问。安装前请核对来源和校验值。
 
-本地语音识别组件已随包，无需安装 Python；语音模型（229 MB）在首次启动时下载，支持暂停、断点续传与离线导入。法环遥测 DLL 与随附 Mod 压缩包也在安装目录的 `resources\` 里。
+## 2.2.0 开发版
+
+- **字幕与歌词**。Windows 原生字幕使用 Direct2D（D2D）和 DirectWrite。开启歌词显示后，有时间轴的曲目可以跟随播放进度显示当前行和下一行。帧时间影响仍需按游戏、分辨率和显示设置实测。
+- **本地模型**。可选的 bge-small-zh-v1.5 为近期对话召回排序，RapidOCR 识别部分游戏的中文首领血条文字。两者均在 CPU 上运行，模型文件与环境要求见[本机验证说明](docs/GAMEMATE_2_1_LOCAL.md)。
+- **游戏实况**。法环和《影之刃零》在离线单机下读取配套模组提供的新鲜数据。《影之刃零》支持本地百科、区域、生命、杀气、护盾、可见首领血量及已选装备槽。普通聊天直接使用有效快照，菜单预览不能证明当前装备。Minecraft（MC）Java 版支持匹配模组的封闭单人世界，可问坐标、维度、血量和手持物。《鸣潮》通过前台画面和本地资料答疑，连续看号须先确认。详见[游戏适配说明](docs/GAMEMATE_2_1_1_GAMES.md)和[影之刃零实况说明](docs/GAMEMATE_2_2_PBZ.md)。
+- **多步问答**。基于 [0xPlaygrounds/rig](https://github.com/0xPlaygrounds/rig) 的 ReAct 循环最多四步。模型可按需刷新实况、换词查百科、在允许联网时补查公开来源。前景观察会把画面送入所配置的视觉模型，仅将文字描述交回工具链。纯文本模型跳过这次抓图，PvP 保护时禁用观察和遥测。F9 可打断后续步骤。
+- **自定义 CLI**。在「扩展与插件」中，除八个内置帮手外，还可添加可信的本地 EXE。参数示例为 `["--prompt", "{task}"]`，任务占一个固定参数。每次运行前都要核对路径和参数并通过 L1 审批。MCP 默认也要求审批，只有显式信任的工具可直接调用。
 
 ## 2.0.0 更新
 

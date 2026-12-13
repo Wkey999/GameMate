@@ -232,3 +232,43 @@ async fn ordinary_chat_has_selected_slots_without_menu_previews() {
     let stale = crate::brain::prompt::build_system_prompt(&s, &[], &[], false, "陪我聊聊吧");
     assert!(!stale.contains("雷霆枪"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn passive_context_uses_fresh_slots_without_polling_and_active_refresh_is_bounded() {
+    let rt = JarvisRuntime::new_synthetic();
+    let now = now_epoch_ms();
+    let mut f = frame(1, 700, 480);
+    f.at = now / 1000;
+    f.bridge = Some(2);
+    f.gear = Some(Gear {
+        nonce: now - 100,
+        main: Some("Weapon_Hun_PoJun".into()),
+        shadow: Some("Weapon_ThunderSpear".into()),
+    });
+    let mut t = tracker();
+    t.ingest(f, now);
+    *rt.pbz.lock().await = t;
+    let start = tokio::time::Instant::now();
+    let chat = rt.pbz_context(44, false).await.unwrap();
+    assert!(chat.contains("破军") && chat.contains("雷霆枪"));
+    {
+        let mut t = rt.pbz.lock().await;
+        assert!(t.gear_request.is_none());
+        t.frame.as_mut().unwrap().gear.as_mut().unwrap().nonce = now - AGE - 1;
+    }
+    assert!(!rt.pbz_context(44, false).await.unwrap().contains("破军"));
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    let explicit = rt.pbz_context_with(44, true, |_| true).await.unwrap();
+    assert!(rt.pbz.lock().await.gear_request.is_some());
+    assert_eq!(start.elapsed(), Duration::from_millis(1200));
+    assert!(!explicit.contains("雷霆枪"));
+    let response = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut t = rt.pbz.lock().await;
+        let nonce = t.gear_request.take().unwrap();
+        t.frame.as_mut().unwrap().gear.as_mut().unwrap().nonce = nonce;
+    };
+    let (fresh, ()) = tokio::join!(rt.pbz_context_with(44, true, |_| true), response);
+    assert!(fresh.unwrap().contains("雷霆枪"));
+    assert_eq!(start.elapsed(), Duration::from_millis(1300));
+}
