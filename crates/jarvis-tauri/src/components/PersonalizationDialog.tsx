@@ -71,7 +71,7 @@ export function PersonalizationDialog({
             ['recommend_music', '推荐歌曲'],
             ['recommend_news', '游戏新闻'],
             ['casual_chat', '闲聊提醒'],
-            ['quiet_hours_enabled', '免打扰'],
+            ['quiet_hours_enabled', '静音时间'],
           ] as const).map(([key, label]) => (
             <Switch
               key={key}
@@ -115,8 +115,8 @@ export function PersonalizationDialog({
 
           {quietEnabled &&
             ([
-              ['quiet_start_hour', '免打扰开始', 1],
-              ['quiet_end_hour', '免打扰结束', 8],
+              ['quiet_start_hour', '静音开始时间', 1],
+              ['quiet_end_hour', '静音结束时间', 8],
             ] as const).map(([key, label, fallback]) => (
               <Slider
                 key={key}

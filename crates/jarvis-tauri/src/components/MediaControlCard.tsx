@@ -113,11 +113,14 @@ function cachedTrackDescription(song: LocalSongSummary) {
   return [...new Set(credits), size].join(' · ');
 }
 
+const DEFAULT_VISIBLE_SONGS = 5;
+
 function MusicdlCache() {
   const [songs, setSongs] = useState<LocalSongSummary[] | null>(null);
   const [busy, setBusy] = useState(true);
   const [pending, setPending] = useState<LocalSongSummary | null>(null);
   const [notice, setNotice] = useState('');
+  const [expanded, setExpanded] = useState(false);
 
   const applyLibrary = (library: LocalSongLibraryInfo) => {
     if (library.catalog_error) throw new Error(library.catalog_error);
@@ -138,15 +141,27 @@ function MusicdlCache() {
   };
   useEffect(() => { void run(inspectMusicdlCache); }, []);
 
+  const visibleSongs = songs ? (expanded ? songs : songs.slice(0, DEFAULT_VISIBLE_SONGS)) : [];
+
   return <VStack gap={2}>
     <HStack gap={2} align="center" wrap="wrap">
       <Heading level={5}>{songs === null ? '已缓存歌曲' : '已缓存歌曲（' + songs.length + ' 首）'}</Heading>
       <Button label="刷新" size="sm" isDisabled={busy} onClick={() => void run(inspectMusicdlCache)} />
     </HStack>
-    {songs?.length ? <List density="compact" hasDividers>
-      {songs.map((song) => <ListItem key={song.id} label={song.title} description={cachedTrackDescription(song)}
-        endContent={<Button label="删除" size="sm" isDisabled={busy} onClick={() => setPending(song)} />} />)}
-    </List> : songs !== null ? <Text type="supporting">暂无缓存歌曲。</Text> : busy ? <Text type="supporting">正在读取缓存歌曲…</Text> : null}
+    {songs?.length ? <>
+      <List density="compact" hasDividers>
+        {visibleSongs.map((song) => <ListItem key={song.id} label={song.title} description={cachedTrackDescription(song)}
+          endContent={<Button label="删除" size="sm" isDisabled={busy} onClick={() => setPending(song)} />} />)}
+      </List>
+      {songs.length > DEFAULT_VISIBLE_SONGS && (
+        <Button
+          variant="ghost"
+          size="sm"
+          label={expanded ? '收起歌曲列表' : `展开全部（共 ${songs.length} 首）`}
+          onClick={() => setExpanded((prev) => !prev)}
+        />
+      )}
+    </> : songs !== null ? <Text type="supporting">暂无缓存歌曲。</Text> : busy ? <Text type="supporting">正在读取缓存歌曲…</Text> : null}
     {notice && <Text role="status">{notice}</Text>}
     {pending && <Dialog isOpen purpose="required"
       onOpenChange={(open) => { if (!open && !busy) setPending(null); }}>
