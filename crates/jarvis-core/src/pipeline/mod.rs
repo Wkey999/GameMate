@@ -105,7 +105,6 @@ pub struct JarvisRuntime {
     prev_telemetry_hp: Arc<Mutex<Option<i32>>>,
     prev_telemetry_runes: Arc<Mutex<Option<(u32, u32)>>>,
     last_rune_recovery_at: Arc<Mutex<Option<Instant>>>,
-    prev_active_boss: Arc<Mutex<Option<(String, f32)>>>,
     last_boss_victory_at: Arc<Mutex<Option<Instant>>>,
     prev_discovered_graces: Arc<Mutex<HashMap<i32, bool>>>,
     last_grace_alert_at: Arc<Mutex<Option<Instant>>>,
@@ -445,7 +444,6 @@ impl JarvisRuntime {
             prev_telemetry_hp: Arc::new(Mutex::new(None)),
             prev_telemetry_runes: Arc::new(Mutex::new(None)),
             last_rune_recovery_at: Arc::new(Mutex::new(None)),
-            prev_active_boss: Arc::new(Mutex::new(None)),
             last_boss_victory_at: Arc::new(Mutex::new(None)),
             prev_discovered_graces: Arc::new(Mutex::new(HashMap::new())),
             last_grace_alert_at: Arc::new(Mutex::new(None)),
@@ -1722,28 +1720,6 @@ fn question_touches_pickup(question: &str) -> bool {
         && ["讲讲", "介绍", "作用", "什么用", "好用", "怎么样", "是什么"]
             .iter()
             .any(|cue| question.contains(cue))
-}
-
-fn detect_boss_defeated(
-    prev: Option<&(String, f32)>,
-    cur_boss: Option<&str>,
-    cur_ratio: Option<f32>,
-    player_hp: Option<i32>,
-) -> Option<String> {
-    if player_hp.unwrap_or(1) <= 0 {
-        return None;
-    }
-    let (prev_name, prev_ratio) = prev?;
-    if let (Some(name), Some(ratio)) = (cur_boss, cur_ratio) {
-        if name == prev_name && *prev_ratio > 0.0 && ratio <= 0.001 {
-            return Some(prev_name.clone());
-        }
-        return None;
-    }
-    if cur_boss.is_none() && *prev_ratio <= 0.25 {
-        return Some(prev_name.clone());
-    }
-    None
 }
 
 fn detect_newly_discovered_grace(

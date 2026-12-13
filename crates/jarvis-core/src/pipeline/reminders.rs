@@ -2,6 +2,7 @@
 //! this per-turn tool to the general agent, history, screenshots or MCP.
 use super::*;
 use crate::protocol::PendingReminder;
+use crate::telemetry::{LiveTelemetrySnapshot, WorldMilestonesSnapshot};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use rig_agent::tool::ToolSet;
 use rig_core::{
@@ -218,64 +219,103 @@ impl JarvisRuntime {
     }
 }
 
-// Only fresh offline telemetry is eligible. A death banner alone cannot
-// identify the boss. A missing sample breaks the edge, not the session.
+// Only accept names that can be tied to a final encounter flag. The bridge
+// emits positive HP bars only. Different phases may have different names.
+type Encounter = (&'static str, fn(&WorldMilestonesSnapshot) -> bool);
+
+fn encounter(t: &LiveTelemetrySnapshot) -> Option<Encounter> {
+    if !t
+        .active_boss_hp_ratio
+        .is_some_and(|hp| hp > 0.0 && hp <= 1.0)
+    {
+        return None;
+    }
+    let name = t.active_boss_name.as_deref()?;
+    let boss: Encounter = match name {
+        "“接肢”葛瑞克" => ("葛瑞克", |f| f.godrick_defeated),
+        "“满月女王”蕾娜菈" => ("蕾娜菈", |f| f.rennala_defeated),
+        "“碎星”拉塔恩" => ("碎星拉塔恩", |f| f.radahn_defeated),
+        "噬神大蛇" | "“亵渎君王”拉卡德" => ("拉卡德", |f| f.rykard_defeated),
+        "“恶兆王”蒙葛特" => ("蒙葛特", |f| f.morgott_defeated),
+        "“鲜血君王”蒙格" => ("鲜血君王蒙格", |f| f.mohg_defeated),
+        "“米凯拉的锋刃”玛莲妮亚" | "“腐败女神”玛莲妮亚" | "玛莲妮亚" | "女武神" => {
+            ("玛莲妮亚", |f| f.malenia_defeated)
+        }
+        "火焰巨人" => ("火焰巨人", |f| f.fire_giant_defeated),
+        "野兽祭司" | "“黑剑”玛利喀斯" => ("玛利喀斯", |f| f.maliketh_defeated),
+        "“穿刺者”梅瑟莫" | "“恶之蛇”梅瑟莫" => {
+            ("梅瑟莫", |f| f.messmer_defeated)
+        }
+        "“花蕾圣女”萝蜜娜" => ("萝蜜娜", |f| f.romina_defeated),
+        "“约定之王”拉塔恩" | "“米凯拉的王”拉塔恩" => {
+            ("约定之王拉塔恩", |f| f.consort_radahn_defeated)
+        }
+        "大树守卫" | "龙装大树守卫" => {
+            let (local, flag) = t.local_sentinel()?;
+            if !local.ends_with(name) || local.contains("龙装") != name.starts_with("龙装") {
+                return None;
+            }
+            (local, flag)
+        }
+        _ => return None,
+    };
+    Some(boss)
+}
+
 #[derive(Default)]
 pub(super) struct BossAttempts {
     revision: u64,
-    last: Option<(u64, Option<i32>, Option<(String, f32)>)>,
-    counts: HashMap<String, u8>,
+    last: Option<(u64, Option<i32>, Option<&'static str>)>,
+    // A flag may arrive several samples after the last visible bar.
+    fighting: Option<Encounter>,
+    counts: HashMap<&'static str, u8>,
 }
 
 impl BossAttempts {
     fn observe(
         &mut self,
         revision: u64,
-        t: &crate::telemetry::LiveTelemetrySnapshot,
-    ) -> Option<(String, bool)> {
+        t: &LiveTelemetrySnapshot,
+    ) -> Option<(&'static str, bool)> {
         if t.game_id != "elden_ring" {
             *self = Self::default();
             return None;
         }
         if self.revision != revision {
-            *self = Self {
-                revision,
-                ..Default::default()
-            }
+            self.revision = revision;
+            self.counts.clear();
+            self.last = None;
         }
-        if self
+        if self.last.is_some_and(|(at, ..)| at >= t.timestamp_ms) {
+            return None;
+        }
+        let active = encounter(t);
+        let prev = self
             .last
-            .as_ref()
-            .is_some_and(|(at, ..)| *at >= t.timestamp_ms)
+            .replace((t.timestamp_ms, t.hp, active.map(|(name, _)| name)));
+        let flags = t.world_milestones.as_ref()?;
+        if let Some((name, defeated)) = self.fighting
+            && defeated(flags)
+        {
+            self.fighting = None;
+            self.counts.remove(name);
+            return Some((name, true));
+        }
+        if let Some((_, defeated)) = active {
+            self.fighting = active.filter(|_| !defeated(flags));
+        } else if t.active_boss_name.is_some() {
+            self.fighting = None;
+        }
+        let (at, hp, Some(name)) = prev? else {
+            return None;
+        };
+        if t.timestamp_ms - at > 6000
+            || !detect_telemetry_death(hp, t.hp, t.max_hp)
+            || !self.fighting.is_some_and(|(n, _)| n == name)
         {
             return None;
         }
-        let current = t.active_boss_name.clone().zip(t.active_boss_hp_ratio);
-        let (at, hp, boss) = self.last.replace((
-            t.timestamp_ms,
-            t.hp,
-            current.clone().filter(|(_, ratio)| *ratio > 0.001),
-        ))?;
-        if t.timestamp_ms - at > 6000 {
-            return None;
-        }
-        if let Some(name) = detect_boss_defeated(
-            boss.as_ref(),
-            t.active_boss_name.as_deref(),
-            t.active_boss_hp_ratio,
-            t.hp,
-        ) {
-            self.counts.insert(name.clone(), u8::MAX);
-            return Some((name, true));
-        }
-        if !detect_telemetry_death(hp, t.hp, t.max_hp) {
-            return None;
-        }
-        let (name, _) = boss?;
-        if current.is_some_and(|(n, r)| n != name || r <= 0.001) {
-            return None;
-        }
-        let count = self.counts.entry(name.clone()).or_default();
+        let count = self.counts.entry(name).or_default();
         *count = count.saturating_add(1);
         (*count == 3).then_some((name, false))
     }
@@ -283,29 +323,27 @@ impl BossAttempts {
     pub(super) async fn tick(
         &mut self,
         rt: &JarvisRuntime,
-        t: Option<&crate::telemetry::LiveTelemetrySnapshot>,
+        t: Option<&LiveTelemetrySnapshot>,
         now: DateTime<Local>,
-    ) {
+    ) -> Option<&'static str> {
         let s = rt.state.read().await;
         if !s.running
             || !matches!(&s.game_status,GameAttachStatus::Attached{game_id,..} if game_id=="elden_ring")
         {
             *self = Self::default();
-            return;
+            return None;
         }
         let Some(t) = t else {
             self.last = None;
-            return;
+            return None;
         };
-        let Some((name, won)) = self.observe(s.conversation_revision, t) else {
-            return;
-        };
+        let (name, won) = self.observe(s.conversation_revision, t)?;
         let source = rt.conversation.lock().await.active_topic_id();
         drop(s);
         let key = format!("elden_ring/{name}");
         let _gate = rt.memory_gate.lock().await;
         if !won && rt.conversation.lock().await.active_topic_id() != source {
-            return;
+            return None;
         }
         let db = rt.memory_store.clone();
         let ms = now.timestamp_millis();
@@ -332,13 +370,13 @@ impl BossAttempts {
         if matches!(result, Ok(Ok(()))) {
             let _ = rt.refresh_reminders(ms).await;
         }
+        won.then_some(name)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::telemetry::LiveTelemetrySnapshot;
 
     fn at() -> DateTime<Local> {
         Local
@@ -347,8 +385,47 @@ mod tests {
             .unwrap()
     }
     fn frame(index: u64, hp: i32, ratio: f32) -> LiveTelemetrySnapshot {
-        serde_json::from_value(json!({"game_id":"elden_ring","source":"test","timestamp_ms":index*1000,"in_combat":false,"summary_line":"","hp":hp,"max_hp":100,"active_boss_name":"女武神","active_boss_hp_ratio":ratio})).unwrap()
+        // Match the bridge: once HP is depleted the bar fields are null.
+        let ts = (index + 1) * 1000;
+        let raw = json!({"schema_version":2,"game_id":"elden_ring","timestamp_ms":ts,
+            "in_combat":ratio>0.0,"hp":hp,"max_hp":100,
+            "active_boss_name":(ratio>0.0).then_some("“米凯拉的锋刃”玛莲妮亚"),
+            "active_boss_hp_ratio":(ratio>0.0).then_some(ratio),
+            "world_milestones":{"malenia_defeated":false}});
+        crate::telemetry::parse_telemetry_json(&raw.to_string(), ts).unwrap()
     }
+
+    #[test]
+    fn only_matching_final_flags_confirm_a_victory() {
+        let mut tracker = BossAttempts::default();
+        let mut first = frame(0, 100, 0.0001);
+        first.active_boss_name = Some("龙装大树守卫".into());
+        first.map_id_str = Some("m60_45_52_00".into());
+        assert_eq!(tracker.observe(0, &first), None);
+        let mut gone = frame(1, 100, 0.);
+        gone.world_milestones
+            .as_mut()
+            .unwrap()
+            .limgrave_tree_sentinel_defeated = true;
+        assert_eq!(tracker.observe(0, &gone), None);
+        gone.timestamp_ms += 1000;
+        gone.world_milestones
+            .as_mut()
+            .unwrap()
+            .draconic_tree_sentinel_defeated = true;
+        assert_eq!(
+            tracker.observe(0, &gone),
+            Some(("王城入口的龙装大树守卫", true))
+        );
+        gone.timestamp_ms += 1000;
+        assert_eq!(tracker.observe(0, &gone), None);
+        for name in ["“恶兆之子”蒙格", "大树守卫", "未知首领"] {
+            let mut t = frame(0, 100, 0.9);
+            t.active_boss_name = Some(name.into());
+            assert!(encounter(&t).is_none());
+        }
+    }
+
     async fn fixture() -> JarvisRuntime {
         let rt = JarvisRuntime::new_synthetic();
         {
@@ -506,11 +583,32 @@ mod tests {
             );
         }
         let ms = at().timestamp_millis();
-        let key = Some("elden_ring/女武神");
+        let key = Some("elden_ring/玛莲妮亚");
         let due = rt.state.read().await.pending_reminders[0].due_at_ms;
         assert_eq!(due - ms, (21 * 60 + 55) * 60_000);
-        tracker.tick(&rt, Some(&frame(7, 100, 0.5)), at()).await;
-        tracker.tick(&rt, Some(&frame(8, 100, 0.)), at()).await;
+        tracker.tick(&rt, Some(&frame(7, 100, 0.01)), at()).await;
+        assert_eq!(
+            tracker.tick(&rt, Some(&frame(8, 100, 0.)), at()).await,
+            None
+        );
+        assert_eq!(rt.state.read().await.pending_reminders.len(), 1);
+        let mut phase = frame(9, 100, 0.9);
+        phase.active_boss_name = Some("“腐败女神”玛莲妮亚".into());
+        assert_eq!(tracker.tick(&rt, Some(&phase), at()).await, None);
+        assert_eq!(rt.state.read().await.pending_reminders.len(), 1);
+        let final_frame = crate::telemetry::parse_telemetry_json(
+            r#"{"schema_version":2,"game_id":"elden_ring","timestamp_ms":11000,
+                "hp":100,"max_hp":100,"active_boss_name":null,"active_boss_hp_ratio":null,
+                "world_milestones":{"malenia_defeated":true}}"#,
+            11000,
+        )
+        .unwrap();
+        rt.qa_in_flight.store(true, Ordering::Release);
+        assert_eq!(
+            tracker.tick(&rt, Some(&final_frame), at()).await,
+            Some("玛莲妮亚")
+        );
+        rt.qa_in_flight.store(false, Ordering::Release);
         assert!(rt.state.read().await.pending_reminders.is_empty());
         let db = rt.memory_store.clone();
         assert_eq!(
@@ -518,7 +616,7 @@ mod tests {
             Err("boss_duplicate")
         );
         assert!(
-            db.schedule_reminder(42, "再试试", due, ms, Some("other/女武神"))
+            db.schedule_reminder(42, "再试试", due, ms, Some("other/玛莲妮亚"))
                 .is_ok()
         );
         assert!(

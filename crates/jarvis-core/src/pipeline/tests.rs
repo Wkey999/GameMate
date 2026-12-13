@@ -3835,25 +3835,7 @@ fn detects_telemetry_death_and_bloodstain_rune_recovery() {
 }
 
 #[test]
-fn detects_boss_victory_grace_discovery_and_low_hp_edges() {
-    let prev = ("龙装大树守卫".to_string(), 0.08);
-    assert_eq!(
-        detect_boss_defeated(Some(&prev), None, None, Some(900)),
-        Some("龙装大树守卫".to_string())
-    );
-    assert_eq!(
-        detect_boss_defeated(Some(&prev), Some("龙装大树守卫"), Some(0.0), Some(900)),
-        Some("龙装大树守卫".to_string())
-    );
-    // Player died -> not a victory
-    assert_eq!(detect_boss_defeated(Some(&prev), None, None, Some(0)), None);
-    // Boss left early at high HP (player ran away) -> not a victory
-    let high_prev = ("坠星兽物".to_string(), 0.85);
-    assert_eq!(
-        detect_boss_defeated(Some(&high_prev), None, None, Some(1500)),
-        None
-    );
-
+fn detects_grace_discovery_and_low_hp_edges() {
     let mut prev_graces = HashMap::new();
     prev_graces.insert(630014, false);
     prev_graces.insert(630011, true);

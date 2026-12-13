@@ -156,7 +156,6 @@ impl JarvisRuntime {
                         *runtime.last_save_mtime.lock().await = None;
                         *runtime.prev_telemetry_hp.lock().await = None;
                         *runtime.prev_telemetry_runes.lock().await = None;
-                        *runtime.prev_active_boss.lock().await = None;
                         runtime.prev_discovered_graces.lock().await.clear();
                         *runtime.last_activity_at.lock().await = Instant::now();
                         *runtime.pending_pickup.lock().await = None;
@@ -259,7 +258,8 @@ impl JarvisRuntime {
                 } else {
                     None
                 };
-                attempts.tick(&runtime, fresh_tel.as_ref(), chrono::Local::now()).await;
+                // Cancellation and the optional voice notice share one confirmed flag transition.
+                let defeated_boss = attempts.tick(&runtime, fresh_tel.as_ref(), chrono::Local::now()).await;
                 let (radar_ctx, region_changed) = {
                     let mut guard = runtime.state.write().await;
                     let region_changed =
@@ -389,26 +389,11 @@ impl JarvisRuntime {
                         }
                     }
 
-                    // 1) Boss 击杀欢呼（血条归零或低血量收尾消失且玩家存活）
-                    let defeated_boss = {
-                        let mut prev_boss = runtime.prev_active_boss.lock().await;
-                        let hit = detect_boss_defeated(
-                            prev_boss.as_ref(),
-                            tel.active_boss_name.as_deref(),
-                            tel.active_boss_hp_ratio,
-                            tel.hp,
-                        );
-                        *prev_boss = match (tel.active_boss_name.as_ref(), tel.active_boss_hp_ratio)
-                        {
-                            (Some(name), Some(ratio)) if ratio > 0.0 => Some((name.clone(), ratio)),
-                            _ => None,
-                        };
-                        hit
-                    };
-                    if allow_event_voice {
+                    // 1) Boss 击败标记已确认。即使语音被拦截，提醒也已撤销。
+                    if allow_event_voice && tel.hp.is_some_and(|hp| hp > 0) {
                         if let Some(boss_name) = defeated_boss {
                             if allow_debounced(&runtime.last_boss_victory_at, 30).await {
-                                let line = format_boss_victory_line(&tone, &boss_name);
+                                let line = format_boss_victory_line(&tone, boss_name);
                                 runtime
                                     .speak_telemetry_event_line(
                                         "victory",

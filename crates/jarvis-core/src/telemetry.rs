@@ -514,15 +514,19 @@ fn vertical_hint_from_dy(dy_m: f32) -> Option<String> {
 // The player may be one tile away from the encounter. Never apply these
 // defeat flags to a different map family (DLC, Farum Azula etc.).
 impl LiveTelemetrySnapshot {
-    pub(crate) fn local_defeated_sentinel(&self) -> Option<&'static str> {
-        let flags = self.world_milestones.as_ref()?;
+    pub(crate) fn local_sentinel(&self) -> Option<(&'static str, fn(&WorldMilestonesSnapshot) -> bool)> {
         let mut parts = self.map_id_str.as_deref()?.strip_prefix("m60_")?.split('_');
         match (parts.next()?.parse::<u8>().ok()?, parts.next()?.parse::<u8>().ok()?) {
-            (41..=43, 35..=37) if flags.limgrave_tree_sentinel_defeated => Some("艾雷教堂附近的大树守卫"),
-            (39..=42, 50..=52) if flags.altus_tree_sentinels_defeated => Some("王城正门的双大树守卫"),
-            (43..=46, 51..=54) if flags.draconic_tree_sentinel_defeated => Some("王城入口的龙装大树守卫"),
+            (41..=43, 35..=37) => Some(("艾雷教堂附近的大树守卫", |flags| flags.limgrave_tree_sentinel_defeated)),
+            (39..=42, 50..=52) => Some(("王城正门的双大树守卫", |flags| flags.altus_tree_sentinels_defeated)),
+            (43..=46, 51..=54) => Some(("王城入口的龙装大树守卫", |flags| flags.draconic_tree_sentinel_defeated)),
             _ => None,
         }
+    }
+
+    pub(crate) fn local_defeated_sentinel(&self) -> Option<&'static str> {
+        let (name, defeated) = self.local_sentinel()?;
+        defeated(self.world_milestones.as_ref()?).then_some(name)
     }
 
     fn remove_defeated_sentinels(&mut self) {
