@@ -21,6 +21,7 @@ mod sensevoice;
 #[cfg(windows)]
 mod playback;
 pub mod songs;
+pub mod spoken;
 pub mod tts;
 
 pub use asr::{transcribe_wav, AsrOutcome, AsrRequest};

@@ -35,7 +35,11 @@ function formatBoundVoiceSummary(status: SnapshotStatus): {
   }
   const provider = effectiveTtsProvider(api, tone);
   const charProfile = getCharacterProfile(tone);
-  const override = api.character_voice_overrides?.[tone]?.trim() ?? '';
+  const override = (
+    api.character_voice_bindings?.[provider]?.[tone]
+    ?? api.character_voice_overrides?.[tone]
+    ?? ''
+  ).trim();
   const hasMimoMaster = (status.mimo_master_personas ?? []).includes(tone);
   const fishOptions = status.fish_voice_options?.[tone] ?? [];
   const defaultFishOpt = fishOptions.find((o) => o.recommended) ?? fishOptions[0];
@@ -188,7 +192,11 @@ export function PartnerHall({
   const roleProvider = status.advanced_settings.api.character_voice_providers?.[tone];
   const bailianReady = status.bailian_voice_personas?.includes(tone) ?? false;
   const roleFishOptions = status.fish_voice_options?.[tone] ?? [];
-  const savedVoice = status.advanced_settings.api.character_voice_overrides?.[tone]?.trim() ?? '';
+  const savedVoice = (
+    status.advanced_settings.api.character_voice_bindings?.[provider]?.[tone]
+    ?? status.advanced_settings.api.character_voice_overrides?.[tone]
+    ?? ''
+  ).trim();
   // Keep a manually bound voice visible separately from the community preset.
   const manualFishVoiceRaw = parseFishVoiceId(savedVoice) ?? '';
   const manualFishVoice =
@@ -213,12 +221,22 @@ export function PartnerHall({
   function saveRoleVoice(provider: 'fish' | 'bailian' | null, id?: string | null) {
     const settings = status.advanced_settings;
     const overrides = { ...settings.api.character_voice_overrides };
+    const bindings: Record<string, Record<string, string>> = { ...(settings.api.character_voice_bindings ?? {}) };
+    const targetProvider = provider === 'bailian'
+      ? 'bailian-tts'
+      : provider === 'fish'
+        ? 'fish-tts'
+        : settings.api.tts_provider || 'fish-tts';
+    const providerMap = { ...(bindings[targetProvider] ?? {}) };
     const providers = { ...settings.api.character_voice_providers };
     if (id === null) {
+      delete providerMap[tone];
       delete overrides[tone];
     } else if (id !== undefined) {
+      providerMap[tone] = id;
       overrides[tone] = id;
     }
+    bindings[targetProvider] = providerMap;
     if (provider === null) delete providers[tone];
     else providers[tone] = provider;
     return onQuickSaveAdvancedSettings({
@@ -226,6 +244,7 @@ export function PartnerHall({
       api: {
         ...settings.api,
         character_voice_overrides: overrides,
+        character_voice_bindings: bindings,
         character_voice_providers: providers,
       },
     });

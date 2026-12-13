@@ -105,6 +105,13 @@ pub(crate) fn voice_for_persona(
     api: &ApiProviderConfig,
     tone: &PersonaTone,
 ) -> Result<String, String> {
+    if let Some(bound) = api
+        .voice_override_for(PROVIDER, tone.as_id())
+        .or_else(|| api.voice_override_for(PROVIDER, persona_to_master_key(tone)))
+        .filter(|voice| valid_voice_id(voice))
+    {
+        return Ok(bound);
+    }
     if !api.bailian_voice_ids.is_empty() {
         return api
             .bailian_voice_ids

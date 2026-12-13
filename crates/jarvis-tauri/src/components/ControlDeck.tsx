@@ -481,8 +481,11 @@ export function ControlDeck({
   const activeCustom = activeCharacter.id === 'custom' ? custom : undefined;
   const activeTtsProvider = effectiveTtsProvider(status.advanced_settings.api, status.persona_config.tone);
   const activeBailianReady = status.bailian_voice_personas?.includes(status.persona_config.tone) ?? false;
-  const savedVoiceOverride =
-    (status.advanced_settings.api.character_voice_overrides?.[status.persona_config.tone] ?? '').trim();
+  const savedVoiceOverride = (
+    status.advanced_settings.api.character_voice_bindings?.[activeTtsProvider]?.[status.persona_config.tone]
+    ?? status.advanced_settings.api.character_voice_overrides?.[status.persona_config.tone]
+    ?? ''
+  ).trim();
   const activeCharVoiceOverride =
     activeTtsProvider !== 'fish-tts' && (savedVoiceOverride === 'auto' || parseFishVoiceId(savedVoiceOverride))
       ? ''

@@ -336,6 +336,9 @@ impl JarvisRuntime {
         let (events_tx, _) = broadcast::channel(128);
         let mut persisted = if synthetic { crate::secrets::PersistedConfig::default() } else { load_persisted_state() };
         normalize_fish_preset_overrides(&mut persisted.advanced_settings.api.character_voice_overrides);
+        if let Some(fish_map) = persisted.advanced_settings.api.character_voice_bindings.get_mut("fish-tts") {
+            normalize_fish_preset_overrides(fish_map);
+        }
         let hdr_active = !synthetic && detect_display_hdr();
         let rag = if synthetic { LocalKnowledgeIndex::from_entries(Vec::new()) } else { LocalKnowledgeIndex::load_default() };
         let wiki_entry_count = rag.entry_count_for_game("elden_ring");
@@ -845,6 +848,9 @@ impl JarvisRuntime {
                 settings.mcp = settings.mcp.preserving_auth(&self.mcp.config());
                 settings.mcp.validate()?;
                 normalize_fish_preset_overrides(&mut settings.api.character_voice_overrides);
+                if let Some(fish_map) = settings.api.character_voice_bindings.get_mut("fish-tts") {
+                    normalize_fish_preset_overrides(fish_map);
+                }
                 if settings.api.tts_provider == crate::audio::bailian::PROVIDER
                     && (bailian_voice_map_json.is_some()
                         || new_tts_api_key.is_some()

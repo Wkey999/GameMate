@@ -130,6 +130,7 @@ export interface ApiProviderConfig {
   bailian_voice_map_path?: string;
   bailian_voice_ids?: Record<string, string>;
   character_voice_overrides: Record<string, string>;
+  character_voice_bindings?: Record<string, Record<string, string>>;
   character_voice_providers?: Record<string, 'fish' | 'bailian'>;
   tts_api_key_configured: boolean;
   asr_mode: AsrRuntimeMode;
