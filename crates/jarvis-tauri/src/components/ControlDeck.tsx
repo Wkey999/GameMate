@@ -1,4 +1,4 @@
-import { Badge, Banner, Button, Card, Dialog, DialogHeader, Divider, EmptyState, Heading, HStack, ProgressBar, SegmentedControl, SegmentedControlItem, Slider, StatusDot, Switch, Text, TextInput, Token, VStack } from '@astryxdesign/core';
+import { Badge, Banner, Button, Card, Dialog, DialogHeader, EmptyState, Heading, HStack, ProgressBar, SegmentedControl, SegmentedControlItem, StatusDot, Text, TextInput, Token, VStack } from '@astryxdesign/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { useEffect, useRef, useState } from 'react';
 import appIcon from '../assets/app-icon.svg';
@@ -26,6 +26,7 @@ import { TabList, Tab } from '@astryxdesign/core';
 import { PartnerHall } from './PartnerHall';
 import { ExtensionsPanel } from './ExtensionsPanel';
 import { GameLauncherDialog } from './GameLauncherDialog';
+import { PersonalizationDialog } from './PersonalizationDialog';
 import { PreFlight } from './PreFlight';
 import { usePreparationChat } from '../services/preparationChat';
 import {
@@ -104,6 +105,19 @@ const QA_FAILURE_LABELS: Record<QaFailure, string> = {
   empty_reply: '模型未返回内容',
   speech_recognition: '语音识别失败',
 };
+
+function compactSaveBadge(summary: string): string {
+  const trimmed = summary.trim();
+  if (!trimmed) return '存档已同步';
+  if (trimmed.includes('PBZS') || trimmed.includes('影之刃零')) {
+    return 'PBZS 存档';
+  }
+  const lvMatch = trimmed.match(/Lv\.?\s*\d+/i);
+  if (lvMatch) {
+    return `存档 ${lvMatch[0].replace(/\s+/g, '')}`;
+  }
+  return trimmed.length > 12 ? `${trimmed.slice(0, 12)}…` : trimmed;
+}
 
 interface ControlDeckProps {
   onAgentCommand: (cmd: import('../types/agents').AgentCommand) => Promise<boolean>;
@@ -375,6 +389,7 @@ export function ControlDeck({
   const [gameLauncherOpen, setGameLauncherOpen] = useState(
     () => new URLSearchParams(window.location.search).get('gm_launcher') === '1',
   );
+  const [personalizationOpen, setPersonalizationOpen] = useState(false);
 
   useEffect(() => {
     if (!chatImage) return;
@@ -757,17 +772,16 @@ export function ControlDeck({
                     <Text size="sm" weight="semibold">
                       {gameSummary.title}
                     </Text>
-                    {attachedGame && (
-                      <Text size="sm" color="secondary">
-                        {isEldenRingAttached ? (status.live_telemetry ? '离线伴随' : '法环攻略') : '通用陪伴'}
-                      </Text>
+                    {currentSave && (
+                      <span title={currentSave.summary_line}>
+                        <Token size="sm" color="blue" label={compactSaveBadge(currentSave.summary_line)} />
+                      </span>
                     )}
-                    {currentSave && <Token size="sm" color="blue" label={currentSave.summary_line} />}
                     {isEldenRingAttached && status.live_telemetry && (
                       <Token
                         size="sm"
                         color="green"
-                        label={`T0+ 实时遥测 · ${status.live_telemetry.region_name ?? status.live_telemetry.map_id_str ?? '在线'}`}
+                        label={`实时遥测 · ${status.live_telemetry.region_name ?? status.live_telemetry.map_id_str ?? '在线'}`}
                       />
                     )}
                     {isEldenRingAttached && status.live_telemetry?.nearby_threats &&
@@ -789,6 +803,12 @@ export function ControlDeck({
                         setGameLauncherOpen(true);
                         if (!isBrowserPreview) void onCheckGameInstallation();
                       }}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      label="个性化设置"
+                      onClick={() => setPersonalizationOpen(true)}
                     />
                     {!status.advanced_settings.api.api_key_configured && (
                       <Button
@@ -972,164 +992,12 @@ export function ControlDeck({
                         <SegmentedControlItem value="push_to_talk" label="按键" />
                       </SegmentedControl>
 
-                      <Divider />
-
-                      <TextInput
-                        label="唤醒称呼"
-                        value={status.audio_config.wake_name}
-                        placeholder="大肥鱼 / 贾维斯"
-                        width="100%"
-                        onChange={(val) =>
-                          onAudioChange({
-                            ...status.audio_config,
-                            wake_name: val,
-                          })
-                        }
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        label="个性化设置"
+                        onClick={() => setPersonalizationOpen(true)}
                       />
-
-                      <VStack gap={1.5}>
-                        <Switch
-                          label="说话自动压低游戏音量"
-                          value={status.audio_config.audio_ducking_enabled}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onAudioChange({
-                              ...status.audio_config,
-                              audio_ducking_enabled: checked,
-                            })
-                          }
-                        />
-                        <Switch
-                          label="开黑麦自动保护"
-                          value={status.audio_config.auto_protect_coop_voice}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onAudioChange({
-                              ...status.audio_config,
-                              auto_protect_coop_voice: checked,
-                            })
-                          }
-                        />
-                        <Switch
-                          label="提问 0.1s 提示音"
-                          value={status.audio_config.earcon_enabled}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onAudioChange({
-                              ...status.audio_config,
-                              earcon_enabled: checked,
-                            })
-                          }
-                        />
-                        <Switch
-                          label="阵亡触发吐槽"
-                          value={status.persona_config.death_tease_enabled}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onPersonaChange({
-                              ...status.persona_config,
-                              death_tease_enabled: checked,
-                            })
-                          }
-                        />
-                        <Switch
-                          label="探索主动雷达报点"
-                          value={status.persona_config.proactive_radar_enabled ?? true}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onPersonaChange({
-                              ...status.persona_config,
-                              proactive_radar_enabled: checked,
-                            })
-                          }
-                        />
-                        <SegmentedControl
-                          label="主动陪伴"
-                          size="sm"
-                          layout="fill"
-                          value={status.persona_config.proactive_companion_preset ?? 'Natural'}
-                          onChange={(value) => onPersonaChange({
-                            ...status.persona_config,
-                            proactive_companion_preset: value as 'Quiet' | 'Natural' | 'Lively' | 'Custom',
-                          })}
-                        >
-                          <SegmentedControlItem value="Quiet" label="仅报时" />
-                          <SegmentedControlItem value="Natural" label="自然" />
-                          <SegmentedControlItem value="Lively" label="活跃" />
-                          <SegmentedControlItem value="Custom" label="自定义" />
-                        </SegmentedControl>
-                        {([
-                          ['hourly_chime_enabled', '整点报时'],
-                          ['idle_companion_enabled', '空闲搭话（自然 30–60 分钟，活跃 15–30 分钟）'],
-                          ['recommend_music', '推荐歌曲，等我确认再放'],
-                          ['recommend_news', '推荐游戏新闻（允许联网时预取）'],
-                          ['casual_chat', '闲聊与休息提醒'],
-                          ['quiet_hours_enabled', '免打扰（起止相同则不限制）'],
-                        ] as const).map(([key, label]) => (
-                          <Switch key={key} label={label} labelPosition="start" labelSpacing="spread" width="100%"
-                            isDisabled={key === 'idle_companion_enabled' && status.persona_config.proactive_companion_preset === 'Quiet'}
-                            value={status.persona_config[key] ?? (key === 'idle_companion_enabled' ? status.persona_config.idle_banter_enabled : true) ?? true}
-                            onChange={(checked) => onPersonaChange({
-                              ...status.persona_config, [key]: checked,
-                              ...(key === 'idle_companion_enabled' ? { idle_banter_enabled: checked } : {}),
-                            })}
-                          />
-                        ))}
-                        {([
-                          ['idle_interval_mins', '自定义间隔', 45],
-                          ['quiet_start_hour', '免打扰开始', 1],
-                          ['quiet_end_hour', '免打扰结束', 8],
-                        ] as const).map(([key, label, fallback]) => {
-                          const minutes = key === 'idle_interval_mins';
-                          if (minutes ? status.persona_config.proactive_companion_preset !== 'Custom' : status.persona_config.quiet_hours_enabled === false) return null;
-                          return <Slider key={key} label={label} value={status.persona_config[key] ?? fallback}
-                            min={minutes ? 10 : 0} max={minutes ? 180 : 23} step={1}
-                            valueDisplay="text" width="100%"
-                            formatValue={(v) => minutes ? `${v} 分钟` : `${v}:00`}
-                            onChange={(v: number | [number, number]) => {
-                              if (typeof v === 'number') onPersonaChange({ ...status.persona_config, [key]: Math.round(v) });
-                            }}
-                          />;
-                        })}
-
-                        <Switch
-                          label="拾取新装备时主动提一句"
-                          description="需要支持拾取事件的离线遥测 Mod"
-                          value={status.persona_config.pickup_intro_enabled ?? true}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onPersonaChange({
-                              ...status.persona_config,
-                              pickup_intro_enabled: checked,
-                            })
-                          }
-                        />
-                        <Switch
-                          label="防剧透模式（不剧透结局）"
-                          value={status.persona_config.spoiler_policy === 'progressive_anti_trap'}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onPersonaChange({
-                              ...status.persona_config,
-                              spoiler_policy: checked ? 'progressive_anti_trap' : 'direct_full',
-                            })
-                          }
-                        />
-                      </VStack>
                     </VStack>
                   </div>
                 </Card>
@@ -1503,6 +1371,7 @@ export function ControlDeck({
         <GameLauncherDialog
           isDesktop={!isBrowserPreview}
           isEldenRingRunning={isEldenRingAttached}
+          activeGameId={attachedGame?.game_id ?? null}
           isPvpPaused={typeof status.game_status === 'object' && 'paused_for_pvp' in status.game_status}
           launcherPath={status.advanced_settings.save.elden_ring_mod_launcher_path}
           launcherNotice={status.last_launcher_notice}
@@ -1514,6 +1383,15 @@ export function ControlDeck({
             ...status.advanced_settings,
             save: { ...status.advanced_settings.save, elden_ring_mod_launcher_path: path },
           }, null, null, null)}
+        />
+      )}
+      {personalizationOpen && (
+        <PersonalizationDialog
+          audioConfig={status.audio_config}
+          personaConfig={status.persona_config}
+          onAudioChange={onAudioChange}
+          onPersonaChange={onPersonaChange}
+          onClose={() => setPersonalizationOpen(false)}
         />
       )}
     </div>

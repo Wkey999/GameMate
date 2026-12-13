@@ -113,12 +113,12 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
 
   return <Card padding={3}><VStack gap={3}>
     <Heading level={4}>外部 AI 帮手</Heading>
-    <Text type="supporting">查资料、写文档或派发任务，权限由你控制，结果在系统动态里查看。</Text>
+    <Text type="supporting">查资料、写文档或派发任务，结果见系统动态。</Text>
     <Switch label="启用外部 Agent 联动" value={config.enabled} isDisabled={busy} onChange={(enabled) => void save({ enabled })} />
     <Selector label="帮手权限" value={config.permission_mode ?? 'read_only'} isDisabled={busy}
       options={[{ value: 'read_only', label: '只读看看' }, { value: 'guided_write', label: '允许动手' }]}
       onChange={value => { if (value) void save({ permission_mode: value as ExternalAgentsConfig['permission_mode'] }); }} />
-    <Text type="supporting" size="sm">只读看看仅做查询与分析；允许动手或使用 豆包 CLI、Orca、Goose、OpenCode、OpenClaw 时，每次派发都会先弹出确认。</Text>
+    <Text type="supporting" size="sm">只读看看仅做查询；允许动手或使用豆包 CLI、Orca、Goose、OpenCode、OpenClaw 时需先确认。</Text>
     <HStack justify="between" align="center" gap={2} wrap="wrap">
       <Text size="sm" type="supporting" wordBreak="break-word">{summaryLine}</Text>
       <Button label="重新检测" size="sm" isDisabled={busy} onClick={() => void act({ cmd: 'detect_external_agents' })} />
