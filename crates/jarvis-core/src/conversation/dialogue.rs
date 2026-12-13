@@ -3,7 +3,6 @@
 use super::*;
 
 const MAX_PAIRS: usize = 12;
-const MAX_AGE: u64 = 10 * 60_000;
 const LIVE_AGE: u64 = 90_000;
 
 // Keep both the topic and the final qualification/question. A pasted long
@@ -21,8 +20,7 @@ fn excerpt(value: &str, limit: usize) -> String {
 }
 
 impl ConversationMemory {
-    /// None preserves the existing fallback (including cited conversations
-    /// and casual chat across games). Some(empty) is a deliberate boundary.
+    /// None allows fallback, e.g. social chat across games. Some(empty) is a boundary.
     pub(crate) fn dialogue(
         &self,
         scope: &ConversationScope,
@@ -35,12 +33,13 @@ impl ConversationMemory {
         let mut pairs = Vec::new();
         let mut remaining = CASUAL_CONTEXT_CHARS;
         let mut crossed_scene = false;
+        let mut web_turns = 0;
+        let mut skipped_web = false;
         for turn in self
             .turns
             .iter()
             .rev()
             .filter(|t| t.topic == self.active_topic)
-            .take(MAX_PAIRS)
         {
             if reset_requested(&turn.question) || turn.refused {
                 return Some(chronological(pairs));
@@ -48,17 +47,10 @@ impl ConversationMemory {
             if turn.scope != *scope {
                 break;
             }
-            if turn.timestamp_ms > now || now - turn.timestamp_ms > MAX_AGE {
+            if !turn.recent_at(now) {
                 // An expired live answer must not re-enter via the routing history.
                 if turn.requires_live_context {
                     return Some(chronological(pairs));
-                }
-                break;
-            }
-            // The web path adds source timestamps and enforces its own TTL.
-            if !turn.news_references.is_empty() {
-                if pairs.len() < 2 && !crossed_scene {
-                    return None;
                 }
                 break;
             }
@@ -89,7 +81,11 @@ impl ConversationMemory {
             } else if crossed_scene {
                 break;
             }
-            if remaining < 128 {
+            if !invalid && !admit_references(turn, now, &mut web_turns) {
+                skipped_web = true;
+                continue;
+            }
+            if remaining < 128 || pairs.len() == MAX_PAIRS {
                 break;
             }
             let budget = match pairs.len() {
@@ -108,12 +104,17 @@ impl ConversationMemory {
                     ""
                 };
                 let available = budget - user.chars().count() - prefix.chars().count();
-                format!("{prefix}{}", excerpt(&turn.answer, available))
+                let answer = if turn.news_references.is_empty() || local_references(turn) {
+                    turn.answer.clone()
+                } else {
+                    contextual_answer(turn)
+                };
+                format!("{prefix}{}", excerpt(&answer, available))
             };
             remaining -= user.chars().count() + assistant.chars().count();
             pairs.push(ChatTurn { user, assistant });
         }
-        if pairs.is_empty() && !crossed_scene {
+        if pairs.is_empty() && !crossed_scene && !skipped_web {
             None
         } else {
             Some(chronological(pairs))

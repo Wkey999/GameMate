@@ -2853,10 +2853,8 @@ impl JarvisRuntime {
             && (!declined_lookup || casual_redirect);
         // Routing uses narrow, source-aware histories. Conversational continuity
         // must not depend on whether this utterance happened to need a frame.
-        let dialogue = if !reset && !casual_redirect && !external_fact
-            && attached_image.is_none() && !wuthering_context && npc_question.is_none()
-            && (casual_turn || game_context_requested)
-        {
+        // Web and game classification can change on a short follow-up.
+        let dialogue = if !reset && !casual_redirect && attached_image.is_none() {
             let memory = self.conversation.lock().await;
             if memory.revision() != conversation_revision { return; }
             memory.dialogue(&conversation_scope, now_epoch_ms(), &cleaned_question)

@@ -16,6 +16,7 @@ mod focus;
 mod recall;
 mod summary;
 
+const DIALOGUE_AGE_MS: u64 = 10 * 60_000;
 const CONTEXT_TURNS: usize = 4;
 const CASUAL_CONTEXT_TURNS: usize = 8;
 const CASUAL_CONTEXT_CHARS: usize = 6_000;
@@ -142,14 +143,11 @@ impl ConversationMemory {
         self.turns.iter().rev()
             .take_while(move |turn| turn.topic != self.active_topic || !reset_requested(&turn.question))
             .filter(move |turn| turn.topic == self.active_topic && turn.scope.tone == scope.tone
-                && (turn.casual.unwrap_or(&turn.scope == scope) || !turn.news_references.is_empty())
                 && !turn.requires_live_context && !turn.refused
-                && (turn.news_references.is_empty() || (&turn.scope == scope && fresh_web_turn(turn, now_ms))))
-            .filter(move |turn| {
-                if turn.news_references.is_empty() { return true; }
-                web_turns += 1;
-                web_turns <= 2
-            })
+                // Only plain social chat can follow the player between games.
+                && ((turn.casual == Some(true) && turn.news_references.is_empty())
+                    || (&turn.scope == scope && (turn.casual != Some(false) || turn.recent_at(now_ms)))))
+            .filter(move |turn| admit_references(turn, now_ms, &mut web_turns))
             .take(CASUAL_CONTEXT_TURNS)
             .take_while(move |turn| {
                 let size = turn.question.chars().count() + contextual_answer(turn).chars().count();
@@ -184,16 +182,8 @@ impl ConversationMemory {
             .rev()
             .take_while(|turn| turn.topic != self.active_topic || !reset_requested(&turn.question))
             .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope) && turn.timestamp_ms >= since_ms)
-            .filter(|turn| {
-                if turn.news_references.is_empty() { return true; }
-                // Built-in, cited lore uses fetched_at=0 and keeps its existing scoped history
-                // protocol. It is not a newly fetched web answer and cannot seed web follow-ups.
-                if turn.news_references.iter().all(|source| source.cached && source.fetched_at == 0) {
-                    return true;
-                }
-                web_turns += 1;
-                web_turns <= 2 && fresh_web_turn(turn, now_ms)
-            })
+            .filter(|turn| !turn.requires_live_context || turn.recent_at(now_ms))
+            .filter(|turn| admit_references(turn, now_ms, &mut web_turns))
             .take(CONTEXT_TURNS)
             .map(|turn| ChatTurn {
                 user: turn.question.clone(),
@@ -462,6 +452,10 @@ fn trim_topic(turns: &mut Vec<SavedTurn>, topic: u64) {
 }
 
 impl SavedTurn {
+    fn recent_at(&self, now_ms: u64) -> bool {
+        self.timestamp_ms <= now_ms && now_ms - self.timestamp_ms <= DIALOGUE_AGE_MS
+    }
+
     fn is_usable_in(&self, scope: &ConversationScope) -> bool {
         &self.scope == scope && (!self.requires_live_context || self.live_context_available)
     }
@@ -476,6 +470,23 @@ pub(crate) fn reset_requested(question: &str) -> bool {
     ["忘记前面说的话", "忘掉前面的对话", "忘掉刚才的对话", "忘记刚才说的话"]
         .iter().any(|phrase| question.contains(phrase))
         && !["不要忘", "别忘", "不能忘"].iter().any(|phrase| question.contains(phrase))
+}
+
+fn local_references(turn: &SavedTurn) -> bool {
+    !turn.news_references.is_empty()
+        && turn.news_references.iter().all(|source| source.cached && source.fetched_at == 0)
+}
+
+// Count only usable web answers. A mixed list still needs every web source to be fresh.
+fn admit_references(turn: &SavedTurn, now_ms: u64, web_turns: &mut usize) -> bool {
+    if turn.news_references.is_empty() || local_references(turn) {
+        return true;
+    }
+    if *web_turns >= 2 || !fresh_web_turn(turn, now_ms) {
+        return false;
+    }
+    *web_turns += 1;
+    true
 }
 
 fn fresh_web_turn(turn: &SavedTurn, now_ms: u64) -> bool {
@@ -512,6 +523,109 @@ mod tests {
                 title: "学校官网".into(), source: "离线来源".into(), url: "https://example.org/university".into(),
                 published_date: "2026-12-06".into(), official: true, cached: true, fetched_at: at / 1_000,
             }], requires_live_context: false, casual: Some(false), live_context_available: true,
+        }
+    }
+
+    #[test]
+    fn local_lore_survives_chat_and_live_corrections_in_model_messages() {
+        let scope = ConversationScope { tone: PersonaTone::PureTool, game_id: Some("pbz".into()) };
+        let mut memory = ConversationMemory::default();
+        let mut chat = web_turn(&scope, 24, 999_000);
+        chat.question = "哪里都叫的图。".into();
+        chat.answer = "先跳再冲".into();
+        chat.casual = Some(true);
+        chat.news_references.clear();
+        memory.turns.push(chat);
+
+        let question = "离别悲歌可用于别离残钩助魂。别离残沟是什么？";
+        let answer = "别离残钩。主武器·双持。带架势的双钩，以守为攻；破盾。";
+        let mut local = web_turn(&scope, 25, 1_000_000);
+        local.question = question.into();
+        local.answer = answer.into();
+        local.news_references[0].fetched_at = 0;
+        memory.turns.push(local);
+
+        for (n, now, q, a) in [
+            (26, 1_011_000, "好用吗？", "看你喜欢什么打法。"),
+            (27, 1_018_000, "我说的是别地残沟好用吗？", "双钩适合防守反击。"),
+            (28, 1_021_000, "我说的就是别离缠沟啊。", ""),
+        ] {
+            let history = memory.dialogue(&scope, now, q).unwrap();
+            let casual = memory.casual_history_at(&scope, now);
+            assert_eq!(casual[1].user, question);
+            assert!(casual[1].assistant.starts_with(answer));
+            assert!(casual.iter().all(|t| !t.assistant.contains("防守反击")));
+            let messages = crate::brain::build_chat_messages("test", &history, serde_json::json!(q));
+            assert_eq!(messages[2]["content"], "先跳再冲");
+            assert_eq!(messages[3]["content"], question);
+            assert_eq!(messages[4], serde_json::json!({"role":"assistant","content":answer}));
+            assert_eq!(messages.last().unwrap()["content"], q);
+            if n == 26 {
+                assert_eq!(messages.len(), 6);
+            }
+            if n == 28 {
+                assert_eq!(messages[7]["content"], "我说的是别地残沟好用吗？");
+                assert!(messages[8]["content"].as_str().unwrap().contains("非当前实况"));
+                break;
+            }
+            let mut next = web_turn(&scope, n, now);
+            next.question = q.into();
+            next.answer = a.into();
+            next.news_references.clear();
+            next.casual = Some(n == 26);
+            next.requires_live_context = n == 27;
+            memory.turns.push(next);
+        }
+    }
+
+    #[test]
+    fn ordinary_game_reply_is_scoped_recent_and_stops_at_refusal() {
+        let scope = ConversationScope { tone: PersonaTone::PureTool, game_id: Some("a".into()) };
+        let mut memory = ConversationMemory::default();
+        let mut plain = web_turn(&scope, 1, 1_000);
+        plain.news_references.clear();
+        memory.turns.push(plain);
+        assert_eq!(memory.casual_history_at(&scope, 601_000).len(), 1);
+        assert!(memory.casual_history_at(&scope, 601_001).is_empty());
+        let mut other = scope.clone();
+        other.game_id = Some("b".into());
+        assert!(memory.casual_history_at(&other, 2_000).is_empty());
+        assert!(memory.dialogue(&other, 2_000, "靠谱吗").is_none());
+        assert_eq!(memory.dialogue(&scope, 2_000, "靠谱吗").unwrap().len(), 1);
+        memory.turns[0].requires_live_context = true;
+        assert!(memory.history(&scope).is_empty());
+        assert!(memory.dialogue(&scope, 601_001, "靠谱吗").unwrap().is_empty());
+        memory.turns[0].refused = true;
+        assert!(memory.dialogue(&scope, 2_000, "靠谱吗").unwrap().is_empty());
+    }
+
+    #[test]
+    fn stale_mixed_and_excess_web_turns_do_not_cut_off_earlier_answers() {
+        let scope = ConversationScope::new(&PersonaTone::PureTool, &GameAttachStatus::NoGame);
+        let now = epoch_ms();
+        let mut memory = ConversationMemory::default();
+        let mut local = web_turn(&scope, 0, now - 5_000);
+        local.news_references[0].fetched_at = 0;
+        memory.turns.push(local.clone());
+        for n in 1..=4 {
+            let mut t = web_turn(&scope, n, now - (5 - n) * 1_000);
+            if n == 3 {
+                t.news_references[0].fetched_at = (now - WEB_CONTEXT_TTL_MS) / 1_000;
+                t.news_references.extend(local.news_references.clone());
+            }
+            memory.turns.push(t);
+        }
+        for turns in [
+            memory.dialogue(&scope, now, "靠谱吗？").unwrap(),
+            memory.casual_history_at(&scope, now),
+            memory.history_since(&scope, 0),
+        ] {
+            assert_eq!(turns.iter().map(|t| t.user.as_str()).collect::<Vec<_>>(),
+                ["大学 0", "大学 2", "大学 4"]);
+            for t in &turns[1..] {
+                assert!(t.assistant.contains("发布=2026-12-06"));
+                assert!(t.assistant.contains("抓取时间="));
+            }
         }
     }
 
@@ -569,6 +683,9 @@ mod tests {
         memory.turns[0].timestamp_ms = at + WEB_CONTEXT_TTL_MS;
         assert!(memory.recent_web_context(&scope, at + WEB_CONTEXT_TTL_MS).is_empty());
         memory.turns[0].news_references[0].fetched_at = 0;
+        assert!(memory.recent_web_context(&scope, at + WEB_CONTEXT_TTL_MS).is_empty());
+        assert_eq!(memory.casual_history_at(&scope, at + WEB_CONTEXT_TTL_MS).len(), 1);
+        memory.turns[0].news_references[0].cached = false;
         assert!(memory.casual_history_at(&scope, at + WEB_CONTEXT_TTL_MS).is_empty());
     }
 
@@ -623,7 +740,8 @@ mod tests {
             memory.record_with_context(scope.clone(), &record(n), false, true).unwrap();
         }
         memory.record(game.clone(), &record(7), false).unwrap();
-        memory.record_with_context(game.clone(), &record(8), true, true).unwrap();
+        let live = QaEvidenceRecord { timestamp_ms: epoch_ms(), ..record(8) };
+        memory.record_with_context(game.clone(), &live, true, true).unwrap();
         memory.record_with_context(other.clone(), &record(9), false, true).unwrap();
 
         let context = memory.casual_history(&game);
@@ -675,9 +793,10 @@ mod tests {
             },
         );
         let mut memory = ConversationMemory::default();
+        let base = epoch_ms() - 100;
         let record = |n: u64| QaEvidenceRecord {
             id: format!("qa-{n}"),
-            timestamp_ms: n,
+            timestamp_ms: base + n,
             question: format!("问题 {n}"),
             answer: format!("回答 {n}"),
             screenshot_thumb_path: None,
@@ -752,7 +871,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.updated_at_ms)
                 .collect::<Vec<_>>(),
-            [13, 12, 11]
+            [base + 13, base + 12, base + 11]
         );
         assert!(reopened.switch_topic(Some(archive)).is_err());
         assert!(reopened.restored_records().is_empty());
