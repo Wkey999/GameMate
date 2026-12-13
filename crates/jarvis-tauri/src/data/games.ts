@@ -50,7 +50,7 @@ export const GAME_CATALOG: GameDefinition[] = [
     id: 'wuthering-waves',
     matchGameId: 'wuthering_waves',
     name: '鸣潮',
-    tagline: '看屏问答 · 角色卡',
+    tagline: '看屏问答 · 声骸 · 打牌指导',
     icon: wutheringWavesIcon,
     requiresMod: false,
     accent: '#4da8da',
