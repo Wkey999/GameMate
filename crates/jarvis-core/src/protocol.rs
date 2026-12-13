@@ -837,6 +837,8 @@ pub enum CoreCommand {
     LaunchEldenRingMod,
     /// 不启动进程，只重新检查 worker / 模型 / 解释器是否存在（引导页「重新检测」）。
     ProbeLocalAsr,
+    StartMicCheck { request_id: String },
+    CancelMicCheck { request_id: String },
     GetSnapshotStatus,
 }
 
@@ -850,10 +852,25 @@ pub struct MusicLyricSnapshot {
     pub next_line: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicCheckPhase {
+    Listening, Speaking, Recognizing, Passed, Mismatch, CloudSkipped,
+    MissingModel, Unavailable, Silent, Weak, Noise, AsrFailed, Cancelled,
+}
+
 /// Real-time events pushed from `jarvis-core` to any subscribed shell/plugin host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
+    MicCheck {
+        request_id: String,
+        phase: MicCheckPhase,
+        level: u8,
+        peak: u8,
+        remaining: u8,
+        device: String,
+    },
     SystemActivityAdded(SystemActivityItem),
     McpStatusChanged { revision: u64, statuses: Vec<crate::tools::mcp::McpServerStatus> },
     MediaStatusChanged(MediaStatus),

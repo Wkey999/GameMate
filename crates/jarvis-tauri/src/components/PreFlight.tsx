@@ -17,6 +17,7 @@ import {
 import { modelDownloadActive, subscribeModelDownload, fetchSystemReadings, openPreparationReport, type ApiKeyProvider } from '../services/coreBridge';
 import { PREPARATION_QUESTION_LIMIT, type usePreparationChat } from '../services/preparationChat';
 import { isTauri } from '../theme/native';
+import { MicrophoneCheck } from './MicrophoneCheck';
 import type {
   LocalAsrKind,
   ModelDownloadFinished,
@@ -459,6 +460,7 @@ export function PreFlight({
         </HStack>
       </Card>
       {reportError && <Text type="supporting" size="sm">{reportError}</Text>}
+      <MicrophoneCheck status={status} desktop={isDesktop} openModels={onOpenModels} />
 
       {/* 助手：页面主体 */}
       <Card padding={4}>

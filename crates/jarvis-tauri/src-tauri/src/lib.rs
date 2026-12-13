@@ -2,12 +2,14 @@ use jarvis_core::{CoreCommand, JarvisRuntime, SnapshotStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     Emitter, Manager, Theme,
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem},
     tray::TrayIconBuilder,
     utils::{WindowEffect, config::WindowEffectsConfig},
 };
 
 mod custom_companion;
+#[cfg(windows)]
+mod subtitle_composition;
 mod subtitle_d2d;
 mod subtitle_native;
 mod system_readings;
@@ -1023,16 +1025,23 @@ pub fn run() {
                 MenuItem::with_id(app, "toggle_lyrics", "切换桌面歌词", true, None::<&str>)?;
             let toggle_lock_item =
                 MenuItem::with_id(app, "toggle_subtitle_lock", "解锁/锁定字幕拖动", true, None::<&str>)?;
+            let compatibility = CheckMenuItem::with_id(app, "subtitle_compat",
+                "字幕兼容模式（传统 Win32）", true, overlay.compatibility(), None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 GameMate", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&show_item, &toggle_subtitle_item, &toggle_lyrics_item, &toggle_lock_item, &quit_item],
+                &[&show_item, &toggle_subtitle_item, &toggle_lyrics_item, &toggle_lock_item, &compatibility, &quit_item],
             )?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("GameMate · 游戏语音伴随待命中")
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "subtitle_compat" => {
+                        if let Ok(enabled) = compatibility.is_checked() {
+                            app.state::<subtitle_native::SubtitleOverlayController>().set_compatibility(enabled);
+                        }
+                    }
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
@@ -1103,12 +1112,16 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let overlay_bg = overlay.clone();
             tauri::async_runtime::spawn(async move {
-                runtime_bg.spawn_background_tasks().await;
                 let mut rx = runtime_bg.subscribe();
+                runtime_bg.spawn_background_tasks().await;
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
                             match &ev {
+                                jarvis_core::protocol::CoreEvent::GameStateChanged(status) => {
+                                    overlay_bg.set_game_active(matches!(status,
+                                        jarvis_core::protocol::GameAttachStatus::Attached { .. }));
+                                }
                                 jarvis_core::protocol::CoreEvent::QaCompleted(rec) => {
                                     let speaker = rec
                                         .persona_tone

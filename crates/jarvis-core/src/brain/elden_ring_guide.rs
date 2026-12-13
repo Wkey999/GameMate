@@ -13,12 +13,52 @@ pub(crate) fn answer(
         .replace("恶照的孪生子", "恶兆孪生子")
         .replace("恶照人生子", "恶兆孪生子");
     let position = telemetry.and_then(|frame| frame.region_name.as_deref());
+    if question.contains("大树守卫")
+        && contains_any(&question, &["还在", "还有", "杀了", "打死", "击败", "杀过", "还活"])
+        && let Some(name) = telemetry.and_then(LiveTelemetrySnapshot::local_defeated_sentinel)
+        && (!question.contains("龙装") || name.contains("龙装"))
+        && (!question.contains("双大树") || name.contains("双大树"))
+    {
+        return Some(format!("{name}，你这周目已经击败了。"));
+    }
+
+    if let Some(reply) = boss_observation(&question, telemetry) {
+        return Some(reply);
+    }
 
     if is_current_place_question(&question) {
         if let Some(answer) = telemetry
             .and_then(|t| super::leyndell::answer(&question, previous_player_question, true, t))
         {
             return Some(answer.to_owned());
+        }
+        if let Some(frame) = telemetry
+            && let Some(region) = position
+            && frame
+                .map_id_str
+                .as_deref()
+                .is_some_and(|id| id.starts_with("m60_"))
+        {
+            // An overworld tile covers multiple points of interest. Its examples
+            // and even a nearby marker are not proof that we are inside one.
+            let area = region.split('（').next().unwrap_or(region);
+            let mut reply = format!("大致在「{area}」一带。");
+            if let Some(mark) = frame
+                .nearby_landmarks
+                .iter()
+                .filter(|m| {
+                    m.distance_m.is_finite()
+                        && (0.0..=100.0).contains(&m.distance_m)
+                        && m.vertical_hint.is_none()
+                        && !m.name.is_empty()
+                })
+                .min_by(|a, b| a.distance_m.total_cmp(&b.distance_m))
+            {
+                reply.push_str(&format!("附近有「{}」。", mark.name));
+            } else {
+                reply.push_str("具体地点还不能确定。");
+            }
+            return Some(reply);
         }
         // With no named location, fall through so a clear in-game map label can still answer.
         return position.map(|name| format!("你现在在「{name}」。"));
@@ -77,8 +117,10 @@ pub(crate) fn answer(
     ) {
         return Some("那就先按你看到的这一只来。我现在确认不了还有没有别的敌人。".to_owned());
     }
-    if contains_any(&question, &["为什么会在这里", "这里为什么会有", "为什么这里会有"])
-        && let [boss] = super::boss_db::find_boss_counters_in_text(&question, 2).as_slice()
+    if contains_any(
+        &question,
+        &["为什么会在这里", "这里为什么会有", "为什么这里会有"],
+    ) && let [boss] = super::boss_db::find_boss_counters_in_text(&question, 2).as_slice()
     {
         let current = position.map_or(String::new(), |name| format!("你现在在「{name}」。"));
         return Some(format!(
@@ -114,6 +156,80 @@ pub(crate) fn answer(
     telemetry
         .and_then(|t| super::leyndell::answer(&question, previous_player_question, false, t))
         .map(str::to_owned)
+}
+
+fn normalized_boss_question(question: &str) -> String {
+    let q = question
+        .to_ascii_lowercase()
+        .replace([' ', '，', '。', '？', '?'], "");
+    q.trim_end_matches(['呢', '啊', '呀', '吗']).to_owned()
+}
+
+pub(crate) fn asks_boss_identity(question: &str) -> bool {
+    matches!(
+        normalized_boss_question(question).as_str(),
+        "这是什么boss" | "这是哪个boss" | "这个boss是谁" | "这是什么首领"
+        | "这只boss是谁" | "这是什么波斯" | "这个boss叫什么" | "这是什么波士"
+    )
+}
+
+fn boss_observation(question: &str, tel: Option<&LiveTelemetrySnapshot>) -> Option<String> {
+    let normalized = normalized_boss_question(question);
+    let q = normalized.as_str();
+    let identity = asks_boss_identity(question);
+    let nearby = matches!(
+        q,
+        "附近有什么boss"
+            | "这附近有什么boss"
+            | "附近有boss"
+            | "附近有没有boss"
+            | "我附近有什么boss"
+            | "这附近有boss"
+    );
+    let correction = matches!(
+        q,
+        "我附近怎么没有boss"
+            | "附近怎么没有boss"
+            | "怎么没看到boss"
+            | "我怎么没看到boss"
+            | "这附近怎么没有boss"
+    );
+    if !identity && !nearby && !correction {
+        return None;
+    }
+    if let Some(t) = tel
+        && t.in_combat
+        && let Some(name) = t.active_boss_name.as_deref()
+    {
+        return Some(format!("当前交战的目标是「{name}」。"));
+    }
+    // A nearby candidate cannot identify an enemy on screen. Let the visual
+    // path inspect the current frame for a readable name instead.
+    if identity {
+        return None;
+    }
+    if let Some(target) = tel.and_then(|t| {
+        t.nearby_threats
+            .iter()
+            .filter(|th| th.is_boss && th.hp > 0)
+            .min_by(|a, b| a.distance_m.total_cmp(&b.distance_m))
+    }) {
+        return Some(format!(
+            "附近{}方向有「{}」的线索，但不能确定它就在眼前。",
+            target.bearing, target.name
+        ));
+    }
+    if correction {
+        return Some("确实还没法确认附近有 Boss，先别按刚才的猜测找了。".into());
+    }
+    let t = tel?;
+    Some(
+        if let Some(th) = t.nearby_threats.iter().find(|th| th.hp > 0) {
+            format!("{}方向有强敌，但还不能确认是 Boss。", th.bearing)
+        } else {
+            "暂时没确认到附近的 Boss，也不能排除周围有敌人。".into()
+        },
+    )
 }
 
 fn contains_any(question: &str, phrases: &[&str]) -> bool {
@@ -172,6 +288,74 @@ mod tests {
         ],
         "world_milestones": {"morgott_defeated":true,"maliketh_defeated":false}
     }"#;
+
+    #[test]
+    fn overworld_tile_does_not_imply_a_specific_church_or_chest() {
+        let raw = TOWER_FRAME.replace("[34,14,0,0]", "[60,42,37,0]");
+        let mut frame = parse_telemetry_json(&raw, 10_000).unwrap();
+        let reply = answer("这里是哪里？", None, Some(&frame)).unwrap();
+        assert!(reply.contains("宁姆格福西部") && !reply.contains("艾雷教堂"));
+        frame
+            .nearby_landmarks
+            .push(crate::telemetry::NearbyLandmarkInfo {
+                name: "测试地标".into(),
+                text_id: 1,
+                distance_m: 20.0,
+                bearing: "西北".into(),
+                vertical_hint: None,
+                discovered: true,
+                cleared: false,
+            });
+        assert!(
+            answer("这里是哪里？", None, Some(&frame))
+                .unwrap()
+                .contains("附近有「测试地标」")
+        );
+        frame.nearby_landmarks[0].vertical_hint = Some("上方".into());
+        assert!(
+            !answer("这里是哪里？", None, Some(&frame))
+                .unwrap()
+                .contains("测试地标")
+        );
+        assert!(answer("前面这个箱子是干嘛的？", None, Some(&frame)).is_none());
+    }
+
+    #[test]
+    fn boss_correction_does_not_inherit_a_name_or_claim_a_visible_bar() {
+        let mut frame = parse_telemetry_json(TOWER_FRAME, 10_000).unwrap();
+        frame
+            .nearby_threats
+            .push(crate::telemetry::NearbyThreatInfo {
+                name: "测试强敌".into(),
+                chr_id: 4999,
+                distance_m: 70.0,
+                bearing: "西北".into(),
+                vertical_hint: None,
+                hp: 12000,
+                max_hp: 12000,
+                is_boss: false,
+                entity_key: "test".into(),
+            });
+        let nearby = answer("这附近有什么boss吗？", None, Some(&frame)).unwrap();
+        assert!(nearby.contains("西北") && nearby.contains("不能确认"));
+        let reply = answer(
+            "我附近怎么没有boss啊？",
+            Some("这是黑夜骑兵吗"),
+            Some(&frame),
+        )
+        .unwrap();
+        assert!(!reply.contains("黑夜骑兵") && !reply.contains("血条"));
+        frame.nearby_threats[0].is_boss = true;
+        assert!(boss_observation("这是什么boss啊？", Some(&frame)).is_none());
+        frame.active_boss_name = Some("测试首领".into());
+        frame.in_combat = true;
+        assert!(
+            answer("这是什么boss啊？", None, Some(&frame))
+                .unwrap()
+                .contains("测试首领")
+        );
+        assert!(boss_observation("这是什么boss啊，怎么打？", Some(&frame)).is_none());
+    }
 
     #[test]
     fn tower_and_other_dungeons_are_identified_from_their_grounded_place_names() {

@@ -729,6 +729,20 @@ pub(crate) fn capture_foreground_game_detail(output_dir: &Path, pid: u32, cloud_
     save_capture(output_dir, pixels, hdr, true, started)
 }
 
+// Keep the combat detector and compact encoding, but never substitute the
+// desktop or a cached frame when a voice question targets the running game.
+#[cfg(windows)]
+pub(crate) fn capture_foreground_game_scene(output_dir: &Path, pid: u32) -> Result<CaptureResult, String> {
+    let started = Instant::now();
+    let (pixels, hdr) = capture_foreground_pixels(pid, false)?;
+    save_capture(output_dir, pixels, hdr, false, started)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn capture_foreground_game_scene(_: &Path, _: u32) -> Result<CaptureResult, String> {
+    Err("foreground capture requires Windows".into())
+}
+
 #[cfg(windows)]
 fn capture_foreground_pixels(pid: u32, cloud_tab: bool)
     -> Result<((u32, u32, Vec<u8>, &'static str), bool), String>

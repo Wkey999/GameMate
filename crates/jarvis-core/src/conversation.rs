@@ -11,6 +11,11 @@ use crate::protocol::{
 };
 use crate::secrets::replace_file;
 
+mod dialogue;
+mod focus;
+mod recall;
+mod summary;
+
 const CONTEXT_TURNS: usize = 4;
 const CASUAL_CONTEXT_TURNS: usize = 8;
 const CASUAL_CONTEXT_CHARS: usize = 6_000;
@@ -135,6 +140,7 @@ impl ConversationMemory {
         let mut remaining = CASUAL_CONTEXT_CHARS;
         let mut web_turns = 0;
         self.turns.iter().rev()
+            .take_while(move |turn| turn.topic != self.active_topic || !reset_requested(&turn.question))
             .filter(move |turn| turn.topic == self.active_topic && turn.scope.tone == scope.tone
                 && (turn.casual.unwrap_or(&turn.scope == scope) || !turn.news_references.is_empty())
                 && !turn.requires_live_context && !turn.refused
@@ -155,7 +161,20 @@ impl ConversationMemory {
             })
     }
 
-    /// Narrative pronouns must not revive a named character from an old saved conversation.
+    // A loading screen invalidates previous directions, but the player may
+    // still refer to the event that just happened. Newest question first.
+    pub(crate) fn recent_player_questions(&self, scope: &ConversationScope, now: u64) -> Vec<String> {
+        self.turns.iter().rev()
+            .filter(|turn| turn.topic == self.active_topic)
+            .take_while(|turn| &turn.scope == scope
+                && turn.timestamp_ms <= now && now - turn.timestamp_ms <= 90_000
+                && !turn.refused && turn.news_references.is_empty()
+                && !reset_requested(&turn.question))
+            .take(3)
+            .map(|turn| turn.question.clone())
+            .collect()
+    }
+
     pub(crate) fn history_since(&self, scope: &ConversationScope, since_ms: u64) -> Vec<ChatTurn> {
         let now_ms = epoch_ms();
         let mut web_turns = 0;
@@ -163,6 +182,7 @@ impl ConversationMemory {
             .turns
             .iter()
             .rev()
+            .take_while(|turn| turn.topic != self.active_topic || !reset_requested(&turn.question))
             .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope) && turn.timestamp_ms >= since_ms)
             .filter(|turn| {
                 if turn.news_references.is_empty() { return true; }
@@ -197,6 +217,7 @@ impl ConversationMemory {
     pub(crate) fn recent_web_context(&self, scope: &ConversationScope, now_ms: u64)
         -> Vec<(ChatTurn, Vec<NewsReference>)> {
         let mut turns: Vec<_> = self.turns.iter().rev()
+            .take_while(|turn| turn.topic != self.active_topic || !reset_requested(&turn.question))
             .filter(|turn| turn.topic == self.active_topic && &turn.scope == scope)
             .take(2)
             .filter(|turn| !turn.requires_live_context && !turn.refused && fresh_web_turn(turn, now_ms))
@@ -209,6 +230,7 @@ impl ConversationMemory {
     /// Only scoped, recent turns with attached citations can supply reusable factual evidence.
     pub(crate) fn sourced_history_since(&self, scope: &ConversationScope, since_ms: u64) -> Vec<(ChatTurn, Vec<NewsReference>)> {
         let mut turns: Vec<_> = self.turns.iter().rev()
+            .take_while(|turn| turn.topic != self.active_topic || !reset_requested(&turn.question))
             .filter(|turn| turn.topic == self.active_topic && turn.is_usable_in(scope) && turn.timestamp_ms >= since_ms)
             .take(CONTEXT_TURNS)
             .map(|turn| (ChatTurn { user: turn.question.clone(), assistant: turn.answer.clone() }, turn.news_references.clone()))
@@ -450,6 +472,12 @@ fn epoch_ms() -> u64 {
         .unwrap_or_default().as_millis() as u64
 }
 
+pub(crate) fn reset_requested(question: &str) -> bool {
+    ["忘记前面说的话", "忘掉前面的对话", "忘掉刚才的对话", "忘记刚才说的话"]
+        .iter().any(|phrase| question.contains(phrase))
+        && !["不要忘", "别忘", "不能忘"].iter().any(|phrase| question.contains(phrase))
+}
+
 fn fresh_web_turn(turn: &SavedTurn, now_ms: u64) -> bool {
     !turn.news_references.is_empty()
         && turn.news_references.iter().any(|source| source.fetched_at != 0)
@@ -485,6 +513,28 @@ mod tests {
                 published_date: "2026-12-06".into(), official: true, cached: true, fetched_at: at / 1_000,
             }], requires_live_context: false, casual: Some(false), live_context_available: true,
         }
+    }
+
+    #[test]
+    fn reset_and_warp_bound_player_events_without_erasing_the_archive() {
+        let scope = ConversationScope::new(&PersonaTone::PureTool, &GameAttachStatus::NoGame);
+        let now = 1_000_000;
+        let mut memory = ConversationMemory::default();
+        for (n, q) in ["盖尔要塞怎么走", "呃，你忘记前面说的话吧", "我怎么被传送了？"].iter().enumerate() {
+            let mut t = web_turn(&scope, n as u64, now);
+            t.news_references.clear();
+            t.question = q.to_string();
+            t.casual = Some(true);
+            t.requires_live_context = n == 2;
+            memory.turns.push(t);
+        }
+        memory.invalidate_live_context();
+        assert!(memory.history(&scope).is_empty());
+        assert!(memory.casual_history(&scope).is_empty());
+        assert_eq!(memory.recent_player_questions(&scope, now), ["我怎么被传送了？"]);
+        assert!(memory.recent_player_questions(&scope, now + 90_001).is_empty());
+        assert_eq!(memory.restored_records().len(), 3);
+        assert!(!reset_requested("不要忘记前面说的话"));
     }
 
     #[test]

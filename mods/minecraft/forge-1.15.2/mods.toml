@@ -1,0 +1,15 @@
+modLoader="javafml"
+loaderVersion="[31,32)"
+license="All Rights Reserved"
+[[mods]]
+modId="gamemate_local"
+version="2.1.1"
+displayName="GameMate Local"
+description="Read-only local single-player companion"
+
+[[dependencies.gamemate_local]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.15.2]"
+ordering="NONE"
+side="CLIENT"

@@ -447,6 +447,7 @@ export type CoreCommand =
   | { cmd: 'reload_knowledge_base' }
   | { cmd: 'launch_elden_ring_mod' }
   | { cmd: 'probe_local_asr' }
+  | { cmd: 'start_mic_check' | 'cancel_mic_check'; payload: {request_id: string} }
   | { cmd: 'get_snapshot_status' };
 
 export type SystemActivityKind = 'media' | 'agent' | 'mcp' | 'desktop' | 'extension';
@@ -461,7 +462,18 @@ export interface MusicLyricSnapshot {
   next_line: string | null;
 }
 
+export interface MicCheck {
+  request_id: string;
+  phase: 'listening' | 'speaking' | 'recognizing' | 'passed' | 'mismatch' | 'cloud_skipped'
+    | 'missing_model' | 'unavailable' | 'silent' | 'weak' | 'noise' | 'asr_failed' | 'cancelled';
+  level: number;
+  peak: number;
+  remaining: number;
+  device: string;
+}
+
 export type CoreEvent =
+  | { event: 'mic_check'; payload: MicCheck }
   | { event: 'system_activity_added'; payload: SystemActivityItem }
   | { event: 'media_status_changed'; payload: import('./media').MediaStatus }
   | { event: 'music_lyric_changed'; payload: MusicLyricSnapshot }

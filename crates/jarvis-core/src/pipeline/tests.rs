@@ -1182,6 +1182,34 @@ async fn route_explicit_lookup_after_losing_focus_dispatches_with_current_charac
     );
 }
 
+#[tokio::test]
+async fn pbz_wiki_voice_roundtrip_no_external_search_or_screen() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let runtime = route_runtime_with_canary(calls.clone(), "external", true, GameAttachStatus::Attached {
+        game_id:"phantom_blade_zero".into(),display_name:"影之刃零".into(),save_tier:String::new()
+    }, None).await;
+    for (q, expected) in [
+        ("破军怎么获得？","斩骑"), ("那它有什么效果？","冲锋"),
+        ("召唤流怎么配？","操偶铃铛"), ("那饰品呢？","人偶木心"),
+        ("那秘药呢？","药葫芦"),
+        ("献祭之蛇是哪个Boss？","白赤练"), ("斩骑打完了吗？","结算"),
+        ("沐小葵隐藏阶段怎么触发？","不能确定"),
+        ("火流星怎么样？","还是"), ("我说的是武器","流星锤"), ("火流星怎么打？","格挡"),
+        ("你看我这一把枪啊，雷霆枪。","长鸿"), ("那它怎么获得？","庞镇"),
+        ("我已经在戏梦山庄了。","破局"), ("你连西木村庄是哪都不知道吗？","演武场"),
+        ("上面人偶是哪个boss？","悲泣溪谷"), ("三面人偶。","魔偶"), ("叫三面人我的怪啊。","魔偶")
+    ] {
+        execute_voice_question(&runtime,q).await;
+        let state=runtime.state.read().await;
+        let r=&state.recent_qa[0];
+        assert!(r.answer.contains(expected),"{q} => {} {:?}",r.answer,r.evidence_sources);
+        assert!(r.evidence_sources.iter().any(|s|s==pbz_wiki::SOURCE));
+        assert!(r.screenshot_thumb_path.is_none());
+        if expected=="斩骑" {assert!(!r.news_references.is_empty());}
+    }
+    assert!(calls.lock().unwrap().is_empty());
+}
+
 async fn execute_voice_question(runtime: &JarvisRuntime, question: &str) {
     let generation = runtime.speech_generation.load(Ordering::SeqCst);
     runtime
@@ -3564,6 +3592,13 @@ fn explicit_game_detection_and_screenshot_gating_work() {
         true
     ));
     assert!(!should_attach_screenshot("听得到我说话吗", &attached, true));
+    for question in ["前面这个箱子是干嘛的？", "我怎么出去啊？", "这是什么boss啊？"] {
+        assert!(elden_context::live_question(question, &[]) || asks_about_game_context(question));
+        assert!(should_attach_screenshot(question, &attached, true));
+        assert!(!should_attach_screenshot(question, &attached, false));
+        assert!(!should_attach_screenshot(question, &pvp, true));
+        assert!(!should_attach_screenshot(question, &GameAttachStatus::NoGame, true));
+    }
     assert!(should_attach_screenshot(
         "这只怪红光怎么躲",
         &attached,

@@ -550,6 +550,9 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         persona_config: cmd.payload,
       };
       break;
+    case 'start_mic_check':
+    case 'cancel_mic_check':
+      throw new Error('mic_check_desktop_required');
     case 'probe_local_asr':
       browserPreviewState = {
         ...browserPreviewState,

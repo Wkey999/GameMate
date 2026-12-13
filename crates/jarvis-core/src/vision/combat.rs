@@ -9,8 +9,7 @@ pub struct CombatUiMatch {
 }
 
 fn is_boss_bar_pixel(r: u8, g: u8, b: u8) -> bool {
-    let crimson =
-        r >= 120 && (r as f32) > (g as f32) * 1.65 && (r as f32) > (b as f32) * 1.65;
+    let crimson = r >= 120 && (r as f32) > (g as f32) * 1.65 && (r as f32) > (b as f32) * 1.65;
     let amber = r >= 180 && g >= 125 && b <= 75 && (r as f32) > (b as f32) * 2.2;
     crimson || amber
 }
@@ -51,7 +50,15 @@ fn scan_zone_for_boss_bar(
 
         for x in x0..x1 {
             let idx = ((y * width + x) * 4) as usize;
-            if is_boss_bar_pixel(rgba[idx], rgba[idx + 1], rgba[idx + 2]) {
+            // The Elden Ring bottom HUD has a very dark red fill at night.
+            // Only widen the color gate in that narrow strip. Keep the long,
+            // thin band and the contrast checks for scenery and red overlays.
+            let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+            let dark_hud = (height * 78 / 100..=height * 84 / 100).contains(&y)
+                && (52..120).contains(&r)
+                && g <= r / 4
+                && b <= r / 4;
+            if is_boss_bar_pixel(r, g, b) || dark_hud {
                 if cur_len == 0 {
                     cur_start = x;
                 }
@@ -139,9 +146,16 @@ pub fn detect_boss_health_bar_rgba(rgba: &[u8], width: u32, height: u32) -> Comb
         };
     }
 
-    if let Some(m) =
-        scan_zone_for_boss_bar(rgba, width, height, "bottom_boss_bar", 0.74, 0.91, 0.18, 0.82)
-    {
+    if let Some(m) = scan_zone_for_boss_bar(
+        rgba,
+        width,
+        height,
+        "bottom_boss_bar",
+        0.74,
+        0.91,
+        0.18,
+        0.82,
+    ) {
         return m;
     }
     if let Some(m) =
@@ -160,6 +174,20 @@ pub fn detect_boss_health_bar_rgba(rgba: &[u8], width: u32, height: u32) -> Comb
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dim_bar_is_limited_to_the_lower_hud() {
+        let mut pixels = vec![30; 864 * 486 * 4];
+        for y in 390..395 {
+            for x in 210..655 {
+                let i = (y * 864 + x) * 4;
+                pixels[i..i + 4].copy_from_slice(&[69, 0, 0, 255]);
+            }
+        }
+        assert!(detect_boss_health_bar_rgba(&pixels, 864, 486).in_boss_combat);
+        pixels.rotate_left(864 * 4 * 350);
+        assert!(!detect_boss_health_bar_rgba(&pixels, 864, 486).in_boss_combat);
+    }
 
     #[test]
     fn detects_bottom_soulslike_boss_bar() {

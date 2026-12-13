@@ -3,6 +3,7 @@
 //! Security invariant: ALWAYS copy save files to a temp snapshot before reading; NEVER write to game save dirs.
 
 pub mod elden_ring;
+pub(crate) mod pbz;
 pub mod steam;
 pub mod ue5;
 
@@ -53,10 +54,7 @@ pub fn copy_to_temp_snapshot(src: &Path, tag: &str) -> Result<PathBuf, String> {
 pub fn active_save_mtime(game_id: &str, cfg: &SaveIntegrationConfig) -> Option<(PathBuf, SystemTime)> {
     let path = match game_id {
         "elden_ring" => discover_elden_ring_save(&cfg.elden_ring_save_path)?,
-        "phantom_blade_zero" => discover_ue5_save_file(
-            &cfg.phantom_blade_zero_save_dir,
-            &["phantomblade", "pb0", "sgame"],
-        )?,
+        "phantom_blade_zero" => pbz::locate(cfg)?,
         "black_myth_wukong" => discover_ue5_save_file("", &["b1"])?,
         _ => return None,
     };
@@ -71,11 +69,7 @@ pub fn sync_game_save(
     let resolved_id = if game_id == "auto" {
         if discover_elden_ring_save(&cfg.elden_ring_save_path).is_some() {
             "elden_ring"
-        } else if discover_ue5_save_file(
-            &cfg.phantom_blade_zero_save_dir,
-            &["phantomblade", "pb0", "sgame"],
-        )
-        .is_some()
+        } else if pbz::locate(cfg).is_some()
         {
             "phantom_blade_zero"
         } else if discover_ue5_save_file("", &["b1"]).is_some() {
@@ -96,16 +90,10 @@ pub fn sync_game_save(
             EldenRingAdapter.parse_snapshot(&snap).map(Some)
         }
         "phantom_blade_zero" => {
-            let Some(src) = discover_ue5_save_file(
-                &cfg.phantom_blade_zero_save_dir,
-                &["phantomblade", "pb0", "sgame"],
-            ) else {
+            let Some(src) = pbz::locate(cfg) else {
                 return Ok(None);
             };
-            let snap = copy_to_temp_snapshot(&src, "phantom_blade_zero")?;
-            UnrealGvasAdapter::new("phantom_blade_zero", "《影之刃零》")
-                .parse_snapshot(&snap)
-                .map(Some)
+            pbz::summary(&src).map(Some)
         }
         "black_myth_wukong" => {
             let Some(src) = discover_ue5_save_file("", &["b1"]) else {

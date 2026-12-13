@@ -120,6 +120,7 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
       return { ...prev, ...ev.payload, memory_suggestion: null };
     case 'conversation_storage_failed':
     case 'conversation_storage_recovered':
+    case 'mic_check':
     case 'preparation_answered':
       return prev;
     case 'memory_suggestion_changed':

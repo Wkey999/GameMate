@@ -8,6 +8,8 @@ pub mod archive;
 pub mod audio;
 pub mod brain;
 mod conversation;
+mod local_models;
+mod minecraft;
 mod memory_suggestion;
 pub mod memory_store;
 pub mod pipeline;

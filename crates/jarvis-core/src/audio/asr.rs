@@ -302,6 +302,26 @@ fn empty_outcome() -> AsrOutcome {
     }
 }
 
+/// A readiness check must wait for a cold worker, and must never fall back to
+/// a network service or a recognizer that writes a temporary recording.
+pub(crate) fn check_local_speech(wav: &[u8], cancelled: &AtomicBool) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let worker = SenseVoiceWorker::prewarm();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !cancelled.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            if worker.wait_ready(std::time::Duration::from_millis(100)) {
+                if cancelled.load(Ordering::Acquire) { return None; }
+                return worker.transcribe(wav).map(|s| clean_asr_transcript(&s));
+            }
+            if worker.has_stopped() { break; }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (wav, cancelled);
+    None
+}
+
 /// One-shot recognition for callers without a running voice companion session.
 pub fn transcribe_wav(req: AsrRequest) -> Result<AsrOutcome, String> {
     if req.wav_bytes.len() <= 44 {

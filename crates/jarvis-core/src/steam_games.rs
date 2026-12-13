@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 pub(super) struct InstalledGame {
     pub appid: u32,
     pub name: String,
-    directory: String,
+    pub(super) directory: String,
 }
 
 fn vdf_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {

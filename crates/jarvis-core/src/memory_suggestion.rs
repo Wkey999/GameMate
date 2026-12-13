@@ -64,6 +64,12 @@ pub(crate) fn candidate(question: &str) -> Option<&str> {
 /// Shared admission gate for auto/manual/migration and legacy prompt fallback.
 /// Errors and callers must never log the rejected text.
 pub(crate) fn safe_text(text: &str) -> bool {
+    (5..=100).contains(&text.chars().count()) && safe_for_quote(text)
+}
+
+/// Screen the whole original utterance before extracting shorter quotes. A
+/// sensitive marker in another sentence must exclude the entire utterance.
+pub(crate) fn safe_for_quote(text: &str) -> bool {
     let lower = text.to_lowercase();
     let sensitive = [
         "密码",
@@ -115,8 +121,7 @@ pub(crate) fn safe_text(text: &str) -> bool {
     let has_ip = lower
         .split(|ch: char| !ch.is_ascii_hexdigit() && ch != '.' && ch != ':')
         .any(|part| part.trim_matches('.').parse::<std::net::IpAddr>().is_ok());
-    (5..=100).contains(&text.chars().count())
-        && !sensitive
+    !sensitive
         && !has_long_number
         && !has_ip
         && !text.chars().any(char::is_control)

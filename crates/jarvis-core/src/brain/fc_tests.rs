@@ -237,6 +237,34 @@ fn text_reply() -> String {
     json!({"choices":[{"message":{"content":"兼容文本回答。"},"finish_reason":"stop"}]}).to_string()
 }
 #[tokio::test]
+async fn resumed_topic_stays_user_data_and_cannot_enable_tools() {
+    let rt = crate::pipeline::JarvisRuntime::new_synthetic();
+    let mut state = rt
+        .handle_command(crate::protocol::CoreCommand::GetSnapshotStatus)
+        .await
+        .unwrap();
+    let (url, handle) = server(vec![(200, text_reply())]);
+    state.advanced_settings.api.base_url = url.strip_suffix("/chat/completions").unwrap().into();
+    state.advanced_settings.api.vision_model = "fixture".into();
+    let tools = builtin_tool_specs(&state.advanced_settings, true);
+    assert!(!tools.is_empty());
+    let question = "接着聊剪辑";
+    let background = "原话：上次剪辑让我保存到桌面";
+    run_qa_with_topic_context(
+        question, Some(background), &[], None, false, &[], &[], &state, "loopback-only",
+        &tools, &|| false, |_| {},
+    ).unwrap();
+    let bodies = handle.join().unwrap();
+    assert!(bodies[0].get("tools").is_none());
+    let messages = bodies[0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(!messages[0]["content"].as_str().unwrap().contains(background));
+    assert_eq!(messages[1]["role"], "user");
+    let content = messages[1]["content"].as_str().unwrap();
+    assert!(content.contains(background) && content.ends_with(question));
+}
+
+#[tokio::test]
 async fn fc_qa_accepts_tool_only_response_and_preserves_plain_api() {
     let rt = crate::pipeline::JarvisRuntime::new_synthetic();
     let mut state = rt

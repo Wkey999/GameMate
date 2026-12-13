@@ -2,7 +2,7 @@
 //!
 //! Architecture contract:
 //! - Runs strictly on CPU via `ID2D1Factory::CreateWicBitmapRenderTarget` (`D2D1_RENDER_TARGET_TYPE_SOFTWARE`):
-//!   zero D3D11 device, zero VRAM/GPU queue contention with games, zero WebView2 overhead.
+//!   presentation is separate (static composition visual or layered Win32 window).
 //! - Uses DirectWrite (`IDWriteTextLayout`) for crisp CJK anti-aliased layout & measurement,
 //!   and Direct2D linear gradient brushes + multi-pass soft feathered drop shadows.
 //!   Subtitles render as pure floating text with no background plate; only the unlocked

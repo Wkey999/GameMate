@@ -185,6 +185,10 @@ pub struct WorldMilestonesSnapshot {
     #[serde(default)]
     pub draconic_tree_sentinel_defeated: bool,
     #[serde(default)]
+    pub limgrave_tree_sentinel_defeated: bool,
+    #[serde(default)]
+    pub altus_tree_sentinels_defeated: bool,
+    #[serde(default)]
     pub fire_giant_defeated: bool,
     #[serde(default)]
     pub maliketh_defeated: bool,
@@ -507,6 +511,32 @@ fn vertical_hint_from_dy(dy_m: f32) -> Option<String> {
     }
 }
 
+// The player may be one tile away from the encounter. Never apply these
+// defeat flags to a different map family (DLC, Farum Azula etc.).
+impl LiveTelemetrySnapshot {
+    pub(crate) fn local_defeated_sentinel(&self) -> Option<&'static str> {
+        let flags = self.world_milestones.as_ref()?;
+        let mut parts = self.map_id_str.as_deref()?.strip_prefix("m60_")?.split('_');
+        match (parts.next()?.parse::<u8>().ok()?, parts.next()?.parse::<u8>().ok()?) {
+            (41..=43, 35..=37) if flags.limgrave_tree_sentinel_defeated => Some("艾雷教堂附近的大树守卫"),
+            (39..=42, 50..=52) if flags.altus_tree_sentinels_defeated => Some("王城正门的双大树守卫"),
+            (43..=46, 51..=54) if flags.draconic_tree_sentinel_defeated => Some("王城入口的龙装大树守卫"),
+            _ => None,
+        }
+    }
+
+    fn remove_defeated_sentinels(&mut self) {
+        if self.local_defeated_sentinel().is_none() { return; }
+        self.nearby_threats.retain(|t| !matches!(t.chr_id, 3250 | 3251) && !t.name.contains("大树守卫"));
+        if self.active_boss_name.as_deref().is_some_and(|n|
+            n.contains("大树守卫") || n.to_ascii_lowercase().contains("tree sentinel")) {
+            self.active_boss_name = None;
+            self.active_boss_hp_ratio = None;
+            self.in_combat = false;
+        }
+    }
+}
+
 pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnapshot> {
     let payload: RawTelemetryPayload = serde_json::from_str(raw.trim()).ok()?;
     if payload.timestamp_ms == 0 || now_ms.saturating_sub(payload.timestamp_ms) > TELEMETRY_MAX_AGE_MS
@@ -559,7 +589,7 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
         .filter_map(|t| {
             // Skip player-model / human NPCs (`chr_id < 1000`, e.g., c0120) so passive
             // tarnished NPCs never pose as nearby boss threats.
-            if t.chr_id < 1000 {
+            if t.chr_id < 1000 || t.hp <= 0 {
                 return None;
             }
             // Skip cross-floor entities far above or below the player in multi-level
@@ -578,7 +608,7 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
             }
             let name = official_name
                 .or(chr_boss_name)
-                .unwrap_or("隐藏强敌/Boss")
+                .unwrap_or("身份未确认的强敌")
                 .to_string();
             let vertical_hint = vertical_hint_from_dy(t.dy_m);
             let entity_key = if t.entity_key.trim().is_empty() {
@@ -643,7 +673,7 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
         (None, None) => "实时遥测在线（等待读图坐标）".to_string(),
     };
 
-    Some(LiveTelemetrySnapshot {
+    let mut snapshot = LiveTelemetrySnapshot {
         game_id: payload.game_id,
         source: if payload.source.trim().is_empty() {
             "gamemate_er_telemetry".to_string()
@@ -679,7 +709,9 @@ pub fn parse_telemetry_json(raw: &str, now_ms: u64) -> Option<LiveTelemetrySnaps
             .take(8)
             .collect(),
         summary_line,
-    })
+    };
+    snapshot.remove_defeated_sentinels();
+    Some(snapshot)
 }
 
 pub fn read_fresh_telemetry(game_id: &str, now_ms: u64) -> Option<LiveTelemetrySnapshot> {
@@ -767,6 +799,36 @@ mod tests {
         let snap2 = parse_telemetry_json(raw_m60, now).expect("fresh m60 payload should parse");
         assert_eq!(snap2.region_name.as_deref(), Some("亚坛高原 / 王城外围"));
         assert_eq!(snap2.map_id_str.as_deref(), Some("m60_42_50_00"));
+    }
+
+    #[test]
+    fn defeated_sentinels_are_local_to_their_own_encounter() {
+        for (map, flag, id, name) in [
+            ([60,42,36,0], "limgrave_tree_sentinel_defeated", 3251, "大树守卫"),
+            ([60,41,51,0], "altus_tree_sentinels_defeated", 3251, "大树守卫"),
+            ([60,45,52,0], "draconic_tree_sentinel_defeated", 3250, "龙装大树守卫"),
+        ] {
+            let mut raw = serde_json::json!({
+                "game_id":"elden_ring","timestamp_ms":10000,"map_id":map,
+                "active_boss_name":name,"active_boss_hp_ratio":0.3,"in_combat":true,
+                "world_milestones":{},
+                "nearby_threats":[
+                    {"chr_id":id,"npc_param_id":1,"distance_m":35.0,"bearing":"正西","hp":1000,"max_hp":5000},
+                    {"chr_id":4680,"npc_param_id":2,"distance_m":45.0,"bearing":"正东","hp":5000,"max_hp":9000}
+                ]
+            });
+            let parse = |data: &serde_json::Value| parse_telemetry_json(&data.to_string(), 10000).unwrap();
+            assert_eq!(parse(&raw).nearby_threats.len(), 2);
+            raw["world_milestones"][flag] = true.into();
+            let frame = parse(&raw);
+            assert!(!frame.in_combat && frame.active_boss_name.is_none() && frame.active_boss_hp_ratio.is_none());
+            assert_eq!(frame.nearby_threats.len(), 1);
+            assert_eq!(frame.nearby_threats[0].chr_id, 4680);
+            assert!(crate::brain::elden_ring_guide::answer("大树守卫我不早杀了吗？", None, Some(&frame))
+                .unwrap().contains("已经击败"));
+            raw["map_id"] = serde_json::json!([61,50,47,0]);
+            assert_eq!(parse(&raw).nearby_threats.len(), 2);
+        }
     }
 
     #[test]
@@ -902,7 +964,7 @@ mod tests {
         assert_eq!(snap.nearby_threats.len(), 2);
         assert_eq!(snap.nearby_threats[0].name, "龙装大树守卫");
         assert!(snap.nearby_threats[0].is_boss);
-        assert_eq!(snap.nearby_threats[1].name, "隐藏强敌/Boss");
+        assert_eq!(snap.nearby_threats[1].name, "身份未确认的强敌");
         assert_eq!(snap.nearby_threats[1].chr_id, 4999);
         assert!(!snap.nearby_threats[1].is_boss);
     }

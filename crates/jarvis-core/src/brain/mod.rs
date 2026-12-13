@@ -568,7 +568,8 @@ fn send_chat_with_thinking_fallback_fc(
     let emitted_any = std::sync::atomic::AtomicBool::new(false);
     let mut track_emit = |sentence: String| {
         emitted_any.store(true, std::sync::atomic::Ordering::Relaxed);
-        on_sentence(sentence);
+        let clean=sentence.replace("【当时的回答，非当前实况】", "");
+        if !clean.trim().is_empty() { on_sentence(clean); }
     };
     let mut res = send_chat_request_fc(
         endpoint,
@@ -825,11 +826,35 @@ pub fn run_multimodal_qa_streaming_with_tools<F>(
     api_key: &str,
     tools: &[crate::tools::fc::ToolSpec],
     cancelled: &dyn Fn() -> bool,
+    on_sentence: F,
+) -> Result<QaOutcome, QaRequestError>
+where
+    F: FnMut(String),
+{
+    run_qa_with_topic_context(
+        question, None, history, screenshot_png, in_boss_combat, rag_hits, web_snippets,
+        status, api_key, tools, cancelled, on_sentence,
+    )
+}
+
+pub(crate) fn run_qa_with_topic_context<F>(
+    question: &str,
+    background: Option<&str>,
+    history: &[ChatTurn],
+    screenshot_png: Option<&[u8]>,
+    in_boss_combat: bool,
+    rag_hits: &[RagHit],
+    web_snippets: &[WebEvidenceSnippet],
+    status: &SnapshotStatus,
+    api_key: &str,
+    tools: &[crate::tools::fc::ToolSpec],
+    cancelled: &dyn Fn() -> bool,
     mut on_sentence: F,
 ) -> Result<QaOutcome, QaRequestError>
 where
     F: FnMut(String),
 {
+    let tools = if background.is_some() { &[][..] } else { tools };
     let mut fc = FcContext {
         tools,
         calls: Vec::new(),
@@ -854,8 +879,17 @@ where
         effective_boss_combat,
         question,
     );
+    if !history.is_empty() && !effective_boss_combat {
+        system_prompt.push_str("\n[承接对话] 短句、省略和指代优先接续最近一问一答，结合玩家先前说的目标、限制和更正。玩家追问你的说法时核对自己先前的回答，答错就改，不要重头介绍。旧答只证明曾经说过，不能证明眼前场景、当前地点或工具已执行；明确换题就跟随新话题。\n");
+    }
 
     system_prompt.push_str(&prompt::function_calling_hint(tools));
+    // Only the current question can select memories, change combat handling
+    // or affect the system prompt. Old quotes stay at user priority.
+    let contextual = background
+        .filter(|_| !effective_boss_combat)
+        .map(|data| format!("{data}\n玩家本轮原话：{question}"));
+    let question = contextual.as_deref().unwrap_or(question);
     let text_only = model_likely_text_only(&status.advanced_settings.api.base_url, model);
     let no_game = status.game_status == GameAttachStatus::NoGame;
     // Only Fish's first complete short sentence is expedited. Commas still
@@ -952,7 +986,7 @@ where
     Ok(QaOutcome {
         tool_calls: fc.calls,
         tool_calls_present: fc.present,
-        answer: clean_answer,
+        answer: clean_answer.replace("【当时的回答，非当前实况】", ""),
         first_token_ms,
         refused,
     })

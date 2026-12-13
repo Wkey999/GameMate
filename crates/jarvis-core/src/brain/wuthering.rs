@@ -444,7 +444,7 @@ pub(crate) enum Review {
 
 pub(crate) fn mentions_other_game(question: &str) -> bool {
     let lower = question.to_ascii_lowercase();
-    ["原神", "崩坏", "星穹铁道", "绝区零", "艾尔登", "法环", "影之刃", "黑神话", "黑悟空", "apex", "cs2", "无畏契约", "王者荣耀"]
+    ["原神", "崩坏", "星穹铁道", "绝区零", "艾尔登", "法环", "影之刃", "phantom blade zero", "我的世界", "minecraft", "黑神话", "黑悟空", "apex", "cs2", "无畏契约", "王者荣耀"]
         .iter().any(|name| lower.contains(name)) && !question.contains("鸣潮")
 }
 

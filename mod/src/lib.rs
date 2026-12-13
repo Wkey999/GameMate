@@ -76,6 +76,8 @@ struct WorldMilestonesSample {
     mohg_defeated: bool,
     malenia_defeated: bool,
     draconic_tree_sentinel_defeated: bool,
+    limgrave_tree_sentinel_defeated: bool,
+    altus_tree_sentinels_defeated: bool,
     fire_giant_defeated: bool,
     maliketh_defeated: bool,
     messmer_defeated: bool,
@@ -346,6 +348,7 @@ fn format_sample_json(s: &TelemetrySample) -> String {
             "{{\"godrick_defeated\":{},\"rennala_defeated\":{},\"radahn_defeated\":{},\
              \"rykard_defeated\":{},\"morgott_defeated\":{},\"mohg_defeated\":{},\
              \"malenia_defeated\":{},\"draconic_tree_sentinel_defeated\":{},\
+             \"limgrave_tree_sentinel_defeated\":{},\"altus_tree_sentinels_defeated\":{},\
              \"fire_giant_defeated\":{},\"maliketh_defeated\":{},\
              \"messmer_defeated\":{},\"romina_defeated\":{},\
              \"consort_radahn_defeated\":{},\"great_runes_defeated\":{}}}",
@@ -357,6 +360,8 @@ fn format_sample_json(s: &TelemetrySample) -> String {
             m.mohg_defeated,
             m.malenia_defeated,
             m.draconic_tree_sentinel_defeated,
+            m.limgrave_tree_sentinel_defeated,
+            m.altus_tree_sentinels_defeated,
             m.fire_giant_defeated,
             m.maliketh_defeated,
             m.messmer_defeated,
@@ -591,6 +596,10 @@ unsafe fn enrich_params_and_markers(
                 mohg_defeated,
                 malenia_defeated,
                 draconic_tree_sentinel_defeated: get(1045520800),
+                // Distinct boss defeat events, scoped to the current journey.
+                // https://soulsmodding.com/doku.php?id=er-refmat:event-flag-list
+                limgrave_tree_sentinel_defeated: get(1042360800),
+                altus_tree_sentinels_defeated: get(1041510800),
                 fire_giant_defeated: get(1052520800),
                 maliketh_defeated: get(13000800),
                 messmer_defeated: get(21010800),
@@ -844,7 +853,7 @@ unsafe fn sample_elden_ring_state(inventory: &mut InventoryTracker) -> Result<(O
         if !fe_ptr.is_null() {
             let fe = unsafe { &*fe_ptr };
             for tag in &fe.frontend_values.boss_list_tag_data {
-                if tag.is_visible && tag.hp_max_uncapped > 0 && tag.hp_max_uncapped < 1_000_000 {
+                if tag.is_visible && tag.hp > 0 && tag.hp_max_uncapped > 0 && tag.hp_max_uncapped < 1_000_000 {
                     let name = tag.chr_name.to_string();
                     if !name.trim().is_empty() {
                         active_boss_name = Some(name);

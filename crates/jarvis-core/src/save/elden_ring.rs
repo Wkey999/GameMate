@@ -158,6 +158,9 @@ pub fn map_id_to_region_name(a: u8, b: u8, c: u8, _d: u8) -> Option<&'static str
             (42..=43, 36..=38) => Some("宁姆格福西部（艾雷教堂 / 引导之始）"),
             (44..=46, 36..=37) => Some("宁姆格福东部（雾林 / 海德要塞）"),
             (42..=43, 39..=41) => Some("宁姆格福 · 风暴山丘（史东薇尔前）"),
+            // Both broad region rules cover these tiles. Do not pick a
+            // particular landmark based on match order alone.
+            (47..=48, 39..=42) => Some("宁姆格福或盖利德（具体区域待确认）"),
             (38..=48, 36..=42) => Some("宁姆格福 / 风暴山丘"),
             (47..=50, 39..=42) => Some("盖利德 · 艾奥尼亚沼泽"),
             (50..=52, 36..=38) => Some("盖利德南部（红狮子城 / 碎星战场方向）"),
@@ -481,6 +484,7 @@ mod tests {
         assert_eq!(map_id_to_region_name(60, 37, 53, 0), Some("格密尔火山"));
         assert_eq!(map_id_to_region_name(60, 42, 50, 0), Some("亚坛高原 / 王城外围"));
         assert_eq!(map_id_to_region_name(60, 44, 38, 0), Some("宁姆格福 / 风暴山丘"));
+        assert_eq!(map_id_to_region_name(60, 48, 39, 0), Some("宁姆格福或盖利德（具体区域待确认）"));
         assert_eq!(map_id_to_region_name(60, 49, 40, 0), Some("盖利德 · 艾奥尼亚沼泽"));
         assert_eq!(map_id_to_region_name(60, 40, 55, 0), Some("亚坛高原北部（风车村 / 日荫城方向）"));
         assert_eq!(map_id_to_region_name(60, 52, 52, 0), Some("巨人山顶 · 火焰大锅 / 巨人墓碑"));

@@ -156,6 +156,10 @@ impl SenseVoiceWorker {
         false
     }
 
+    pub(super) fn has_stopped(&self) -> bool {
+        self.process.stopped.load(Ordering::Acquire)
+    }
+
     #[cfg(test)]
     pub(super) fn with_child<T>(&self, inspect: impl FnOnce(&Child) -> T) -> Option<T> {
         self.process.child.lock().unwrap().as_ref().map(inspect)

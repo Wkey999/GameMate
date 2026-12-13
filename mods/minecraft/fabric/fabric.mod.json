@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "gamemate_local",
+  "version": "2.1.1",
+  "name": "GameMate Local",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "gamemate.FabricEntry"
+    ]
+  },
+  "depends": {
+    "minecraft": "1.21.10",
+    "fabricloader": ">=0.17.0",
+    "fabric-lifecycle-events-v1": "*",
+    "fabric-api-base": "*"
+  }
+}

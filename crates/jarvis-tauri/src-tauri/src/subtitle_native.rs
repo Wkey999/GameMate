@@ -1,7 +1,5 @@
-//! Pure native Win32 layered overlay for movie subtitles and synced desktop lyrics.
-//! Renders static 32-bit premultiplied-alpha bitmaps on CPU via Direct2D + DirectWrite + WIC
-//! (`subtitle_d2d`) and presents via `UpdateLayeredWindow` only when text/style/lock state changes
-//! (zero per-frame redraw, zero D3D11/WebView2 GPU contention).
+//! Event-driven native subtitles. A retained visual is used when locked.
+//! Drag mode and systems without composition use the layered Win32 presenter.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,7 +8,7 @@ use jarvis_core::protocol::MusicLyricSnapshot;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SubtitleStylePayload {
     pub font_size: f32,
@@ -47,6 +45,8 @@ pub struct DialogueSubtitle {
 
 #[derive(Debug, Clone)]
 pub struct OverlayState {
+    pub compatibility: bool,
+    pub game_active: bool,
     pub subtitle_enabled: bool,
     pub lyrics_enabled: bool,
     pub unlocked: bool,
@@ -58,6 +58,8 @@ pub struct OverlayState {
 impl Default for OverlayState {
     fn default() -> Self {
         Self {
+            compatibility: false,
+            game_active: false,
             subtitle_enabled: false,
             lyrics_enabled: false,
             unlocked: false,
@@ -177,9 +179,15 @@ pub fn resolve_render_content(state: &OverlayState, now: Instant) -> Option<Rend
             format!("♪ {credit}")
         };
         let (main_line, sub_line) = if state.lyrics.current_line.trim().is_empty() {
-            (format!("♪ {credit}"), state.lyrics.next_line.clone().unwrap_or_default())
+            (
+                format!("♪ {credit}"),
+                state.lyrics.next_line.clone().unwrap_or_default(),
+            )
         } else {
-            (state.lyrics.current_line.clone(), state.lyrics.next_line.clone().unwrap_or_default())
+            (
+                state.lyrics.current_line.clone(),
+                state.lyrics.next_line.clone().unwrap_or_default(),
+            )
         };
         return Some(RenderContent {
             mode: RenderMode::Lyrics,
@@ -199,6 +207,34 @@ pub fn resolve_render_content(state: &OverlayState, now: Instant) -> Option<Rend
     None
 }
 
+fn local_file(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|p| std::path::PathBuf::from(p).join("GameJarvis").join(name))
+}
+
+#[derive(PartialEq)]
+struct FrameKey {
+    content: RenderContent,
+    style: SubtitleStylePayload,
+    unlocked: bool,
+    compatibility: bool,
+}
+
+impl OverlayState {
+    fn keep_ready(&self) -> bool {
+        self.game_active && !self.compatibility && self.subtitle_enabled
+    }
+
+    fn frame(&self, now: Instant) -> Option<FrameKey> {
+        Some(FrameKey {
+            content: resolve_render_content(self, now)?,
+            style: self.style.clone(),
+            unlocked: self.unlocked,
+            compatibility: self.compatibility,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct SubtitleOverlayController {
     inner: Arc<ControllerInner>,
@@ -208,21 +244,59 @@ struct ControllerInner {
     state: Mutex<OverlayState>,
     #[cfg(windows)]
     hwnd: std::sync::atomic::AtomicIsize,
+    #[cfg(windows)]
+    pending: std::sync::atomic::AtomicBool,
 }
 
 impl SubtitleOverlayController {
     pub fn start(app: AppHandle) -> Self {
         let inner = Arc::new(ControllerInner {
-            state: Mutex::new(OverlayState::default()),
+            state: Mutex::new(OverlayState {
+                compatibility: local_file("subtitle-compat").is_some_and(|p| p.is_file()),
+                ..Default::default()
+            }),
+            #[cfg(windows)]
+            pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(windows)]
             hwnd: std::sync::atomic::AtomicIsize::new(0),
         });
-        let controller = Self { inner: inner.clone() };
+        let controller = Self {
+            inner: inner.clone(),
+        };
         #[cfg(windows)]
         win32::spawn_window_thread(inner, app);
         #[cfg(not(windows))]
         let _ = app;
         controller
+    }
+
+    pub fn compatibility(&self) -> bool {
+        self.inner.state.lock().unwrap().compatibility
+    }
+
+    pub fn set_game_active(&self, active: bool) {
+        let mut state = self.inner.state.lock().unwrap();
+        if state.game_active == active {
+            return;
+        }
+        state.game_active = active;
+        drop(state);
+        self.notify_refresh();
+    }
+
+    pub fn set_compatibility(&self, enabled: bool) {
+        self.inner.state.lock().unwrap().compatibility = enabled;
+        self.notify_refresh();
+        if let Some(path) = local_file("subtitle-compat") {
+            if enabled {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(path, "win32");
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     pub fn is_subtitle_enabled(&self) -> bool {
@@ -274,7 +348,8 @@ impl SubtitleOverlayController {
     }
 
     pub fn update_style(&self, bottom_offset: f64, style_json: &str, show_preview: bool) {
-        let mut parsed = serde_json::from_str::<SubtitleStylePayload>(style_json).unwrap_or_default();
+        let mut parsed =
+            serde_json::from_str::<SubtitleStylePayload>(style_json).unwrap_or_default();
         parsed.font_size = parsed.font_size.clamp(14.0, 36.0);
         parsed.font_weight = match parsed.font_weight {
             w if w <= 350 => 300,
@@ -348,6 +423,10 @@ impl SubtitleOverlayController {
                 return;
             }
             st.lyrics = snapshot;
+            // Retain the latest lyric for dialogue expiry without waking the presenter.
+            if !st.lyrics_enabled || st.dialogue.is_some() {
+                return;
+            }
         }
         self.notify_refresh();
     }
@@ -356,14 +435,24 @@ impl SubtitleOverlayController {
         #[cfg(windows)]
         {
             let raw = self.inner.hwnd.load(std::sync::atomic::Ordering::Acquire);
-            if raw != 0 {
+            if raw != 0
+                && !self
+                    .inner
+                    .pending
+                    .swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
                 unsafe {
-                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    if windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
                         raw as windows_sys::Win32::Foundation::HWND,
                         win32::WM_SUBTITLE_REFRESH,
                         0,
                         0,
-                    );
+                    ) == 0
+                    {
+                        self.inner
+                            .pending
+                            .store(false, std::sync::atomic::Ordering::Release);
+                    }
                 }
             }
         }
@@ -379,32 +468,198 @@ mod win32 {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-        CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-        ReleaseDC, SelectObject,
+        CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-        GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_TOPMOST, KillTimer,
-        MSG, RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
-        WM_DESTROY, WM_EXITSIZEMOVE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
-        GWL_EXSTYLE,
+        CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_EXSTYLE,
+        GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_TOPMOST,
+        KillTimer, MSG, RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
+        UpdateLayeredWindow, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_EXITSIZEMOVE, WM_NCHITTEST,
+        WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     pub const WM_SUBTITLE_REFRESH: u32 = WM_APP + 101;
     const TIMER_EXPIRE_ID: usize = 1;
+    const TIMER_RELEASE_ID: usize = 2;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop, briefly displays test swatches"]
+    fn subtitle_composition_pixel_and_passthrough_probe() {
+        use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, WindowFromPoint,
+        };
+        let renderer = crate::subtitle_d2d::D2dSubtitleRenderer::new().unwrap();
+        unsafe {
+            let class = register_overlay_class();
+            let initial = GetForegroundWindow();
+            let (x, y) = (
+                GetSystemMetrics(SM_CXSCREEN) / 2,
+                GetSystemMetrics(SM_CYSCREEN) - 110,
+            );
+            let base = CreateWindowExW(
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!base.is_null());
+            let backing = crate::subtitle_d2d::RenderedSurface {
+                width: 74,
+                height: 24,
+                bgra: [51u8, 108, 190, 255].repeat(74 * 24),
+            };
+            assert!(present_layered(base, &backing, x, y, false, false));
+            let cold = Instant::now();
+            let mut comp = crate::subtitle_composition::Composition::new().unwrap();
+            println!("device init {:?}", cold.elapsed());
+            for (w, color) in [
+                (52, [33u8, 177, 65, 255]),
+                (52, [201, 88, 42, 255]),
+                (74, [41, 170, 150, 255]),
+            ] {
+                let mut surface = crate::subtitle_d2d::RenderedSurface {
+                    width: w,
+                    height: 24,
+                    bgra: color.repeat(w as usize * 24),
+                };
+                for row in surface.bgra.chunks_exact_mut(w as usize * 4) {
+                    row[32 * 4..].fill(0);
+                }
+                comp.present(&surface, x, y).unwrap();
+                let start = Instant::now();
+                let pixel = loop {
+                    std::thread::sleep(Duration::from_millis(40));
+                    let dc = GetDC(null_mut());
+                    let px = GetPixel(dc, x + 8, y + 8);
+                    let clear = GetPixel(dc, x + 40, y + 8);
+                    ReleaseDC(null_mut(), dc);
+                    if [2u32, 1, 0]
+                        .iter()
+                        .enumerate()
+                        .all(|(i, j)| ((px >> (8 * j)) as u8).abs_diff(color[i]) < 12)
+                    {
+                        assert!(
+                            [2u32, 1, 0]
+                                .iter()
+                                .enumerate()
+                                .all(
+                                    |(i, j)| ((clear >> (8 * j)) as u8).abs_diff(backing.bgra[i])
+                                        < 12
+                                ),
+                            "transparent pixel {clear:#x}"
+                        );
+                        break px;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(1),
+                        "pixel={px:#x} expected BGRA={color:?}"
+                    );
+                };
+                assert_eq!(initial, GetForegroundWindow(), "overlay activated");
+                let hit = WindowFromPoint(POINT { x: x + 8, y: y + 8 });
+                let mut class = [0u16; 128];
+                let len = GetClassNameW(hit, class.as_mut_ptr(), 128);
+                assert_ne!(
+                    String::from_utf16_lossy(&class[..len as usize]),
+                    "GameMateNativeSubtitleWindow"
+                );
+                println!("width={w} pixel={pixel:#x} visible, nonactivating, passthrough");
+            }
+            comp.hide();
+            ShowWindow(base, SW_HIDE);
+            drop(comp);
+            let mut presenter = Presenter::default();
+            presenter.prepare(base, true, true, true);
+            assert!(presenter.composition.is_some() && !presenter.fallback);
+            let mut st = OverlayState {
+                subtitle_enabled: true,
+                ..Default::default()
+            };
+            let mut samples = Vec::new();
+            let now = Instant::now();
+            for n in 0..30 {
+                st.dialogue = Some(DialogueSubtitle {
+                    speaker: "GameMate".into(),
+                    body: format!("电影字幕连续换句测试 {n} {}", "静态".repeat(n % 6)),
+                    expires_at: now + Duration::from_secs(5),
+                });
+                let start = Instant::now();
+                presenter.update(base, &renderer, st.frame(now), None);
+                assert!(presenter.last.is_some() && !presenter.legacy_visible);
+                samples.push(start.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            println!(
+                "desktop render+submit us median={} p95={} max={}",
+                samples[15], samples[28], samples[29]
+            );
+            for (compat, unlocked) in [(true, false), (false, true), (false, false)] {
+                st.compatibility = compat;
+                st.unlocked = unlocked;
+                presenter.update(base, &renderer, st.frame(now), None);
+                assert_eq!(presenter.legacy_visible, compat || unlocked);
+                assert!(presenter.last.is_some());
+            }
+            presenter.update(base, &renderer, None, None);
+            assert!(presenter.last.is_none());
+            presenter.prepare(base, false, false, true);
+            assert!(presenter.composition.is_none());
+            presenter.fallback = true;
+            presenter.update(base, &renderer, st.frame(now), None);
+            assert!(presenter.legacy_visible && presenter.composition.is_none());
+            presenter.reset(base);
+            windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(base);
+        }
+    }
 
     struct WindowContext {
         inner: Arc<ControllerInner>,
         app: AppHandle,
+        presenter: std::cell::RefCell<Presenter>,
         renderer: crate::subtitle_d2d::D2dSubtitleRenderer,
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn register_overlay_class() -> Vec<u16> {
+        let class_name = to_wide("GameMateNativeSubtitleWindow");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: null_mut(),
+            hIcon: null_mut(),
+            hCursor: null_mut(),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        unsafe {
+            RegisterClassExW(&wc);
+        }
+        class_name
     }
 
     pub fn spawn_window_thread(inner: Arc<ControllerInner>, app: AppHandle) {
@@ -414,28 +669,18 @@ mod win32 {
                 let Ok(renderer) = crate::subtitle_d2d::D2dSubtitleRenderer::new() else {
                     return;
                 };
-                let class_name = to_wide("GameMateNativeSubtitleWindow");
-                let wc = WNDCLASSEXW {
-                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    style: CS_HREDRAW | CS_VREDRAW,
-                    lpfnWndProc: Some(wnd_proc),
-                    cbClsExtra: 0,
-                    cbWndExtra: 0,
-                    hInstance: null_mut(),
-                    hIcon: null_mut(),
-                    hCursor: null_mut(),
-                    hbrBackground: null_mut(),
-                    lpszMenuName: null(),
-                    lpszClassName: class_name.as_ptr(),
-                    hIconSm: null_mut(),
-                };
-                RegisterClassExW(&wc);
+                let class_name = register_overlay_class();
                 let ctx = Box::into_raw(Box::new(WindowContext {
                     inner: inner.clone(),
                     app,
+                    presenter: Default::default(),
                     renderer,
                 }));
-                let ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                let ex_style = WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOOLWINDOW;
                 let hwnd = CreateWindowExW(
                     ex_style,
                     class_name.as_ptr(),
@@ -469,20 +714,63 @@ mod win32 {
             .ok();
     }
 
-    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        let ctx_ptr = unsafe { GetWindowLongPtrW(hwnd, -21 /* GWLP_USERDATA */) as *mut WindowContext };
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let ctx_ptr = unsafe {
+            GetWindowLongPtrW(hwnd, -21 /* GWLP_USERDATA */) as *mut WindowContext
+        };
         match msg {
             WM_SUBTITLE_REFRESH if !ctx_ptr.is_null() => {
+                unsafe {
+                    (&*ctx_ptr).inner.pending.store(false, Ordering::Release);
+                }
                 unsafe { refresh_window(hwnd, ctx_ptr) };
+                0
+            }
+            WM_DISPLAYCHANGE if !ctx_ptr.is_null() => {
+                unsafe {
+                    if let Ok(mut p) = (&*ctx_ptr).presenter.try_borrow_mut() {
+                        p.reset(hwnd);
+                    }
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        hwnd,
+                        WM_SUBTITLE_REFRESH,
+                        0,
+                        0,
+                    );
+                }
+                0
+            }
+            WM_TIMER if wparam == TIMER_RELEASE_ID && !ctx_ptr.is_null() => {
+                unsafe {
+                    KillTimer(hwnd, TIMER_RELEASE_ID);
+                    if let Ok(mut p) = (&*ctx_ptr).presenter.try_borrow_mut() {
+                        if p.last.is_none() && !p.keep_ready {
+                            p.composition = None;
+                        }
+                    }
+                }
                 0
             }
             WM_TIMER if wparam == TIMER_EXPIRE_ID && !ctx_ptr.is_null() => {
                 unsafe {
                     let ctx = &*ctx_ptr;
                     KillTimer(hwnd, TIMER_EXPIRE_ID);
+                    // A timer may arrive slightly early or be queued from the previous reply.
+                    if let Ok(mut p) = ctx.presenter.try_borrow_mut() {
+                        p.deadline = None;
+                    }
                     {
                         let mut st = ctx.inner.state.lock().unwrap();
-                        if st.dialogue.as_ref().is_some_and(|d| Instant::now() >= d.expires_at) {
+                        if st
+                            .dialogue
+                            .as_ref()
+                            .is_some_and(|d| Instant::now() >= d.expires_at)
+                        {
                             st.dialogue = None;
                         }
                     }
@@ -492,7 +780,11 @@ mod win32 {
             }
             WM_NCHITTEST if !ctx_ptr.is_null() => {
                 let unlocked = unsafe { (&*ctx_ptr).inner.state.lock().unwrap().unlocked };
-                if unlocked { HTCAPTION as LRESULT } else { unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) } }
+                if unlocked {
+                    HTCAPTION as LRESULT
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
             }
             WM_EXITSIZEMOVE if !ctx_ptr.is_null() => {
                 unsafe {
@@ -518,116 +810,229 @@ mod win32 {
         }
     }
 
+    #[derive(Default)]
+    struct Presenter {
+        keep_ready: bool,
+        last: Option<FrameKey>,
+        composition: Option<crate::subtitle_composition::Composition>,
+        fallback: bool,
+        legacy_visible: bool,
+        deadline: Option<Instant>,
+    }
+
+    // One bounded diagnostic entry per visible change, no spoken text, screenshots or audio.
+    fn trace(event: &str, draw_us: u128, submit_us: u128, error: i32) {
+        if cfg!(test) {
+            return;
+        }
+        use std::io::Write;
+        let Some(path) = local_file("subtitle-timing.log") else {
+            return;
+        };
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() >= 128 * 1024) {
+            let _ = std::fs::rename(&path, path.with_extension("previous.log"));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let _ = writeln!(
+                f,
+                "{} {event} draw_us={draw_us} submit_us={submit_us} error={error:#x}",
+                now.as_millis()
+            );
+        }
+    }
+
+    impl Presenter {
+        // Initialize away from the first spoken reply. Never create a device for
+        // disabled subtitles, compatibility mode or a desktop-only idle session.
+        fn prepare(&mut self, hwnd: HWND, ready: bool, enabled: bool, idle: bool) {
+            self.keep_ready = ready;
+            if !enabled {
+                self.fallback = false;
+                if idle {
+                    self.composition = None;
+                }
+            }
+            if !idle {
+                return;
+            }
+            if !ready {
+                if self.composition.is_some() {
+                    unsafe {
+                        SetTimer(hwnd, TIMER_RELEASE_ID, 45_000, None);
+                    }
+                }
+                return;
+            }
+            unsafe {
+                KillTimer(hwnd, TIMER_RELEASE_ID);
+            }
+            if self.composition.is_none() && !self.fallback {
+                let start = Instant::now();
+                match crate::subtitle_composition::Composition::new() {
+                    Ok(c) => {
+                        self.composition = Some(c);
+                        trace("ready", 0, start.elapsed().as_micros(), 0);
+                    }
+                    Err(e) => {
+                        self.fallback = true;
+                        trace("unavailable", 0, start.elapsed().as_micros(), e.code().0);
+                    }
+                }
+            }
+        }
+
+        fn reset(&mut self, hwnd: HWND) {
+            if self.legacy_visible {
+                unsafe {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+            self.legacy_visible = false;
+            self.composition = None;
+            self.last = None;
+            self.fallback = false;
+        }
+
+        fn update(
+            &mut self,
+            hwnd: HWND,
+            renderer: &crate::subtitle_d2d::D2dSubtitleRenderer,
+            key: Option<FrameKey>,
+            deadline: Option<Instant>,
+        ) {
+            // Timer and pixels are independent: an identical reply may extend its lifetime.
+            if self.deadline != deadline {
+                unsafe {
+                    KillTimer(hwnd, TIMER_EXPIRE_ID);
+                    if let Some(end) = deadline {
+                        let ms = end
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .clamp(1, 30_000) as u32;
+                        SetTimer(hwnd, TIMER_EXPIRE_ID, ms, None);
+                    }
+                }
+                self.deadline = deadline;
+            }
+            if key == self.last {
+                return;
+            }
+            let Some(frame) = key else {
+                if let Some(c) = self.composition.as_mut() {
+                    c.hide();
+                    if !self.keep_ready {
+                        unsafe {
+                            SetTimer(hwnd, TIMER_RELEASE_ID, 45_000, None);
+                        }
+                    }
+                }
+                if self.legacy_visible {
+                    unsafe {
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
+                }
+                self.legacy_visible = false;
+                self.last = None;
+                trace("hide", 0, 0, 0);
+                return;
+            };
+            unsafe {
+                KillTimer(hwnd, TIMER_RELEASE_ID);
+            }
+            let start = Instant::now();
+            let Ok(surface) = renderer.render(frame.unlocked, &frame.style, &frame.content) else {
+                self.reset(hwnd);
+                trace("render_failed", start.elapsed().as_micros(), 0, 0);
+                return;
+            };
+            let draw = start.elapsed().as_micros();
+            let submit = Instant::now();
+            let (x, y) = destination(&frame.style, surface.width, surface.height);
+            let mut error = 0;
+            if frame.compatibility {
+                self.composition = None;
+                self.fallback = false;
+            }
+            if !frame.compatibility && !frame.unlocked && !self.fallback {
+                let result = (|| -> windows::core::Result<()> {
+                    if self.composition.is_none() {
+                        self.composition = Some(crate::subtitle_composition::Composition::new()?);
+                    }
+                    self.composition.as_mut().unwrap().present(&surface, x, y)
+                })();
+                match result {
+                    Ok(()) => {
+                        if self.legacy_visible {
+                            unsafe {
+                                ShowWindow(hwnd, SW_HIDE);
+                            }
+                        }
+                        self.legacy_visible = false;
+                        self.last = Some(frame);
+                        trace("composition", draw, submit.elapsed().as_micros(), 0);
+                        return;
+                    }
+                    Err(e) => {
+                        error = e.code().0;
+                        self.composition = None;
+                        self.fallback = true;
+                    }
+                }
+            }
+            if let Some(c) = self.composition.as_mut() {
+                c.hide();
+            }
+            let ok = unsafe {
+                present_layered(hwnd, &surface, x, y, frame.unlocked, self.legacy_visible)
+            };
+            if ok {
+                self.legacy_visible = true;
+                let mode = if frame.unlocked {
+                    "drag"
+                } else if self.fallback {
+                    "fallback"
+                } else {
+                    "win32"
+                };
+                self.last = Some(frame);
+                trace(mode, draw, submit.elapsed().as_micros(), error);
+            } else {
+                self.reset(hwnd);
+                trace("win32_failed", draw, submit.elapsed().as_micros(), error);
+            }
+        }
+    }
+
     unsafe fn refresh_window(hwnd: HWND, ctx: *mut WindowContext) {
-        let (unlocked, style, content, next_expire_ms) = {
-            let ctx_ref = unsafe { &*ctx };
-            let mut st = ctx_ref.inner.state.lock().unwrap();
+        let ctx = unsafe { &*ctx };
+        let (frame, deadline, ready, enabled) = {
+            let mut st = ctx.inner.state.lock().unwrap();
             let now = Instant::now();
             if st.dialogue.as_ref().is_some_and(|d| now >= d.expires_at) {
                 st.dialogue = None;
             }
-            let content = resolve_render_content(&st, now);
-            let expire_ms = st.dialogue.as_ref().map(|d| {
-                d.expires_at.saturating_duration_since(now).as_millis().clamp(50, 30_000) as u32
-            });
-            (st.unlocked, st.style.clone(), content, expire_ms)
+            (
+                st.frame(now),
+                st.dialogue.as_ref().map(|d| d.expires_at),
+                st.keep_ready(),
+                !st.compatibility && (st.subtitle_enabled || st.lyrics_enabled),
+            )
         };
-
-        unsafe {
-            KillTimer(hwnd, TIMER_EXPIRE_ID);
-            if let Some(ms) = next_expire_ms {
-                SetTimer(hwnd, TIMER_EXPIRE_ID, ms, None);
-            }
-
-            let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let want_ex = if unlocked {
-                (cur_ex & !WS_EX_TRANSPARENT) | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            } else {
-                cur_ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-            };
-            if cur_ex != want_ex {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-            }
-        }
-
-        let Some(content) = content else {
-            unsafe { ShowWindow(hwnd, SW_HIDE) };
-            return;
-        };
-
-        unsafe {
-            let ctx_ref = &*ctx;
-            render_and_present(hwnd, &ctx_ref.renderer, unlocked, &style, &content);
+        if let Ok(mut presenter) = ctx.presenter.try_borrow_mut() {
+            presenter.prepare(hwnd, ready, enabled, frame.is_none());
+            presenter.update(hwnd, &ctx.renderer, frame, deadline);
         }
     }
 
-    unsafe fn render_and_present(
-        hwnd: HWND,
-        renderer: &crate::subtitle_d2d::D2dSubtitleRenderer,
-        unlocked: bool,
-        style: &SubtitleStylePayload,
-        content: &RenderContent,
-    ) {
-        let Ok(surface) = renderer.render(unlocked, style, content) else {
-            return;
-        };
-        let width = surface.width;
-        let height = surface.height;
-        if width <= 0 || height <= 0 {
-            return;
-        }
-        let hdc_screen = unsafe { GetDC(null_mut()) };
-        if hdc_screen.is_null() {
-            return;
-        }
-
-        let mut bits: *mut c_void = null_mut();
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [unsafe { std::mem::zeroed() }],
-        };
-        let mem_dc = unsafe { CreateCompatibleDC(hdc_screen) };
-        let hbmp = unsafe { CreateDIBSection(hdc_screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
-        if mem_dc.is_null() || hbmp.is_null() || bits.is_null() {
-            unsafe {
-                if !hbmp.is_null() { DeleteObject(hbmp); }
-                if !mem_dc.is_null() { DeleteDC(mem_dc); }
-                ReleaseDC(null_mut(), hdc_screen);
-            }
-            return;
-        }
-        let old_bmp = unsafe { SelectObject(mem_dc, hbmp) };
+    fn destination(style: &SubtitleStylePayload, width: i32, height: i32) -> (i32, i32) {
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                surface.bgra.as_ptr(),
-                bits as *mut u8,
-                surface.bgra.len(),
-            );
-        }
-
-        // Compute destination position: custom dragged pos (validated against virtual desktop) or primary bottom-center.
-        let (dst_x, dst_y) = unsafe {
             let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
             let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -645,21 +1050,94 @@ mod win32 {
                 let y = (sh - height - (style.bottom_offset as i32)).clamp(0, sh - height);
                 (x, y)
             })
+        }
+    }
+
+    unsafe fn present_layered(
+        hwnd: HWND,
+        surface: &crate::subtitle_d2d::RenderedSurface,
+        dst_x: i32,
+        dst_y: i32,
+        unlocked: bool,
+        visible: bool,
+    ) -> bool {
+        let (width, height) = (surface.width, surface.height);
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let want = if unlocked {
+                ex & !WS_EX_TRANSPARENT
+            } else {
+                ex | WS_EX_TRANSPARENT
+            };
+            if ex != want {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want as isize);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOZORDER,
+                );
+            }
+        }
+        let mut bits: *mut c_void = null_mut();
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [unsafe { std::mem::zeroed() }],
         };
+        let mem_dc = unsafe { CreateCompatibleDC(null_mut()) };
+        let hbmp =
+            unsafe { CreateDIBSection(null_mut(), &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
+        if mem_dc.is_null() || hbmp.is_null() || bits.is_null() {
+            unsafe {
+                if !hbmp.is_null() {
+                    DeleteObject(hbmp);
+                }
+                if !mem_dc.is_null() {
+                    DeleteDC(mem_dc);
+                }
+            }
+            return false;
+        }
+        let old_bmp = unsafe { SelectObject(mem_dc, hbmp) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                surface.bgra.as_ptr(),
+                bits as *mut u8,
+                surface.bgra.len(),
+            );
+        }
 
         unsafe {
             let pt_dst = POINT { x: dst_x, y: dst_y };
             let pt_src = POINT { x: 0, y: 0 };
-            let sz = SIZE { cx: width, cy: height };
+            let sz = SIZE {
+                cx: width,
+                cy: height,
+            };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
                 SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            UpdateLayeredWindow(
+            let ok = UpdateLayeredWindow(
                 hwnd,
-                hdc_screen,
+                null_mut(),
                 &pt_dst,
                 &sz,
                 mem_dc,
@@ -667,21 +1145,20 @@ mod win32 {
                 0,
                 &blend,
                 ULW_ALPHA,
-            );
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-
+            ) != 0;
             SelectObject(mem_dc, old_bmp);
             DeleteObject(hbmp);
             DeleteDC(mem_dc);
-            ReleaseDC(null_mut(), hdc_screen);
+            ok && (visible
+                || SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ) != 0)
         }
     }
 }
@@ -691,17 +1168,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subtitle_warmup_requires_enabled_game_and_modern_mode() {
+        let mut st = OverlayState::default();
+        assert!(!st.keep_ready());
+        st.game_active = true;
+        assert!(!st.keep_ready());
+        st.subtitle_enabled = true;
+        assert!(st.keep_ready());
+        st.compatibility = true;
+        assert!(!st.keep_ready());
+        st.compatibility = false;
+        st.game_active = false;
+        assert!(!st.keep_ready());
+    }
+
+    #[test]
+    fn subtitle_expiry_and_invisible_lyric_changes_dont_invalidate_pixels() {
+        let now = Instant::now();
+        let mut st = OverlayState {
+            subtitle_enabled: true,
+            lyrics_enabled: true,
+            dialogue: Some(DialogueSubtitle {
+                speaker: "test".into(),
+                body: "字幕".into(),
+                expires_at: now + Duration::from_secs(5),
+            }),
+            ..Default::default()
+        };
+        let first = st.frame(now);
+        st.lyrics.active = true;
+        st.dialogue.as_mut().unwrap().expires_at += Duration::from_secs(2);
+        for i in 0..1000 {
+            st.lyrics.current_line = i.to_string();
+            assert!(st.frame(now + Duration::from_secs(6)) == first);
+        }
+        assert_eq!(
+            st.frame(now + Duration::from_secs(7))
+                .unwrap()
+                .content
+                .main_line,
+            "999"
+        );
+        st.compatibility = true;
+        assert!(st.frame(now) != first);
+        st.compatibility = false;
+        st.style.pos_x = Some(100);
+        assert!(st.frame(now) != first);
+        st.style.pos_x = None;
+        st.style.font_size += 1.0;
+        assert!(st.frame(now) != first);
+    }
+
+    #[test]
     fn strip_performance_tags_and_clamp_virtual_desktop_pos() {
-        assert_eq!(strip_performance_tags("[叹气] 小心前面 [笑]  有埋伏"), "小心前面 有埋伏");
+        assert_eq!(
+            strip_performance_tags("[叹气] 小心前面 [笑]  有埋伏"),
+            "小心前面 有埋伏"
+        );
         // Multi-monitor virtual desktop spanning (-1920..1920, 0..1080)
-        assert_eq!(clamp_virtual_desktop_pos(-800, 900, 400, 80, -1920, 0, 3840, 1080), Some((-800, 900)));
+        assert_eq!(
+            clamp_virtual_desktop_pos(-800, 900, 400, 80, -1920, 0, 3840, 1080),
+            Some((-800, 900))
+        );
         // Horizontal center anchor keeps center_x fixed across short/long lyric width changes
-        let (left_short, _) = resolve_centered_virtual_desktop_pos(960, 900, 240, 80, 0, 0, 1920, 1080).unwrap();
-        let (left_long, _) = resolve_centered_virtual_desktop_pos(960, 900, 600, 80, 0, 0, 1920, 1080).unwrap();
+        let (left_short, _) =
+            resolve_centered_virtual_desktop_pos(960, 900, 240, 80, 0, 0, 1920, 1080).unwrap();
+        let (left_long, _) =
+            resolve_centered_virtual_desktop_pos(960, 900, 600, 80, 0, 0, 1920, 1080).unwrap();
         assert_eq!(left_short + 240 / 2, 960);
         assert_eq!(left_long + 600 / 2, 960);
         // Completely off-screen falls back to None
-        assert_eq!(clamp_virtual_desktop_pos(5000, 5000, 400, 80, 0, 0, 1920, 1080), None);
+        assert_eq!(
+            clamp_virtual_desktop_pos(5000, 5000, 400, 80, 0, 0, 1920, 1080),
+            None
+        );
     }
 
     #[test]
@@ -741,6 +1281,9 @@ mod tests {
         st.lyrics.paused = true;
         assert!(resolve_render_content(&st, now).is_none());
         st.unlocked = true;
-        assert_eq!(resolve_render_content(&st, now).unwrap().mode, RenderMode::UnlockGuide);
+        assert_eq!(
+            resolve_render_content(&st, now).unwrap().mode,
+            RenderMode::UnlockGuide
+        );
     }
 }

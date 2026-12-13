@@ -44,7 +44,7 @@ use crate::brain::web_lookup::{
 use crate::brain::wuthering::{self, Review};
 use crate::brain::{
     QaRequestError, image_mime, model_likely_text_only, read_image_search_subject,
-    run_multimodal_qa_streaming_with_tools,
+    run_qa_with_topic_context,
 };
 use crate::conversation::{ConversationMemory, ConversationScope};
 use crate::memory_suggestion;
@@ -83,6 +83,7 @@ pub struct JarvisRuntime {
     events_tx: broadcast::Sender<CoreEvent>,
     asr_session: Arc<Mutex<Option<Arc<AsrSession>>>>,
     mic_handle: Arc<Mutex<Option<MicMonitorHandle>>>,
+    mic_check: Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>,
     mic_flags: Arc<MicRuntimeFlags>,
     hotkey_state: Arc<HotkeyConfigState>,
     hotkey_handle: Arc<Mutex<Option<HotkeyMonitorHandle>>>,
@@ -112,6 +113,8 @@ pub struct JarvisRuntime {
     last_low_hp_alert_at: Arc<Mutex<Option<Instant>>>,
     /// 最近一次「活跃」时刻（用户提问 / 任何语音播报都会刷新），闲置闲聊的计时基准。
     last_activity_at: Arc<Mutex<Instant>>,
+    events: Arc<std::sync::Mutex<companion::EventWindow>>,
+    pbz: Arc<Mutex<pbz::Tracker>>,
     last_pickup_event_ms: Arc<Mutex<u64>>,
     proactive_speech_generation: Arc<AtomicU64>,
     last_pickup_announce_at: Arc<Mutex<Option<Instant>>>,
@@ -283,9 +286,14 @@ fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
 }
 
 mod background;
+mod companion;
+mod pbz;
+mod pbz_wiki;
 mod mic;
+mod mic_check;
 mod memory;
 mod qa;
+mod elden_context;
 mod speech;
 mod tools;
 mod media;
@@ -400,6 +408,7 @@ impl JarvisRuntime {
             events_tx,
             asr_session: Arc::new(Mutex::new(None)),
             mic_handle: Arc::new(Mutex::new(None)),
+            mic_check: Arc::new(Mutex::new(None)),
             mic_flags,
             hotkey_state,
             hotkey_handle: Arc::new(Mutex::new(None)),
@@ -428,6 +437,8 @@ impl JarvisRuntime {
             last_grace_alert_at: Arc::new(Mutex::new(None)),
             last_low_hp_alert_at: Arc::new(Mutex::new(None)),
             last_activity_at: Arc::new(Mutex::new(Instant::now())),
+            events: Default::default(),
+            pbz: Default::default(),
             last_pickup_event_ms: Arc::new(Mutex::new(0)),
             proactive_speech_generation: Arc::new(AtomicU64::new(0)),
             last_pickup_announce_at: Arc::new(Mutex::new(None)),
@@ -615,6 +626,7 @@ impl JarvisRuntime {
             }
             CoreCommand::StartSession => {
                 let mut session_slot = self.asr_session.lock().await;
+                if self.mic_check.lock().await.is_some() { return Err("mic_check_busy"); }
                 if session_slot.is_some() {
                     return Ok(self.state.read().await.clone());
                 }
@@ -662,6 +674,7 @@ impl JarvisRuntime {
                     session.stop();
                 }
                 self.state.write().await.running = false;
+                self.clear_game_events();
                 self.clear_frame_buffer();
                 {
                     let mut watch = self.wuwa_watch.lock().await;
@@ -979,6 +992,7 @@ impl JarvisRuntime {
                 let scope = ConversationScope::new(&guard.persona_config.tone, &guard.game_status);
                 guard.recent_qa = memory.restored_records();
                 guard.conversation_revision = memory.revision();
+                self.clear_game_events();
                 guard.conversation_archives = memory.archives();
                 guard.conversation_turns = memory.turn_count(&scope);
                 guard.memory_suggestion = None;
@@ -1425,6 +1439,17 @@ impl JarvisRuntime {
                 });
                 guard.clone()
             }
+            CoreCommand::StartMicCheck { request_id } => {
+                self.begin_mic_check(request_id).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::CancelMicCheck { request_id } => {
+                if let Some((id, cancel)) = self.mic_check.lock().await.as_ref()
+                    && id == &request_id {
+                    cancel.store(true, Ordering::Release);
+                }
+                self.state.read().await.clone()
+            }
             CoreCommand::ProbeLocalAsr => {
                 let status = crate::audio::local_asr::probe();
                 let mut guard = self.state.write().await;
@@ -1590,7 +1615,8 @@ fn proactive_voice_ready(
 ) -> bool {
     status.running
         && (matches!(&status.game_status, GameAttachStatus::Attached { game_id, display_name, .. }
-            if game_id == "elden_ring" || is_wuthering_waves(game_id) || is_wuthering_waves(display_name))
+            if game_id == "elden_ring" || game_id == "minecraft_java" || game_id == "phantom_blade_zero"
+            || is_wuthering_waves(game_id) || is_wuthering_waves(display_name))
             || (status.game_status == GameAttachStatus::NoGame
                 && foreground_wuthering_cloud_pid().is_some()))
         && status.voice_phase == VoicePhase::Listening
@@ -1720,6 +1746,7 @@ impl JarvisRuntime {
         let mut status = self.state.write().await;
         let mut memory = self.conversation.lock().await;
         memory.invalidate_live_context();
+        self.clear_game_events();
         self.update_conversation_count(&mut status, &memory);
     }
 }
@@ -1729,6 +1756,12 @@ fn is_spatial_or_local_turn(question: &str, answer: &str) -> bool {
         return true;
     }
     const SPATIAL_MARKERS: &[&str] = &[
+        "要塞",
+        "坑道",
+        "宝箱",
+        "被传送",
+        "怎么出去",
+        "方向的强敌",
         "附近",
         "前面",
         "左边",

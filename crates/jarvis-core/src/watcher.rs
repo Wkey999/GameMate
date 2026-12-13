@@ -35,6 +35,12 @@ const SUPPORTED_GAMES: &[(&str, &str, &str, &str)] = &[
         "T0 · ER-Save-Lib 只读",
     ),
     (
+        "pbz.exe",
+        "phantom_blade_zero",
+        "《影之刃零》",
+        "主存档时间与前台画面",
+    ),
+    (
         "phantombladezero.exe",
         "phantom_blade_zero",
         "《影之刃零》",
@@ -348,6 +354,8 @@ impl GameProcessWatcher {
                 .and_then(|(pid, _)| executable_path(*pid))
                 .and_then(|path| path.parent().map(PathBuf::from));
             self.steam_games = steam_games::load_libraries(roots.chain(running_steam));
+            crate::save::pbz::remember_install(self.steam_games.iter()
+                .find(|g|g.appid==4115450).map(|g|PathBuf::from(&g.directory)));
             self.library_refresh = Some(Instant::now());
         }
         let mut windows = visible_windows();
@@ -357,6 +365,18 @@ impl GameProcessWatcher {
             let Some(exe) = by_pid.get(&window.pid) else {
                 continue;
             };
+            // Java is also used by IDEs and launchers. Only a live mod heartbeat
+            // from this exact window's process can attach the game.
+            if matches!(exe.as_str(),"javaw.exe"|"java.exe") {
+                if crate::minecraft::read(window.pid).is_some() {
+                    attached.get_or_insert((window, GameAttachStatus::Attached {
+                        game_id: "minecraft_java".into(),
+                        display_name: "《我的世界》".into(),
+                        save_tier: "Java 单人世界 · 本地 Mod".into(),
+                    }));
+                }
+                continue;
+            }
             if let Some((_, game_id, display_name, save_tier)) =
                 SUPPORTED_GAMES.iter().find(|(name, ..)| *name == exe)
             {
@@ -406,6 +426,13 @@ impl GameProcessWatcher {
             let Some(game) = steam_games::identify(&self.steam_games, path) else {
                 continue;
             };
+            if game.appid==4115450 {
+                attached.get_or_insert((window, GameAttachStatus::Attached {
+                    game_id:"phantom_blade_zero".into(),display_name:"《影之刃零》".into(),
+                    save_tier:"主存档时间与前台画面".into(),
+                }));
+                continue;
+            }
             if COMPETITIVE_STEAM_APPS.contains(&game.appid) {
                 if pvp_auto_sleep {
                     snapshot.game_status = GameAttachStatus::PausedForPvp {
@@ -500,7 +527,20 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a running Steam PBZ game with a visible game window"]
+    fn live_pbz_window_and_save() {
+        let s=GameProcessWatcher::default().scan(true).unwrap();
+        assert!(matches!(s.game_status,GameAttachStatus::Attached { ref game_id, .. } if game_id=="phantom_blade_zero"));
+        let pid=s.attached_pid.unwrap();
+        assert!(visible_windows().iter().any(|w|w.pid==pid));
+        assert!(crate::save::active_save_mtime("phantom_blade_zero",&Default::default()).is_some());
+    }
+
+    #[test]
     fn detects_elden_ring_and_phantom_blade_zero() {
+        let live = classify_processes(&[(22, "PBZ.exe".into())],true);
+        assert!(matches!(live.game_status,GameAttachStatus::Attached { ref game_id, .. } if game_id=="phantom_blade_zero"));
+        assert_eq!(classify_processes(&[(18,"javaw.exe".into())],true).attached_pid,None);
         let er = classify_processes(&[(42, "EldenRing.exe".to_string())], true);
         assert_eq!(er.attached_pid, Some(42));
         assert!(matches!(

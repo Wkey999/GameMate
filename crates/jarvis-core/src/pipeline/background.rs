@@ -8,6 +8,7 @@ impl JarvisRuntime {
         }
         *started = true;
         drop(started);
+        self.spawn_pbz_companion();
 
         {
             let mut hk_guard = self.hotkey_handle.lock().await;
@@ -56,6 +57,7 @@ impl JarvisRuntime {
         tokio::spawn(async move {
             let watcher = Arc::new(std::sync::Mutex::new(GameProcessWatcher::default()));
             let mut pending_launch: Option<(u32, String, Instant)> = None;
+            let mut mc_health=crate::minecraft::HealthEdge::default();
             loop {
                 let (pvp_enabled, save_cfg, current_game_id) = {
                     let guard = runtime.state.read().await;
@@ -126,11 +128,16 @@ impl JarvisRuntime {
                         runtime.emit_diagnostics(&guard);
                     }
                     drop(guard);
+                    if !allow_save_probe && let Some((_, cancel)) = runtime.mic_check.lock().await.as_ref() {
+                        cancel.store(true, Ordering::Release);
+                    }
                     if let Some(generation) = pvp_interrupt {
                         runtime.finish_speech_interrupt(generation).await;
                     }
                     if game_changed {
                         runtime.clear_frame_buffer();
+                        *runtime.pbz.lock().await=pbz::Tracker::default();
+                        runtime.clear_game_events();
                         {
                             let mut watch = runtime.wuwa_watch.lock().await;
                             watch.off();
@@ -182,6 +189,21 @@ impl JarvisRuntime {
 
                 // Check save mtime if attached (or auto-detect on idle startup once)
                 let attached_to_elden_ring = active_gid_for_save.as_deref() == Some("elden_ring");
+                if active_gid_for_save.as_deref()==Some("minecraft_java") {
+                    let pid=*runtime.attached_pid.read().await;
+                    let frame=tokio::task::spawn_blocking(move||pid.and_then(crate::minecraft::read)).await.ok().flatten();
+                    if mc_health.update(frame.as_ref()) {
+                        let guard=runtime.state.read().await;
+                        let ready=guard.persona_config.proactive_radar_enabled && proactive_voice_ready(
+                            &guard,&runtime.mic_flags,runtime.qa_in_flight.load(Ordering::Acquire));
+                        let tone=guard.persona_config.tone.clone();
+                        drop(guard);
+                        if ready && allow_debounced(&runtime.last_low_hp_alert_at,45).await {
+                            runtime.speak_telemetry_event_line("lowhp","（单人世界生命值偏低）".into(),
+                                "我的世界 · 单人实况","生命值只剩四分之一或更低了，注意恢复。".into(),tone).await;
+                        }
+                    }
+                } else {mc_health.update(None);}
                 let probe_gid = active_gid_for_save.unwrap_or_else(|| "auto".to_string());
                 let cfg_clone = save_cfg.clone();
                 let mtime_res = tokio::task::spawn_blocking(move || {
@@ -260,9 +282,10 @@ impl JarvisRuntime {
                 }
 
                 if let (Some((tone, radar_range_m)), Some(tel)) = (radar_ctx, fresh_tel.as_ref()) {
-                    if !tel.in_combat {
+                    if !tel.in_combat && proactive_voice_ready(&*runtime.state.read().await,
+                        &runtime.mic_flags, runtime.qa_in_flight.load(Ordering::Acquire)) {
                         if let Some(threat) = tel.nearby_threats.iter().find(|th| {
-                            th.distance_m <= radar_range_m && (th.is_boss || th.max_hp >= 11000)
+                            th.hp > 0 && th.distance_m <= radar_range_m && (th.is_boss || th.max_hp >= 11000)
                         }) {
                             let now_inst = Instant::now();
                             let global_ok = {
@@ -319,7 +342,7 @@ impl JarvisRuntime {
                     let attached = matches!(guard.game_status, GameAttachStatus::Attached { .. });
                     (
                         guard.running && attached,
-                        guard.running && attached && guard.persona_config.death_tease_enabled,
+                        guard.running && attached_to_elden_ring && guard.persona_config.death_tease_enabled,
                         guard.persona_config.tone.clone(),
                         guard.persona_config.death_tease_cooldown_secs,
                     )
@@ -685,8 +708,8 @@ impl JarvisRuntime {
             *self.pending_pickup.lock().await = Some((pickup.clone(), Instant::now()));
             ("pickup", label, line)
         } else if persona.idle_banter_enabled
-            && activity.elapsed()
-                >= Duration::from_secs(persona.idle_banter_after_secs.clamp(60, 900).into())
+            && self.events.lock().is_ok_and(|mut events| events.banter_due(
+                tel, activity.elapsed(), persona.idle_banter_after_secs.into(), now_epoch_ms()))
         {
             let line = self.tease_engine.lock().await.pick_idle_banter_line(&tone);
             ("idle", "（闲置搭话）".to_owned(), line)
@@ -807,8 +830,12 @@ impl JarvisRuntime {
             self.clear_frame_buffer();
             return;
         };
+        let policy = companion::Adapter::for_capture(&status.game_status, is_wuwa);
         let fast_wuwa = watch_active && is_wuwa;
-        if !fast_wuwa && now.saturating_sub(*last_sample_at_ms) < 950 {
+        let Some(interval) = policy.sample_interval_ms(fast_wuwa) else { return };
+        if now.saturating_sub(*last_sample_at_ms) < interval
+            || self.qa_in_flight.load(Ordering::Acquire)
+            || self.mic_flags.recording.load(Ordering::Acquire) {
             return;
         }
         *last_sample_at_ms = now;
