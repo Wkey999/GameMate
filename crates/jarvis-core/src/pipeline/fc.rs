@@ -796,10 +796,34 @@ impl JarvisRuntime {
         }
         let receipt = match call {
             BuiltinCall::Shader(q) => {
+                let shader_topic = original.contains("光影")
+                    || lower.contains("shader")
+                    || self.state.read().await.recent_qa.iter().take(2).any(|turn| {
+                        let q_low = turn.question.to_ascii_lowercase();
+                        let a_low = turn.answer.to_ascii_lowercase();
+                        turn.question.contains("光影")
+                            || turn.answer.contains("光影")
+                            || q_low.contains("shader")
+                            || a_low.contains("shader")
+                    });
+                let mut core_q = q.to_lowercase();
+                for token in ["shaders", "shader", "光影", "包", "的", "化"] {
+                    core_q = core_q.replace(token, "");
+                }
+                let core_q: String = core_q.chars().filter(|c| !c.is_whitespace()).collect();
+                let q_lower = q.to_ascii_lowercase();
+                let query_matches = (!core_q.is_empty() && lower.contains(&core_q))
+                    || (!q_lower.is_empty() && lower.contains(&q_lower))
+                    || (["轻量", "低配", "不卡", "lightweight"]
+                        .iter()
+                        .any(|k| lower.contains(k))
+                        && (q.contains("轻量")
+                            || q_lower.contains("lightweight")
+                            || q_lower.contains("low")));
                 if ["不要", "不用", "别装", "别下", "怎么", "如何", "比如", "上次", "能否", "他说", "她说", "do not", "don't"].iter().any(|k| lower.contains(k))
-                    || !(original.contains("光影") || lower.contains("shader"))
+                    || !shader_topic
                     || !["装","下载","install","download"].iter().any(|k| lower.contains(k))
-                    || !(lower.contains(&q.to_lowercase()) || (original.contains("轻量") && q == "lightweight"))
+                    || !query_matches
                 { return FcDispatch::Invalid; }
                 self.propose_shader(&q, fence).await
             }
@@ -946,5 +970,68 @@ impl JarvisRuntime {
             }
         };
         if !self.fc_fence_valid(fence).await { FcDispatch::Cancelled } else { receipt }
+    }
+}
+
+#[cfg(test)]
+mod shader_gate_tests {
+    use super::*;
+
+    fn shader_call(query: &str) -> Vec<ToolCall> {
+        vec![ToolCall {
+            id: "shader-1".into(),
+            name: "install_minecraft_shader".into(),
+            arguments: serde_json::json!({ "query": query }).to_string(),
+        }]
+    }
+
+    #[tokio::test]
+    async fn shader_followup_context_and_relaxed_query_gate() {
+        let rt = JarvisRuntime::new_synthetic();
+        let state = rt.state.read().await.clone();
+        let fence = FcFence::new(&state, rt.speech_generation.load(Ordering::SeqCst));
+        let specs = builtin_tool_specs(&state.advanced_settings, false);
+
+        // No shader context -> blocked.
+        for q in ["轻量", "轻量光影", "lightweight"] {
+            let res = rt
+                .handle_fc_calls(&shader_call(q), &specs, "你装个轻量化的呗。", &fence)
+                .await;
+            assert!(matches!(res, FcDispatch::Invalid), "expected Invalid without context for {q}");
+        }
+
+        // Add recent shader Q&A within last 2 turns -> follow-up allowed.
+        rt.state.write().await.recent_qa.insert(
+            0,
+            QaEvidenceRecord {
+                id: "qa-shader".into(),
+                timestamp_ms: 1,
+                question: "我这包能加光影吗？".into(),
+                answer: "检测到 Iris + Sodium，可以加光影。".into(),
+                screenshot_thumb_path: None,
+                evidence_sources: vec![],
+                first_token_ms: 0,
+                refused: false,
+                failure: None,
+                news_references: vec![],
+                persona_tone: None,
+                latency: None,
+            },
+        );
+
+        for q in ["轻量", "轻量光影", "lightweight"] {
+            let res = rt
+                .handle_fc_calls(&shader_call(q), &specs, "你装个轻量化的呗。", &fence)
+                .await;
+            assert!(!matches!(res, FcDispatch::Invalid), "expected allowed with context for {q}");
+        }
+
+        // Negation and question forms remain blocked even with shader context.
+        for blocked in ["不要装轻量化的", "怎么装轻量化的？", "如何安装轻量光影"] {
+            let res = rt
+                .handle_fc_calls(&shader_call("轻量"), &specs, blocked, &fence)
+                .await;
+            assert!(matches!(res, FcDispatch::Invalid), "expected Invalid for {blocked}");
+        }
     }
 }

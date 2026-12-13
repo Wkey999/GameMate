@@ -33,7 +33,7 @@ pub(super) fn add_reads(specs: &mut Vec<ToolSpec>, web: bool, game: &GameAttachS
         ("read_game_state", "刷新当前单机游戏实况。", false),
         (
             "capture_game_screen",
-            "仅在需要核对游戏可见信息时观察当前前台游戏。",
+            "当玩家用“这把/这个/眼前”等指示词询问游戏内装备、面板或画面且本轮未附带截图时，优先调用本工具观察当前前台游戏，不要先反问玩家报名字。",
             false,
         ),
         (
@@ -974,5 +974,24 @@ mod tests {
             .await;
         assert!(matches!(result, Some(Err(_))));
         assert_eq!(model.request_count(), 4);
+    }
+    #[test]
+    fn capture_game_screen_spec_prioritizes_observation_over_asking_name() {
+        let mut specs = Vec::new();
+        add_reads(
+            &mut specs,
+            true,
+            &GameAttachStatus::Attached {
+                game_id: "phantom_blade".into(),
+                display_name: "影之刃零".into(),
+                save_tier: String::new(),
+            },
+        );
+        let capture = specs
+            .iter()
+            .find(|s| s.name == "capture_game_screen")
+            .expect("capture_game_screen should be exposed when attached");
+        assert!(capture.description.contains("优先调用本工具观察当前前台游戏"));
+        assert!(capture.description.contains("不要先反问玩家报名字"));
     }
 }

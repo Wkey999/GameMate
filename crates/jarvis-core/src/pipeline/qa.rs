@@ -780,6 +780,10 @@ pub(super) fn has_visual_cue(question: &str) -> bool {
         "帮我看",
         "看一下",
         "看下",
+        "看一眼",
+        "看一看",
+        "你看看",
+        "你自己看",
         "这是啥",
         "这是什么",
         "这个是什么",
@@ -1511,6 +1515,7 @@ pub(super) fn asks_about_game_context(question: &str) -> bool {
             "这只怪",
             "这条龙",
             "这把",
+            "这一把",
             "掉落",
             "在哪刷",
             "怎么刷",
@@ -4242,5 +4247,22 @@ mod streaming_turn_tests {
             assert_eq!(persisted[0].answer, answer);
         }
         std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn demonstrative_visual_and_game_context_cues_match_without_false_positives() {
+        assert!(asks_about_game_context("那这一把刀怎么样?"));
+        for q in [
+            "这一把刀你自己看一眼呢。",
+            "帮我看一看",
+            "你看看这是什么",
+            "你自己看呢",
+        ] {
+            assert!(has_visual_cue(q), "{q}");
+        }
+        for negative in ["今天天气怎么样", "联网查一下", "帮我播放"] {
+            assert!(!has_visual_cue(negative), "{negative}");
+            assert!(!asks_about_game_context(negative), "{negative}");
+        }
     }
 }

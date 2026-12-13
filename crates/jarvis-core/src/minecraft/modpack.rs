@@ -200,11 +200,123 @@ fn instance(p: &Path) -> bool {
             .iter()
             .any(|s| safe(&p.join(s))))
 }
-fn discover(s: &mut Scan, manual: Option<&str>, app: &Path) -> Result<PathBuf, &'static str> {
+fn has_mods(p: &Path) -> bool {
+    let mods = p.join("mods");
+    safe(&mods) && mods.is_dir()
+}
+fn isolated_instance(p: &Path) -> bool {
+    safe(p)
+        && p.is_dir()
+        && ["mods", "options.txt", "shaderpacks"]
+            .iter()
+            .any(|s| safe(&p.join(s)))
+}
+fn parse_hmcl_game_dirs(raw: &str) -> Vec<PathBuf> {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return vec![];
+    };
+    let Some(configs) = v.get("configurations").and_then(|c| c.as_object()) else {
+        return vec![];
+    };
+    configs
+        .values()
+        .filter_map(|cfg| cfg.get("gameDir").and_then(|d| d.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+fn parse_pcl_launch_folders(raw: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in raw.split('|') {
+        let path_str = entry
+            .split_once('>')
+            .map(|(_, p)| p)
+            .unwrap_or(entry)
+            .trim()
+            .trim_end_matches(['\\', '/']);
+        if path_str.is_empty() {
+            continue;
+        }
+        let p = PathBuf::from(path_str);
+        out.push(p.join(".minecraft"));
+        out.push(p);
+    }
+    out
+}
+#[cfg(windows)]
+fn read_pcl_launch_folders() -> Option<String> {
+    use windows::{
+        Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
+        core::PCWSTR,
+    };
+    let subkey: Vec<u16> = "Software\\PCL\0".encode_utf16().collect();
+    let value: Vec<u16> = "LaunchFolders\0".encode_utf16().collect();
+    let mut size: u32 = 0;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if status.0 != 0 || size < 2 || size > 64 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.0 != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+#[cfg(not(windows))]
+fn read_pcl_launch_folders() -> Option<String> {
+    None
+}
+fn expand_versions(s: &mut Scan, root: &Path) -> Vec<PathBuf> {
+    if has_mods(root) {
+        return vec![];
+    }
+    s.list(&root.join("versions"))
+        .into_iter()
+        .take(256)
+        .filter(|p| isolated_instance(p))
+        .collect()
+}
+fn discover_with_env(
+    s: &mut Scan,
+    manual: Option<&str>,
+    app: &Path,
+    user_profile: Option<&Path>,
+    local_app: Option<&Path>,
+    pcl_folders: Option<&str>,
+) -> Result<PathBuf, &'static str> {
     if let Some(dir) = manual {
-        return instance(Path::new(dir))
-            .then(|| PathBuf::from(dir))
-            .ok_or("手选目录无效或含链接，请选择含 mods 或 options.txt 的实例目录。");
+        let p = PathBuf::from(dir);
+        if !instance(&p) {
+            return Err("手选目录无效或含链接，请选择含 mods 或 options.txt 的实例目录。");
+        }
+        let expanded = expand_versions(s, &p);
+        return Ok(expanded
+            .into_iter()
+            .max_by_key(|v| (has_mods(v), modified(v)))
+            .unwrap_or(p));
     }
     let mut roots = vec![app.join(".minecraft")];
     for base in [
@@ -220,22 +332,68 @@ fn discover(s: &mut Scan, manual: Option<&str>, app: &Path) -> Result<PathBuf, &
             }
         }));
     }
+    if let Some(up) = user_profile {
+        roots.extend(
+            s.list(&up.join("curseforge/minecraft/Instances"))
+                .into_iter()
+                .take(256),
+        );
+        let hmcl_user = up.join(".hmcl/hmcl.json");
+        let raw = s.text(&hmcl_user);
+        if !raw.is_empty() {
+            roots.extend(parse_hmcl_game_dirs(&raw));
+        }
+    }
+    if let Some(la) = local_app {
+        roots.push(la.join("Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/.minecraft"));
+    }
+    let hmcl_app = app.join(".hmcl/hmcl.json");
+    let raw = s.text(&hmcl_app);
+    if !raw.is_empty() {
+        roots.extend(parse_hmcl_game_dirs(&raw));
+    }
+    if let Some(pcl) = pcl_folders {
+        roots.extend(parse_pcl_launch_folders(pcl));
+    }
+    let mut expanded = Vec::new();
+    for r in &roots {
+        expanded.extend(expand_versions(s, r));
+    }
+    roots.extend(expanded);
     roots
         .into_iter()
         .filter(|p| instance(p))
-        .max_by_key(|p| modified(p))
+        .max_by_key(|p| (has_mods(p), modified(p)))
         .ok_or("未发现 Minecraft Java 实例，请手选实例目录。")
 }
 pub(crate) fn scan(manual: Option<&str>) -> Pack {
     let app = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_default();
-    scan_at(manual, &app)
+    let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let local_app = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let pcl_folders = read_pcl_launch_folders();
+    scan_with_env(
+        manual,
+        &app,
+        user_profile.as_deref(),
+        local_app.as_deref(),
+        pcl_folders.as_deref(),
+    )
 }
 fn scan_at(manual: Option<&str>, app: &Path) -> Pack {
+    scan_with_env(manual, app, None, None, None)
+}
+fn scan_with_env(
+    manual: Option<&str>,
+    app: &Path,
+    user_profile: Option<&Path>,
+    local_app: Option<&Path>,
+    pcl_folders: Option<&str>,
+) -> Pack {
     let mut s = Scan::default();
     let mut pack = Pack::default();
-    let root = match discover(&mut s, manual, app) {
+    let root = match discover_with_env(&mut s, manual, app, user_profile, local_app, pcl_folders) {
         Ok(p) => p,
         Err(e) => {
             pack.info.notice = e.into();
@@ -326,21 +484,43 @@ fn scan_at(manual: Option<&str>, app: &Path) -> Pack {
             UNKNOWN
         })
         .into();
-    info.engine = ["iris", "oculus", "optifine", "sodium", "embeddium"]
-        .into_iter()
-        .filter(|n| names.contains(*n))
-        .collect::<Vec<_>>()
-        .join(" + ");
+    let has_iris = names.iter().any(|n| {
+        !n.contains("compat")
+            && !n.contains("flywheel")
+            && (n == "iris"
+                || n.starts_with("irisshaders")
+                || n.starts_with("iris-shaders")
+                || n.starts_with("iris_shaders"))
+    });
+    let has_oculus = names.iter().any(|n| {
+        !n.contains("compat")
+            && (n == "oculus" || n.starts_with("oculus-") || n.starts_with("oculus_"))
+    });
+    let has_optifine = names.iter().any(|n| n.starts_with("optifine"));
+    let has_sodium = names
+        .iter()
+        .any(|n| n == "sodium" || n.starts_with("sodium-") || n.starts_with("sodium_"));
+    let has_embeddium = names
+        .iter()
+        .any(|n| n == "embeddium" || n.starts_with("embeddium-") || n.starts_with("embeddium_"));
+    info.engine = [
+        (has_iris, "iris"),
+        (has_oculus, "oculus"),
+        (has_optifine, "optifine"),
+        (has_sodium, "sodium"),
+        (has_embeddium, "embeddium"),
+    ]
+    .into_iter()
+    .filter_map(|(ok, label)| ok.then_some(label))
+    .collect::<Vec<_>>()
+    .join(" + ");
     if info.engine.is_empty() {
         info.engine = "未检测到".into()
-    } else if !["iris", "oculus", "optifine"]
-        .iter()
-        .any(|name| names.contains(*name))
-    {
+    } else if !(has_iris || has_oculus || has_optifine) {
         info.engine.push_str("（仅性能组件，未检测到光影引擎）");
-    } else if names.contains("iris") && !names.contains("sodium") {
+    } else if has_iris && !has_sodium {
         info.engine.push_str("（未检测到 Sodium）");
-    } else if names.contains("oculus") && !names.contains("embeddium") {
+    } else if has_oculus && !has_embeddium {
         info.engine.push_str("（未检测到 Embeddium）");
     }
     pack.shaders = s

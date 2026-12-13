@@ -193,3 +193,51 @@ fn reject_deep_snbt_and_large_file() {
     );
     assert!(quests::parse(&"[".repeat(100)).is_none())
 }
+#[test]
+fn discovers_pcl_hmcl_isolated_versions_and_distinguishes_shader_engines() {
+    let t = Temp::new();
+    let pcl_root = t.0.join("pcl_root");
+    let pcl_ver = pcl_root.join(".minecraft/versions/1.20.1-Iris");
+    t.write("pcl_root/.minecraft/options.txt", "");
+    t.write("pcl_root/.minecraft/versions/1.20.1-Iris/mods/irisshaders-1.7.0.jar", "");
+    t.write("pcl_root/.minecraft/versions/1.20.1-Iris/mods/sodium-fabric-0.5.8.jar", "");
+    let pcl_raw = format!("默认>{}|其他>{}", pcl_root.display(), t.0.join("missing_pcl").display());
+    let parsed_pcl = parse_pcl_launch_folders(&pcl_raw);
+    assert!(parsed_pcl.contains(&pcl_root.join(".minecraft")));
+    assert!(parsed_pcl.contains(&pcl_root));
+
+    let hmcl_dir = t.0.join("hmcl_pack");
+    t.write("hmcl_pack/mods/OptiFine-HD-U-I6.jar", "");
+    let hmcl_json = serde_json::json!({
+        "configurations": {
+            "Default": { "gameDir": hmcl_dir },
+            "Empty": { "gameDir": "   " }
+        }
+    })
+    .to_string();
+    assert_eq!(parse_hmcl_game_dirs(&hmcl_json), vec![hmcl_dir.clone()]);
+    t.write(".hmcl/hmcl.json", &hmcl_json);
+
+    // Auto discovery with PCL LaunchFolders picks version-isolated Iris + Sodium or HMCL pack;
+    // manual selection on outer .minecraft expands versions/ to the mod-containing isolated instance.
+    let manual_expanded = scan_with_env(
+        pcl_root.join(".minecraft").to_str(),
+        &t.0,
+        None,
+        None,
+        Some(&pcl_raw),
+    );
+    assert_eq!(Path::new(&manual_expanded.info.directory), pcl_ver);
+    assert_eq!(manual_expanded.info.engine, "iris + sodium");
+
+    let hmcl_pack = scan_at(hmcl_dir.to_str(), &t.0);
+    assert_eq!(hmcl_pack.info.engine, "optifine");
+
+    // iris-flywheel-compat must NOT be misidentified as the Iris shader engine.
+    let compat = Temp::new();
+    compat.write("mods/iris-flywheel-compat-1.20.1-0.2.5.jar", "");
+    compat.write("mods/embeddium-0.3.19.jar", "");
+    let compat_pack = compat.scan();
+    assert!(compat_pack.info.engine.contains("仅性能组件"));
+    assert!(!compat_pack.info.engine.contains("iris"));
+}

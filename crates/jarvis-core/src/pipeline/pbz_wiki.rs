@@ -324,9 +324,14 @@ pub(super) fn gear_scene(q: &str) -> bool {
             "我装的",
             "我现在用",
             "这把刀",
+            "这一把刀",
             "这把武器",
+            "这一把武器",
+            "这把剑",
+            "这一把剑",
             "我手上",
             "我这把",
+            "我这一把",
             "我现在拿",
             "这件饰品",
             "我刚拿的",
@@ -1112,5 +1117,23 @@ mod tests {
         );
         assert!(hud_tip(&[("双蛇夫人：白赤练".into(), 50)], "这个boss怎么打").is_some());
         assert!(hud_tip(&[("未知白赤练".into(), 50)], "这个boss怎么打").is_none());
+    }
+    #[test]
+    fn pbz_demonstrative_gear_variants_match_scene_without_false_positives() {
+        assert!(gear_scene("那这一把刀怎么样?"));
+        assert!(super::super::companion::Adapter::PhantomBlade.scene("那这一把刀怎么样?"));
+        for q in [
+            "这一把武器怎么样",
+            "这把剑强吗",
+            "这一把剑怎么用",
+            "我这一把怎么样",
+        ] {
+            assert!(gear_scene(q), "{q}");
+            assert!(super::super::companion::Adapter::PhantomBlade.scene(q), "{q}");
+        }
+        for negative in ["今天吃什么好", "联网查一下", "帮我播放"] {
+            assert!(!gear_scene(negative), "{negative}");
+            assert!(!super::super::companion::Adapter::PhantomBlade.scene(negative), "{negative}");
+        }
     }
 }
