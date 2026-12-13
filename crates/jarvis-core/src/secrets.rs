@@ -186,6 +186,9 @@ pub fn load_persisted_state() -> PersistedConfig {
     cfg
 }
 
+mod settings_commit;
+pub(crate) use settings_commit::commit_settings;
+
 pub fn save_config(
     audio: &AudioConfig,
     persona: &PersonaConfig,
@@ -311,7 +314,7 @@ pub fn save_api_key_for_base_url_dpapi(base_url: &str, secret: &str) -> Result<(
     fs::create_dir_all(&dir).map_err(|e| format!("create config dir failed: {e}"))?;
     let encrypted = dpapi_encrypt_bytes(trimmed.as_bytes())?;
     let path = llm_provider_key_file_path(base_url)?;
-    fs::write(&path, encrypted).map_err(|e| format!("write {} failed: {e}", path.display()))?;
+    replace_file(&path, &encrypted).map_err(|e| format!("write {} failed: {e}", path.display()))?;
     Ok(())
 }
 
@@ -460,7 +463,7 @@ pub fn save_tts_api_key_for_provider_dpapi(provider: &str, secret: &str) -> Resu
     fs::create_dir_all(&dir).map_err(|e| format!("create config dir failed: {e}"))?;
     let encrypted = dpapi_encrypt_bytes(trimmed.as_bytes())?;
     let path = tts_provider_key_file_path(provider)?;
-    fs::write(&path, encrypted)
+    replace_file(&path, &encrypted)
         .map_err(|e| format!("write {} failed: {e}", path.display()))?;
     if uses_legacy_tts_key(provider) {
         if let Ok(legacy) = tts_api_key_file_path() {

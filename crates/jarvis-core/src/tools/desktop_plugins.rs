@@ -32,6 +32,8 @@ impl Default for DesktopPluginsConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopPluginDetection {
+    #[serde(default)]
+    pub process_running: bool,
     pub id: String,
     pub name: String,
     pub available: bool,
@@ -139,21 +141,31 @@ fn winget_command() -> Command {
 
 /// winget 一键安装：白名单校验 → 逐包 `winget install --exact`（180 秒单包上限，
 /// 已安装/无需升级均视为成功），返回人话结果说明。
-pub fn install_desktop_plugin_via_winget(plugin_id: &str) -> Result<String, String> {
+pub fn install_desktop_plugin_via_winget(plugin_id: &str, stage: impl Fn(&str)) -> Result<String, String> {
     let packages = winget_packages_for_plugin(plugin_id)
         .ok_or_else(|| "未知的插件，无法提供一键安装。".to_owned())?;
-    let probe = winget_command()
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| WINGET_UNAVAILABLE_HINT.to_owned())?;
-    if !probe.status.success() {
-        return Err(WINGET_UNAVAILABLE_HINT.to_owned());
+    stage("winget");
+    let mut probe = winget_command().arg("--version")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|_| WINGET_UNAVAILABLE_HINT.to_owned())?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match probe.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                let _ = probe.kill();
+                let _ = probe.wait();
+                return Err("检查 WinGet 超过 8 秒".into());
+            }
+            _ => return Err(WINGET_UNAVAILABLE_HINT.into()),
+        }
     }
 
     let mut installed = Vec::new();
     let mut already = Vec::new();
     for pkg in packages {
+        stage(pkg);
         let mut child = winget_command()
             .args([
                 "install",
@@ -497,7 +509,7 @@ mod uninstall {
                             && local_unlinked(&file)
                             && file.is_file()
                         {
-                            row.available = true;
+                            row.available = id != "pot";
                             row.path = Some(file.to_string_lossy().into_owned());
                         }
                     }
@@ -542,7 +554,14 @@ pub fn detect_desktop_plugins(pot_port: u16) -> Vec<DesktopPluginDetection> {
     }
     let results = detect_desktop_plugins_in_dirs(&common_dirs, pot_port, probe_pot_loopback);
     #[cfg(windows)]
-    let results = uninstall::probe(results);
+    let results = {
+        let mut rows = uninstall::probe(results);
+        if let Some(pot) = rows.iter_mut().find(|r| r.id == "pot" && !r.available) {
+            pot.process_running = crate::watcher::enumerate_processes().iter()
+                .any(|(_, name)| name.eq_ignore_ascii_case("pot.exe"));
+        }
+        rows
+    };
     results
 }
 
@@ -581,6 +600,7 @@ pub(crate) fn detect_desktop_plugins_in_dirs(
             DesktopPluginDetection {
                 id: id.into(),
                 name: name.into(),
+                process_running: false,
                 available: found.is_some(),
                 path: found,
             }
@@ -589,10 +609,11 @@ pub(crate) fn detect_desktop_plugins_in_dirs(
 
     let pot_exe = find_exe_in_dirs("pot.exe", dirs)
         .or_else(|| find_exe_in_winget_packages_dirs("pot.exe", &["pot"], dirs));
-    let pot_running = pot_exe.is_some() || pot_probe(pot_port);
+    let pot_running = pot_probe(pot_port);
     out.push(DesktopPluginDetection {
         id: "pot".into(),
         name: "Pot".into(),
+        process_running: false,
         available: pot_running,
         path: pot_exe
             .map(|p| p.to_string_lossy().into_owned())
@@ -1135,7 +1156,7 @@ pub async fn execute_pot_translate(text: &str, pot_port: u16) -> String {
         return "Pot 本地端口配置无效。".into();
     }
     let url = format!("http://127.0.0.1:{pot_port}/");
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(3)).build() else {
+    let Ok(client) = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(3)).build() else {
         return "无法初始化 Pot 翻译请求。".into();
     };
     let Ok(resp) = client.post(&url).body(trimmed.to_owned()).send().await else {
@@ -1270,6 +1291,20 @@ mod tests {
         assert!(validate_video_download_target("file:///C:/Windows/win.ini").is_err());
         assert!(validate_video_download_target("https://example.com/evil").is_err());
         assert!(validate_video_download_target("https://www.bilibili.com/video/BV1xx;calc").is_err());
+    }
+
+    #[test]
+    fn pot_executable_does_not_imply_service_readiness() {
+        let dir = std::env::temp_dir().join(format!("gm-pot-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("pot.exe"), b"").unwrap();
+        let rows = detect_desktop_plugins_in_dirs(std::slice::from_ref(&dir), 60999, |port| {
+            assert_eq!(port, 60999);
+            false
+        });
+        let pot = rows.iter().find(|r| r.id == "pot").unwrap();
+        assert!(pot.path.is_some() && !pot.available);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

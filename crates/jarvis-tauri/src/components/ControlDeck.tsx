@@ -48,7 +48,7 @@ import {
   ModelsAndVoicePanel,
   SafetySettingsPanel,
   SubtitleSettingsPanel,
-  type SaveSettingsHandler,
+  type SaveSettingsHandler, type LeaveGuard, type ModelTarget,
 } from './SettingsPanels';
 
 const DECK_TABS = [
@@ -155,7 +155,8 @@ interface ControlDeckProps {
   onPreviewVoice?: () => void;
   onAskQuestion: (question: string, imageBase64?: string) => Promise<boolean>;
   onHideToTray: () => void;
-  onAudioChange: (next: AudioConfig) => void;
+  onWeatherCity: (city: string) => Promise<boolean>;
+  onAudioChange: (next: AudioConfig) => Promise<boolean>;
   onPersonaChange: (next: PersonaConfig) => void;
   onSaveCustomCompanion: (name: string, voiceId: string, artwork: CompanionArtwork) => Promise<void>;
   onProbeLocalAsr: () => Promise<void>;
@@ -295,7 +296,7 @@ export function ControlDeck({
   onPreviewVoice,
   onAskQuestion,
   onHideToTray,
-  onAudioChange,
+  onAudioChange, onWeatherCity,
   onPersonaChange,
   onSaveCustomCompanion,
   onProbeLocalAsr,
@@ -310,7 +311,14 @@ export function ControlDeck({
   onOpenModPackage,
 }: ControlDeckProps) {
   // gm_tab 查询参数用于回归截图直接打开指定页，运行时仍从主台开始。
-  const [activeTab, setActiveTab] = useState<DeckTab>(() => {
+  const leaveGuard = useRef<LeaveGuard | null>(null);
+  const [target, setTarget] = useState<ModelTarget>('chat');
+  function setActiveTab(next: DeckTab, destination: ModelTarget = 'chat') {
+    const leave = () => { setTarget(destination); changeTab(next); };
+    if (leaveGuard.current) leaveGuard.current(leave);
+    else leave();
+  }
+  const [activeTab, changeTab] = useState<DeckTab>(() => {
     const tab = new URLSearchParams(window.location.search).get('gm_tab');
     // gm_tab=setup 是旧回归参数，映射到合并后的「启动准备」。
     const normalized = tab === 'setup' ? 'readiness' : tab;
@@ -405,6 +413,20 @@ export function ControlDeck({
     return () => { active = false; };
   }, [isBrowserPreview]);
 
+  const expiry = status.pending_tool_approval?.expires_at_ms;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!expiry) return;
+    let timer: number;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current < expiry) timer = window.setTimeout(tick, Math.min(1000, expiry - current));
+    };
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [expiry]);
+  const remaining = expiry ? Math.max(0, Math.ceil((expiry - Math.max(now, Date.now())) / 1000)) : 0;
   const phaseMeta = formatVoicePhase(status.voice_phase, status.running);
   const gameSummary = summarizeGameStatus(status.game_status);
   const noGame = status.game_status === 'no_game';
@@ -455,6 +477,30 @@ export function ControlDeck({
           : globalTtsVoice);
   const activeMimoReady = (status.mimo_master_personas ?? []).includes(status.persona_config.tone);
   const asrState = localAsrKind(status.local_asr?.state);
+  const [check, setCheck] = useState('');
+  const api = status.advanced_settings.api;
+  const tone = status.persona_config.tone;
+  const voice = activeTtsProvider === 'bailian-tts' ? api.bailian_voice_ids?.[tone]
+    : activeCustom?.fish_voice_id ?? effectiveVoiceForBadge;
+  const overrides = activeCustom || api.character_voice_providers?.[tone] || activeCharVoiceOverride;
+  const tts = status.last_tts_notice ? '查看提示' : activeTtsProvider === 'local-sapi' ? '系统语音'
+    : activeTtsProvider === 'edge-tts' ? '需联网'
+    : activeTtsProvider === 'bailian-tts' ? (activeBailianReady ? '已配置' : '待配置')
+    : status.effective_voice_key_ready !== undefined ? (status.effective_voice_key_ready ? '已配 Key' : '缺 Key')
+    : activeTtsProvider !== api.tts_provider ? '待试听'
+    : api.tts_api_key_configured ? '已配 Key' : '缺 Key';
+  const mic = ({ unavailable: '不可用', silent: '无声', weak: '弱音', noise: '噪声',
+    timeout: '超时', passed: '通过', cloud_skipped: '通过', missing_model: '通过',
+    asr_failed: '通过', mismatch: '通过' } as Record<string, string>)[check] || (status.running ? '已启动' : '未试麦');
+  const asr = api.asr_mode === 'cloud_only' ? (api.asr_api_key_configured ? '云端未测' : '云端缺 Key')
+    : check === 'missing_model' ? '缺本地模型' : check === 'asr_failed' ? '识别失败' : check === 'mismatch' ? '试麦词不符'
+    : asrState === 'ready' ? (check === 'passed' ? '本机通过' : '本地就绪')
+    : api.asr_mode === 'cloud_light_fallback' && api.asr_api_key_configured ? '云端未测' : '未就绪';
+  const audio = status.audio_config;
+  const firstLine = audio.mode === 'push_to_talk' ? `按住 ${audio.ptt_hotkey || 'F8'} 说「你好」，说完松开。`
+    : audio.mode === 'wake_name_only' || (status.coop_voice_active && audio.auto_protect_coop_voice)
+      ? `请说「${audio.wake_name.trim() || '搭档名字'}，你好」。` : '直接说「你好」，说完稍停。';
+
   // 只有真正的组件故障才挂徽章：「模型还没下」是设计内的一步，不是故障；
   // 首次进入也不该常驻黄标，改用顶部可关闭提示条。
   const setupNeedsAttention =
@@ -699,11 +745,12 @@ export function ControlDeck({
         ) : null}
 
         {status.pending_tool_approval && (
-          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'mcp_tool' ? 'MCP 工具等待确认（120 秒内有效）' : status.pending_tool_approval.kind === 'musicdl_install' ? '安装 musicdl（120 秒内有效）' : status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认（120 秒内有效）' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认（120 秒内有效）' : 'Agent 委派等待确认（120 秒内有效）'}
-            description={status.pending_tool_approval.kind === 'mcp_tool' ? `${status.pending_tool_approval.task_preview}。确认后调用一次；可以说「确认执行」或「取消」。` : status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl_install' ? '允许后会在后台运行 Python pip 安装。完成后可在系统动态查看结果。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件，不覆盖已有文件；' : ''}可以说「确认执行」或「取消」。`}
+          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'mcp_tool' ? 'MCP 工具等待确认' : status.pending_tool_approval.kind === 'musicdl_install' ? '安装 musicdl' : status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认' : 'Agent 委派等待确认'}
+            description={!remaining ? '本次授权已过期，若仍需执行，请重新发起请求。' : status.pending_tool_approval.kind === 'mcp_tool' ? `${status.pending_tool_approval.task_preview}。确认后调用一次；可以说「确认执行」或「取消」。` : status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl_install' ? '允许后会在后台运行 Python pip 安装。完成后可在系统动态查看结果。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件，不覆盖已有文件；' : ''}可以说「确认执行」或「取消」。`}
             collapsible={false}
             endContent={<HStack gap={2}>
-              <Button label="允许这次" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
+              <Text size="sm">{expiry && new Date(expiry).toLocaleTimeString()} · {remaining ? `剩余 ${remaining} 秒` : '已过期'}</Text>
+              <Button label="允许这次" size="sm" isDisabled={!remaining} clickAction={() => !expiry || Date.now() >= expiry ? Promise.resolve() : onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: true } }).then(() => {})} />
               <Button label="这次不行" size="sm" clickAction={() => onAgentCommand({ cmd: 'resolve_tool_approval', payload: { task_id: status.pending_tool_approval!.task_id, accept: false } }).then(() => {})} />
             </HStack>}>
             {status.pending_tool_approval.kind === 'desktop_save' && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 260, overflowY: 'auto' }}>{status.pending_tool_approval.markdown_preview ?? status.pending_tool_approval.task_preview}</pre>}
@@ -723,7 +770,7 @@ export function ControlDeck({
 
         <div key={activeTab} className={`gm-pane-body ${activeTab === 'home' ? 'is-fixed' : ''}`}>
           {activeTab === 'readiness' && (
-            <PreFlight
+            <PreFlight onCheckResult={setCheck}
               status={status}
               chat={preparationChat}
               isDesktop={!isBrowserPreview}
@@ -810,14 +857,7 @@ export function ControlDeck({
                       label="个性化设置"
                       onClick={() => setPersonalizationOpen(true)}
                     />
-                    {!status.advanced_settings.api.api_key_configured && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        label="先配 API Key"
-                        onClick={() => setActiveTab('models')}
-                      />
-                    )}
+                    <Button size="sm" label="检查与修复" onClick={() => setActiveTab('readiness')} />
                     <Button
                       variant="ghost"
                       size="sm"
@@ -826,6 +866,8 @@ export function ControlDeck({
                     />
                   </HStack>
                 </HStack>
+                <Text size="sm" role="status">麦克风 · {mic}　识别 · {asr}　对话 · {api.api_key_configured ? '已配 Key' : '缺 Key，仅本地功能'}　播报 · {tts}</Text>
+                {status.running && evidenceFeed.length > 0 && <Text size="sm">　·　{firstLine}</Text>}
                 {trayNotice && (
                   <Text type="supporting" size="xsm">
                     {trayNotice}
@@ -921,7 +963,7 @@ export function ControlDeck({
                         <VStack gap={0}>
                           <Text weight="semibold" color="inherit">{activeCharacter.name}</Text>
                           <Text type="supporting" size="xsm" color="inherit">
-                            {formatTtsBadgeLabel(
+                            {status.effective_voice || formatTtsBadgeLabel(
                               activeTtsProvider,
                               activeCustom?.fish_voice_id ?? effectiveVoiceForBadge,
                               activeMimoReady,
@@ -953,7 +995,7 @@ export function ControlDeck({
                           variant="ghost"
                           size="sm"
                           label="音色设置"
-                          onClick={() => setActiveTab('models')}
+                          onClick={() => setActiveTab('models', 'tts')}
                         />
                         <Button
                           variant="ghost"
@@ -992,12 +1034,6 @@ export function ControlDeck({
                         <SegmentedControlItem value="push_to_talk" label="按键" />
                       </SegmentedControl>
 
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        label="个性化设置"
-                        onClick={() => setPersonalizationOpen(true)}
-                      />
                     </VStack>
                   </div>
                 </Card>
@@ -1087,8 +1123,8 @@ export function ControlDeck({
                         >
                           <EmptyState
                             isCompact
-                            title={`${activeCharacter.name} 正在待命`}
-                            description={noGame
+                            title={status.running ? '语音伴随已启动' : '搭档正在待命'}
+                            description={status.running ? firstLine : noGame
                               ? '启动语音伴随后可以直接聊，也可以在下方发文字。'
                               : '点击左侧“启动语音伴随”后直接开口，或在下方输入问题测试截屏识图 + 语音播报。'}
                           />
@@ -1262,7 +1298,9 @@ export function ControlDeck({
           )}
 
           {activeTab === 'models' && (
-            <ModelsAndVoicePanel
+            <ModelsAndVoicePanel target={target} leaveGuard={leaveGuard}
+              onPreview={onPreviewVoice ?? onTestDeathTease}
+              voiceSummary={`当前生效 · ${status.effective_voice || [activeTtsProvider, voice || '自动选声'].join(' · ')} · ${overrides ? '搭档专属覆盖' : '全局设置'} · ${tts}`}
               onOpenExtensions={() => setActiveTab('extensions')}
               status={status}
               bailianSetupPersona={bailianSetupPersona}
@@ -1272,7 +1310,7 @@ export function ControlDeck({
               onGoToCompanion={() => setActiveTab('home')}
               onConfigureBailian={async (key, voiceMap, persona) => {
                 const saved = await onConfigureBailian(key, voiceMap, persona);
-                if (saved && persona) setActiveTab('roster');
+                if (saved && persona) changeTab('roster');
                 return saved;
               }}
               onSavePlayerPreferences={onSavePlayerPreferences}
@@ -1280,7 +1318,7 @@ export function ControlDeck({
             />
           )}
 
-          {activeTab === 'extensions' && <ExtensionsPanel status={status} onSaveSettings={onSaveSettings} onMediaCommand={onMediaCommand} onAgentCommand={onAgentCommand} onMcpCommand={onMcpCommand} />}
+          {activeTab === 'extensions' && <ExtensionsPanel onSongs={() => setActiveTab('models', 'songs')} status={status} onSaveSettings={onSaveSettings} onMediaCommand={onMediaCommand} onAgentCommand={onAgentCommand} onMcpCommand={onMcpCommand} />}
           {activeTab === 'subtitle' && (
             <SubtitleSettingsPanel
               subtitleEnabled={subtitleEnabled}
@@ -1393,6 +1431,8 @@ export function ControlDeck({
           onAudioChange={onAudioChange}
           onPersonaChange={onPersonaChange}
           onSaveSettings={onSaveSettings}
+          onWeatherCity={onWeatherCity}
+          onMemory={() => { setPersonalizationOpen(false); setActiveTab('models', 'memory'); }}
           onClose={() => setPersonalizationOpen(false)}
         />
       )}

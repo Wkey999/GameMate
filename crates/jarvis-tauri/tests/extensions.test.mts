@@ -21,10 +21,10 @@ test('desktop plugin dialog', async t => {
   });
   t.after(() => server.close());
   const { DesktopPluginsCard, PLUGIN_ROWS } = await server.ssrLoadModule('/src/components/DesktopPluginsCard.tsx');
-  function render(id: string, available: string[] = [], installing: string | null = null, installProgress = 0) {
+  function render(id: string, available: string[] = [], installing: string | null = null, elapsed = 0) {
     const row = PLUGIN_ROWS.find((item: { id: string }) => item.id === id);
     const plugins = {
-      cfg: { enabled: true }, busy: false, rowNotice: {}, installing, installProgress,
+      cfg: { enabled: true }, busy: false, rowNotice: {}, installing, elapsed, stage: 'WinGet 正在安装 · mpv', rowState: () => available.includes(id) ? '可用' : '未安装',
       detections: available.map(id => ({ id, available: true })),
       rowReady: () => row.pluginIds.every((id: string) => available.includes(id)),
     };
@@ -50,15 +50,22 @@ test('desktop plugin dialog', async t => {
     assert.doesNotMatch(ready, /手动下载|一键安装|正在下载并安装/);
   });
 
-  await t.test('only the active row shows loading and numeric progress', () => {
+  await t.test('only the active row shows the component and elapsed time without a fake percentage', () => {
     const active = render('video_play', [], 'video_play', 90);
     assert.match(active, /data-variant="primary"[^>]*aria-label="安装中…"[^>]*aria-busy="true"/);
-    assert.match(active, /正在下载并安装….*90%.*aria-valuenow="90"/);
-    assert.doesNotMatch(render('pot', [], 'video_play', 90), /安装中…|正在下载并安装|90%/);
-    const done = render('pot', ['pot'], 'pot', 100);
-    assert.match(done, /已完成.*aria-valuenow="100"/);
-    assert.doesNotMatch(done, /安装中…/);
+    assert.match(active, /<progress aria-label="安装进度未知"><\/progress>.*WinGet 正在安装 · mpv · 已用 90 秒/);
+    assert.doesNotMatch(active, /90%|aria-valuenow/);
+    assert.doesNotMatch(render('pot', [], 'video_play', 90), /安装中…|<progress/);
   });
+});
+
+test('Filesystem has no implicit directory and preserves Chinese drive paths', () => {
+  assert.equal(JSON.parse(mcpPreset('filesystem')).mcpServers.filesystem.args.at(-1), '');
+  for (const path of ['C:/项目/目录 A', 'E:/另一盘/中文目录']) {
+    const [{ transport }] = parseMcpImport(mcpPreset('filesystem', path), []);
+    assert.equal(transport.kind, 'stdio');
+    if (transport.kind === 'stdio') assert.equal(transport.args.at(-1), path);
+  }
 });
 
 test('three presets are configuration only and have fixed argv', () => {

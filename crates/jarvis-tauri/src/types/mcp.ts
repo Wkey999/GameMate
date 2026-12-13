@@ -4,7 +4,7 @@ export type McpTransport =
 export interface McpServerConfig { id: string; name: string; enabled: boolean; transport: McpTransport; trusted_l0_tools: string[] }
 export interface McpConfig { enabled: boolean; servers: McpServerConfig[] }
 export interface McpDiscoveredTool { name: string; description: string; trusted_l0: boolean }
-export interface McpServerStatus { id: string; name: string; enabled: boolean; transport_kind: McpTransport['kind']; connected: boolean; tools: McpDiscoveredTool[]; last_error: string | null }
+export interface McpServerStatus { id: string; name: string; enabled: boolean; transport_kind: McpTransport['kind']; connecting?: boolean; connected: boolean; tools: McpDiscoveredTool[]; last_error: string | null }
 export const DEFAULT_MCP: McpConfig = { enabled: true, servers: [] };
 export type McpCommand =
   | { cmd: 'refresh_mcp_servers' }

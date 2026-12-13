@@ -321,6 +321,48 @@ async fn pick_and_import_model(window: tauri::Window) -> Result<Option<String>, 
 }
 
 /// 通用单文件选择器（windows-sys GetOpenFileNameW）。
+#[tauri::command]
+async fn pick_directory_dialog(window: tauri::Window) -> Result<Option<String>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Err("请手动输入目录。".into())
+    }
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|_| "窗口不可用")?.0 as usize;
+        tauri::async_runtime::spawn_blocking(move || {
+            use windows::Win32::{
+                Foundation::{ERROR_CANCELLED, HWND},
+                System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+                    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
+                UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM,
+                    FOS_NOCHANGEDIR, FOS_PICKFOLDERS, SIGDN_FILESYSPATH},
+            };
+            // Own the STA for the duration of the dialog and release COM objects first.
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(|_| "无法初始化选择器")?;
+                let result = (|| -> windows::core::Result<Option<String>> {
+                    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                    dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)?;
+                    if let Err(err) = dialog.Show(Some(HWND(owner as _))) {
+                        if err.code() == ERROR_CANCELLED.to_hresult() {
+                            return Ok(None);
+                        }
+                        return Err(err);
+                    }
+                    let path = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                    let value = path.to_string();
+                    CoTaskMemFree(Some(path.0.cast()));
+                    Ok(Some(value?))
+                })();
+                CoUninitialize();
+                result.map_err(|_| "无法选择目录，请手动输入。".to_string())
+            }
+        }).await.map_err(|_| "无法打开目录选择器")?
+    }
+}
+
 #[cfg(windows)]
 async fn select_file_dialog(
     window: &tauri::Window,
@@ -1195,6 +1237,7 @@ pub fn run() {
             start_model_download,
             pause_model_download,
             model_download_active,
+            pick_directory_dialog,
             pick_and_import_model,
             hide_to_tray,
             set_subtitle_overlay_enabled,

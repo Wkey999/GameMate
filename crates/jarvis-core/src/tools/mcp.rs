@@ -283,6 +283,8 @@ pub struct McpServerStatus {
     pub connected: bool,
     pub tools: Vec<McpDiscoveredTool>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub connecting: bool,
 }
 #[derive(Clone)]
 pub struct RemoteTool {
@@ -522,10 +524,12 @@ struct Entry {
     cancel: CancellationToken,
     session: Option<Arc<dyn McpSession>>,
     tools: Vec<RemoteTool>,
+    connecting: bool,
     error: Option<&'static str>,
 }
 impl Entry {
     fn close(&mut self) {
+        self.connecting = false;
         self.cancel.cancel();
         if let Some(s) = self.session.take() {
             s.close();
@@ -594,6 +598,7 @@ impl McpManager {
                 cancel: CancellationToken::new(),
                 session: None,
                 tools: vec![],
+                connecting: false,
                 error: None,
             })
             .collect();
@@ -631,6 +636,7 @@ impl McpManager {
                     name: e.config.name.clone(),
                     enabled: enabled && e.config.enabled,
                     transport_kind: e.config.transport.kind().into(),
+                    connecting: e.connecting,
                     connected: e.session.is_some(),
                     tools: e
                         .tools
@@ -668,6 +674,7 @@ impl McpManager {
         e.epoch = epoch;
         e.cancel = CancellationToken::new();
         e.error = None;
+        e.connecting = true;
         Ok(McpRefresh {
             config: e.config.clone(),
             epoch,
@@ -696,6 +703,7 @@ impl McpManager {
             }
             return Err("mcp_cancelled");
         };
+        e.connecting = false;
         match result {
             Ok((session, tools)) => {
                 e.session = Some(session);

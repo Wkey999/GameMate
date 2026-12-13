@@ -760,6 +760,10 @@ pub struct SnapshotStatus {
     #[serde(default)]
     pub bailian_voice_personas: Vec<String>,
     #[serde(default)]
+    pub effective_voice: Option<String>,
+    #[serde(default)]
+    pub effective_voice_key_ready: bool,
+    #[serde(default)]
     pub last_tts_notice: Option<String>,
     #[serde(default)]
     pub last_launcher_notice: Option<String>,
@@ -836,6 +840,7 @@ pub enum CoreCommand {
     StartSession,
     StopSession,
     UpdateAudioConfig(AudioConfig),
+    UpdateWeatherCity(String),
     UpdatePersonaConfig(PersonaConfig),
     SaveCustomCompanion(CustomCompanion),
     UpdateAdvancedSettings {
@@ -923,6 +928,7 @@ pub enum MicCheckPhase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
 pub enum CoreEvent {
+    PluginInstallStage { plugin_id: String, component: String },
     MicCheck {
         request_id: String,
         phase: MicCheckPhase,

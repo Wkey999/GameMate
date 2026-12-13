@@ -17,6 +17,7 @@ import {
 import { modelDownloadActive, subscribeModelDownload, fetchSystemReadings, openPreparationReport, type ApiKeyProvider } from '../services/coreBridge';
 import { PREPARATION_QUESTION_LIMIT, type usePreparationChat } from '../services/preparationChat';
 import { isTauri } from '../theme/native';
+import { useDraftNavigation } from './SettingsPanels';
 import { MicrophoneCheck } from './MicrophoneCheck';
 import type {
   LocalAsrKind,
@@ -57,6 +58,7 @@ function formatEta(secs: number): string {
 export interface PreFlightProps {
   status: SnapshotStatus;
   chat?: ReturnType<typeof usePreparationChat>;
+  onCheckResult?: (phase: string) => void;
   isDesktop: boolean;
   onProbeLocalAsr: () => Promise<void>;
   onStartModelDownload: () => Promise<void>;
@@ -112,7 +114,7 @@ const QUICK_ASKS = ['我还缺什么？', '法环 Mod 怎么装？', '画面帧�
 export function PreFlight({
   status,
   chat,
-  isDesktop,
+  isDesktop, onCheckResult,
   onProbeLocalAsr,
   onStartModelDownload,
   onPauseModelDownload,
@@ -398,11 +400,12 @@ export function PreFlight({
       if (ok) {
         setKeyInput('');
         setEditingKey(false);
+        return true;
       } else {
-        setKeyError('保存失败，请重试。Key 没有被写入。');
+        setKeyError('保存未完成，请查看错误提示，核对配置后重试。');
       }
-    } catch (error) {
-      setKeyError(typeof error === 'string' ? error : '保存失败，请重试。');
+    } catch {
+      setKeyError('保存失败，请重试。');
     } finally {
       setKeySaving(false);
     }
@@ -428,8 +431,11 @@ export function PreFlight({
     }
   }
 
+  const { navigate, dialog } = useDraftNavigation(Boolean(keyInput), keySaving, handleSaveKey,
+    () => { setKeyInput(''); setKeyError(null); });
   return (
     <VStack gap={3} style={{ minHeight: '100%' }}>
+      {dialog}
       {chat && (
         <>
       {/* 摘要条：扫一眼就够 */}
@@ -448,7 +454,7 @@ export function PreFlight({
             </Text>
           </VStack>
           <HStack gap={2} wrap="wrap">
-            {!apiKeyReady && <Button variant="primary" size="sm" label="配置对话 Key" onClick={onOpenModels} />}
+            {!apiKeyReady && <Button variant="primary" size="sm" label="配置对话 Key" onClick={() => navigate(onOpenModels)} />}
             <Button
               variant="ghost"
               size="sm"
@@ -460,7 +466,7 @@ export function PreFlight({
         </HStack>
       </Card>
       {reportError && <Text type="supporting" size="sm">{reportError}</Text>}
-      <MicrophoneCheck status={status} desktop={isDesktop} openModels={onOpenModels} />
+      <MicrophoneCheck onResult={onCheckResult} status={status} desktop={isDesktop} openModels={onOpenModels} />
 
       {/* 助手：页面主体 */}
       <Card padding={4}>
@@ -520,7 +526,7 @@ export function PreFlight({
           <Card padding={3}>
             <HStack justify="between" align="center" wrap="wrap" gap={2}>
               <Heading level={3}>启动准备报告</Heading>
-              <Button variant="secondary" size="sm" label="关闭报告" onClick={onCloseReport} />
+              <Button variant="secondary" size="sm" label="关闭报告" onClick={() => navigate(() => onCloseReport?.())} />
             </HStack>
           </Card>
           {/* 系统读数 */}
@@ -553,14 +559,14 @@ export function PreFlight({
               <HStack justify="between" align="center" wrap="wrap" gap={2}>
                 <HStack gap={2} align="center">
                   <Heading level={4}>对话模型</Heading>
-                  <Badge variant={apiKeyReady ? 'success' : 'error'} label={apiKeyReady ? '已配置' : '未配置 · 必填'} />
+                  <Badge variant={apiKeyReady ? 'success' : 'error'} label={apiKeyReady ? '已配置' : '云端对话待配置'} />
                 </HStack>
                 {apiKeyReady && !editingKey && (
                   <Button variant="ghost" size="sm" label="更换 Key" onClick={() => setEditingKey(true)} />
                 )}
               </HStack>
               {apiKeyReady && !editingKey ? (
-                <Text size="sm">已加密保存在本机，可以直接问答。</Text>
+                <Text size="sm">已加密保存在本机，服务是否可用请通过首次问答确认。</Text>
               ) : (
                 <>
                   <Text size="sm">{chatProvider === 'siliconflow' ? '贴一次硅基流动 Key 即可问答。选用硅基流动云识别时也能沿用。' : '填入对话 Key 即可问答。可在「模型与语音」切换服务商。'}</Text>
@@ -573,7 +579,9 @@ export function PreFlight({
                         placeholder="sk-... 开头的 Key"
                         description="保存在本机，调用时仅发送给该服务商。"
                         width="100%"
-                        onChange={setKeyInput}
+                        autoComplete="off"
+                        isDisabled={keySaving}
+                        onChange={value => { setKeyInput(value); setKeyError(null); }}
                       />
                     </div>
                     <Button
@@ -585,7 +593,7 @@ export function PreFlight({
                     />
                     <Button variant="ghost" size="sm" label={`获取 ${chatProviderLabel} Key ↗`} onClick={() => onOpenApiKey(chatProvider)} />
                   </HStack>
-                  {keyError && <span className="gm-inline-error">{keyError}</span>}
+                  {keyError ? <Text role="alert">{keyError}</Text> : keyInput && <Text role="status">未保存</Text>}
                 </>
               )}
             </VStack>
@@ -612,7 +620,7 @@ export function PreFlight({
                   )}
                   {downloading && !paused && <Button variant="secondary" size="sm" label="暂停" onClick={handlePause} />}
                   {cloudOnly ? (
-                    <Button variant="secondary" size="sm" label="识别设置" onClick={onOpenModels} />
+                    <Button variant="secondary" size="sm" label="识别设置" onClick={() => navigate(onOpenModels)} />
                   ) : !downloading && !needDownload && (
                     <Button
                       variant="secondary"
@@ -696,7 +704,7 @@ export function PreFlight({
                   />
                 </HStack>
                 <HStack gap={1} wrap="wrap">
-                  <Button variant="ghost" size="sm" label="配角色声线" onClick={onOpenModels} />
+                  <Button variant="ghost" size="sm" label="配角色声线" onClick={() => navigate(onOpenModels)} />
                   <Button
                     variant="ghost"
                     size="sm"

@@ -4193,3 +4193,31 @@ fn persistent_cache_and_non_windows_keep_file_playback() {
         assert!(!pcm_playback_policy("fish-tts", false, false, has_bgm).uses_pcm);
     }
 }
+
+#[tokio::test]
+async fn city_patch_preserves_voice_state_and_skips_unchanged_writes() {
+    let rt = JarvisRuntime::new_synthetic();
+    rt.state.write().await.prewarm_total_count = 1234;
+    let updated = rt.handle_command(CoreCommand::UpdateWeatherCity(" 上海 ".into())).await.unwrap();
+    assert_eq!(updated.advanced_settings.desktop_plugins.weather_city, "上海");
+    assert_eq!(updated.prewarm_total_count, 1234);
+    let dir = crate::secrets::app_config_dir().unwrap();
+    std::fs::remove_file(dir.join("config.json")).unwrap();
+    rt.handle_command(CoreCommand::UpdateWeatherCity("上海".into())).await.unwrap();
+    assert!(!dir.join("config.json").exists());
+    assert!(rt.handle_command(CoreCommand::UpdateWeatherCity("bad/city".into())).await.is_err());
+}
+
+#[tokio::test]
+async fn voice_summary_uses_the_persona_override_for_playback() {
+    let rt = JarvisRuntime::new_synthetic();
+    let mut status = rt.state.read().await.clone();
+    let tone = status.persona_config.tone.as_id().to_owned();
+    status.advanced_settings.api.tts_provider = "local-sapi".into();
+    refresh_voice_label(&mut status);
+    assert!(status.effective_voice.as_ref().unwrap().contains("SAPI"));
+    status.advanced_settings.api.character_voice_providers.insert(tone.clone(), crate::protocol::CompanionVoiceProvider::Fish);
+    status.advanced_settings.api.character_voice_overrides.insert(tone, "fixture-voice".into());
+    refresh_voice_label(&mut status);
+    assert_eq!(status.effective_voice.as_deref(), Some("Fish Audio(fixture-voice)"));
+}

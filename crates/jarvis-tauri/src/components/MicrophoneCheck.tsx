@@ -28,7 +28,8 @@ function cancel(id: string) {
   void dispatchCoreCommand({ cmd: 'cancel_mic_check', payload: { request_id: id } }).catch(() => {});
 }
 
-export function MicrophoneCheck({ status, desktop, openModels }: {
+export function MicrophoneCheck({ onResult, status, desktop, openModels }: {
+  onResult?: (phase: Phase) => void;
   status: SnapshotStatus; desktop: boolean; openModels: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>('idle');
@@ -89,6 +90,9 @@ export function MicrophoneCheck({ status, desktop, openModels }: {
     }
   }
 
+  useEffect(() => {
+    if (phase !== 'idle' && !active) onResult?.(phase);
+  }, [phase, active, onResult]);
   const level = status.running ? Math.round(status.mic_level * 100) : result?.level ?? 0;
   const live = phase === 'listening' || phase === 'speaking';
   const guide = !desktop ? '请在 Windows 桌面端进行麦克风自检。'

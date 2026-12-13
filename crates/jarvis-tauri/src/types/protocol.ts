@@ -156,6 +156,7 @@ export interface DesktopPluginsConfig {
 }
 
 export interface DesktopPluginDetection {
+  process_running?: boolean;
   id: string;
   name: string;
   available: boolean;
@@ -410,6 +411,8 @@ export interface SnapshotStatus {
   mimo_master_personas: string[];
   fish_voice_options?: Record<string, FishVoiceOption[]>;
   bailian_voice_personas?: string[];
+  effective_voice?: string | null;
+  effective_voice_key_ready?: boolean;
   last_tts_notice?: string | null;
   last_launcher_notice?: string | null;
   prewarm_cached_count?: number;
@@ -430,6 +433,7 @@ export type CoreCommand =
   | { cmd: 'configure_bailian_tts'; payload: { new_tts_api_key: string | null; voice_map_json: string | null; persona?: PersonaTone } }
   | { cmd: 'start_session' }
   | { cmd: 'stop_session' }
+  | { cmd: 'update_weather_city'; payload: string }
   | { cmd: 'update_audio_config'; payload: AudioConfig }
   | { cmd: 'update_persona_config'; payload: PersonaConfig }
   | {
@@ -502,6 +506,7 @@ export interface MicCheck {
 }
 
 export type CoreEvent =
+  | { event: 'plugin_install_stage'; payload: { plugin_id: string; component: string } }
   | { event: 'mic_check'; payload: MicCheck }
   | { event: 'system_activity_added'; payload: SystemActivityItem }
   | { event: 'media_status_changed'; payload: import('./media').MediaStatus }

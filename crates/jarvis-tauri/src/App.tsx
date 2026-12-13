@@ -65,6 +65,9 @@ const CORE_ERROR_MESSAGES = new Map([
   ['conversation_archive_unavailable', '这段对话已不在最近三个存档中。'],
   ['memory_suggestion_unavailable', '这条记忆建议已经结束。'],
   ['player_preferences_full', '长期偏好已满，请先在「模型与语音」删掉几条。'],
+  ['credential_backup_failed', '无法备份原凭据，本次未提交。'],
+  ['credential_rollback_failed', '凭据恢复不完整，请重新核对各服务的密钥后重试。'],
+  ['search_key_write_failed', '查证 Key 保存失败，本次更改已撤销。'],
   ['model_key_write_failed', '大模型 API Key 保存失败。'],
   ['model_provider_key_missing', '请填写所选后台大模型平台的 API Key 后再保存。'],
   ['tts_key_write_failed', '语音播报 API Key 保存失败。'],
@@ -120,6 +123,7 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
       return { ...prev, ...ev.payload, memory_suggestion: null };
     case 'conversation_storage_failed':
     case 'conversation_storage_recovered':
+    case 'plugin_install_stage':
     case 'mic_check':
     case 'preparation_answered':
       return prev;
@@ -453,7 +457,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
   }
 
   async function handleAudioChange(cfg: AudioConfig) {
-    await runCoreCommand({ cmd: 'update_audio_config', payload: cfg }, '无法保存语音设置，请重试。');
+    return runCoreCommand({ cmd: 'update_audio_config', payload: cfg }, '无法保存语音设置，请重试。');
   }
 
   async function handlePersonaChange(cfg: PersonaConfig) {
@@ -741,6 +745,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       onPreviewVoice={handlePreviewPersonaVoice}
       onAskQuestion={handleAskQuestion}
       onHideToTray={handleHideToTray}
+      onWeatherCity={city => runCoreCommand({ cmd: 'update_weather_city', payload: city }, '城市保存失败，请重试。')}
       onAudioChange={handleAudioChange}
       onPersonaChange={handlePersonaChange}
       onSaveCustomCompanion={handleSaveCustomCompanion}

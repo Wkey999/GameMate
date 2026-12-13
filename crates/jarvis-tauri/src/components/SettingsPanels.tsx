@@ -386,7 +386,7 @@ const TTS_OPTIONS = [
   {
     value: 'local-sapi',
     label: 'Windows 本地离线语音',
-    description: '纯本地离线零延迟',
+    description: '使用系统离线语音',
   },
 ];
 
@@ -460,7 +460,52 @@ export type SaveSettingsHandler = (
   newDeepSeekApiKey?: string | null,
 ) => Promise<boolean>;
 
+export type ModelTarget = 'chat' | 'tts' | 'songs' | 'memory';
+export type LeaveGuard = (leave: () => void) => void;
+
+export function useDraftNavigation(dirty: boolean, saving: boolean,
+  save: () => Promise<boolean | undefined>, discard: () => void,
+  guard?: React.MutableRefObject<LeaveGuard | null>) {
+  const [pending, setPending] = useState<(() => void) | null>(null);
+  function navigate(leave: () => void) {
+    if (saving) return;
+    if (dirty) setPending(() => leave);
+    else leave();
+  }
+  useEffect(() => {
+    if (!guard) return;
+    guard.current = navigate;
+    return () => { guard.current = null; };
+  });
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+  const dialog = pending && (
+    <Dialog isOpen width={420} padding={4} onOpenChange={open => { if (!open && !saving) setPending(null); }}>
+      <DialogHeader title="还有未保存的修改" />
+      <VStack gap={2}>
+        <Text>密钥草稿只保留在当前窗口。</Text>
+        <Button label="保存" variant="primary" isLoading={saving} onClick={async () => {
+          const ok = await save();
+          setPending(null);
+          if (ok) pending();
+        }} />
+        <Button label="放弃修改" isDisabled={saving} onClick={() => { discard(); setPending(null); pending(); }} />
+        <Button label="留在当前页" isDisabled={saving} onClick={() => setPending(null)} />
+      </VStack>
+    </Dialog>
+  );
+  return { navigate, dialog };
+}
+
 interface ModelsAndVoicePanelProps {
+  target: ModelTarget;
+  leaveGuard: React.MutableRefObject<LeaveGuard | null>;
+  voiceSummary: string;
+  onPreview: () => void;
   onOpenExtensions: () => void;
   status: SnapshotStatus;
   bailianSetupPersona?: PersonaTone;
@@ -484,6 +529,7 @@ function enteredKey(raw: string): string | null {
 }
 
 export function ModelsAndVoicePanel({
+  target, leaveGuard, voiceSummary, onPreview,
   onOpenExtensions,
   status,
   bailianSetupPersona,
@@ -502,7 +548,14 @@ export function ModelsAndVoicePanel({
       tts_provider: bailianSetupPersona ? 'bailian-tts' : normalizeTtsProvider(initialSettings.api.tts_provider),
     },
   }));
-  const [settingsSection, setSettingsSection] = useState('chat');
+  const [settingsSection, setSettingsSection] = useState(
+    target === 'chat' ? 'chat' : target === 'tts' ? 'voice' : 'other');
+  const [dirty, setDirty] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const anchor = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (target !== 'chat') anchor.current?.scrollIntoView({ block: 'start' });
+  }, [target]);
   const lastSyncedSettings = useRef(initialSettings);
   const [selectedAsrPresetId, setSelectedAsrPresetId] = useState<string>(() =>
     detectAsrPresetId(initialSettings.api.asr_base_url),
@@ -525,6 +578,32 @@ export function ModelsAndVoicePanel({
   const [editingSong, setEditingSong] = useState<LocalSongSummary | null | undefined>(undefined);
   const [deletingSong, setDeletingSong] = useState<LocalSongSummary | null>(null);
   const [bgmVolume, setBgmVolume] = useState(status.audio_config.bgm_volume_percent ?? 28);
+  function edit<T>(setter: (value: T) => void) {
+    return (value: T) => {
+      if (saving) return;
+      setDirty(true);
+      setSavedFlag(false);
+      setFailed(false);
+      setter(value);
+    };
+  }
+  const { navigate, dialog } = useDraftNavigation(dirty, saving,
+    bailianSetupPersona ? handleQuickBailianSetup : handleConfirmSave, resetDraft, leaveGuard);
+
+  function resetDraft() {
+    setApiKeyInput('');
+    setSearchApiKeyInput('');
+    setAsrApiKeyInput('');
+    setTtsApiKeyInput('');
+    setBailianMapFile(null);
+    setBailianFileError('');
+    setFailed(false);
+    setDirty(false);
+    setDraft({ ...initialSettings, api: { ...initialSettings.api,
+      tts_provider: bailianSetupPersona ? 'bailian-tts' : normalizeTtsProvider(initialSettings.api.tts_provider) } });
+    setSelectedAsrPresetId(detectAsrPresetId(initialSettings.api.asr_base_url));
+    setSelectedOpenAiTtsPresetId(detectOpenAiTtsPresetId(initialSettings.api.tts_base_url));
+  }
   const songCatalogLabel = songLibrary?.catalog_error ? 'songs.json 解析失败'
     : !songLibrary?.catalog_exists && !songLibrary?.songs.length ? '未发现 songs.json'
     : songLibrary?.fallback_filename_mode || !songLibrary?.catalog_exists ? '按文件名读取（未发现 songs.json）'
@@ -552,26 +631,10 @@ export function ModelsAndVoicePanel({
   }
 
   useEffect(() => {
-    const previous = lastSyncedSettings.current.api;
-    const next = initialSettings.api;
-    if (lastSyncedSettings.current === initialSettings) return;
+    if (dirty || saving || lastSyncedSettings.current === initialSettings) return;
     lastSyncedSettings.current = initialSettings;
-    if (previous.base_url !== next.base_url) setApiKeyInput('');
-    if (previous.asr_base_url !== next.asr_base_url) setAsrApiKeyInput('');
-    if (previous.tts_provider !== next.tts_provider || previous.tts_base_url !== next.tts_base_url) {
-      setTtsApiKeyInput('');
-      setBailianMapFile(null);
-    }
-    setDraft({
-      ...initialSettings,
-      api: {
-        ...initialSettings.api,
-        tts_provider: bailianSetupPersona ? 'bailian-tts' : normalizeTtsProvider(initialSettings.api.tts_provider),
-      },
-    });
-    setSelectedAsrPresetId(detectAsrPresetId(initialSettings.api.asr_base_url));
-    setSelectedOpenAiTtsPresetId(detectOpenAiTtsPresetId(initialSettings.api.tts_base_url));
-  }, [initialSettings, bailianSetupPersona]);
+    resetDraft();
+  }, [initialSettings, bailianSetupPersona, dirty, saving]);
 
   const activeTtsProvider = normalizeTtsProvider(draft.api.tts_provider);
   const bailianCompanion = bailianSetupPersona ? getCharacterProfile(bailianSetupPersona).name : null;
@@ -600,22 +663,23 @@ export function ModelsAndVoicePanel({
   const requiresTtsKey = activeTtsProvider !== 'edge-tts' && activeTtsProvider !== 'local-sapi';
 
   function handleChatProviderChange(baseUrl: string | null) {
+    if (saving) return;
     const preset = CHAT_MODEL_PRESETS.find((item) => item.baseUrl === baseUrl);
     if (!preset || preset.baseUrl === draft.api.base_url) return;
     setApiKeyInput('');
-    setDraft((prev) => ({
+    edit(setDraft)((prev) => ({
       ...prev,
       api: { ...prev.api, base_url: preset.baseUrl, vision_model: preset.model },
     }));
   }
 
   function handleAsrPresetChange(nextId: string | null) {
-    if (!nextId || nextId === selectedAsrPresetId) return;
+    if (saving || !nextId || nextId === selectedAsrPresetId) return;
     setAsrApiKeyInput('');
     setSelectedAsrPresetId(nextId);
     const preset = ASR_ENDPOINT_PRESETS.find((p) => p.id === nextId);
     if (!preset) return;
-    setDraft((prev) => ({
+    edit(setDraft)((prev) => ({
       ...prev,
       api: {
         ...prev.api,
@@ -626,12 +690,12 @@ export function ModelsAndVoicePanel({
   }
 
   function handleOpenAiTtsPresetChange(nextId: string | null) {
-    if (!nextId || nextId === selectedOpenAiTtsPresetId) return;
+    if (saving || !nextId || nextId === selectedOpenAiTtsPresetId) return;
     setTtsApiKeyInput('');
     setSelectedOpenAiTtsPresetId(nextId);
     const preset = OPENAI_TTS_PRESETS.find((p) => p.id === nextId);
     if (!preset) return;
-    setDraft((prev) => ({
+    edit(setDraft)((prev) => ({
       ...prev,
       api: {
         ...prev.api,
@@ -651,22 +715,41 @@ export function ModelsAndVoicePanel({
       const map = activeTtsProvider === 'bailian-tts' && bailianMapFile
         ? await bailianMapFile.text() : null;
       const saved = await onSaveSettings(
-        draft,
+        // Preserve background changes outside this editor. Keep keys paired
+        // with the exact provider and endpoints shown when they were entered.
+        { ...initialSettings,
+          api: settingsSection === 'lookup' ? initialSettings.api : {
+            ...initialSettings.api,
+            ...(settingsSection === 'chat' ? {
+              base_url: draft.api.base_url, vision_model: draft.api.vision_model,
+            } : {
+              asr_mode: draft.api.asr_mode, asr_base_url: draft.api.asr_base_url, asr_model: draft.api.asr_model,
+              tts_provider: draft.api.tts_provider, tts_base_url: draft.api.tts_base_url,
+              tts_model: draft.api.tts_model, tts_voice: draft.api.tts_voice,
+            }),
+          },
+          save: settingsSection === 'lookup' ? { ...initialSettings.save,
+            live_search_whitelist_enabled: draft.save.live_search_whitelist_enabled } : initialSettings.save,
+        },
         enteredKey(apiKeyInput),
         !requiresTtsKey || (activeTtsProvider === 'openai-tts' && sharesSiliconFlowTts) ? null : enteredKey(ttsApiKeyInput),
         draft.api.asr_mode === 'local_cpu_low_priority' || sharesSiliconFlowAsr ? null : enteredKey(asrApiKeyInput),
         map,
         usesOfficialDeepSeek ? null : enteredKey(searchApiKeyInput),
       );
-      if (!saved) return;
+      if (!saved) { setFailed(true); return false; }
       setApiKeyInput('');
       setSearchApiKeyInput('');
       setTtsApiKeyInput('');
       setBailianMapFile(null);
       setAsrApiKeyInput('');
+      setFailed(false);
+      setDirty(false);
       setSavedFlag(true);
+      return true;
     } catch {
-      setBailianFileError('音色映射文件读取失败，请重新选择。');
+      setFailed(true);
+      setBailianFileError('保存失败，请检查映射文件和设置。');
     } finally {
       setSaving(false);
     }
@@ -680,12 +763,16 @@ export function ModelsAndVoicePanel({
     try {
       const raw = bailianMapFile ? await bailianMapFile.text() : null;
       const saved = await onConfigureBailian(enteredKey(ttsApiKeyInput), raw, bailianSetupPersona);
-      if (!saved) return;
+      if (!saved) { setFailed(true); return false; }
       setBailianMapFile(null);
       setTtsApiKeyInput('');
+      setFailed(false);
+      setDirty(false);
       setSavedFlag(true);
+      return true;
     } catch {
-      setBailianFileError('音色映射文件读取失败，请重新选择。');
+      setFailed(true);
+      setBailianFileError('保存失败，请检查映射文件和设置。');
     } finally {
       setSaving(false);
     }
@@ -693,9 +780,13 @@ export function ModelsAndVoicePanel({
 
   return (
     <VStack gap={4}>
+      {dialog}
+      {dirty && <Text role="status">{failed ? '保存失败，修改已保留，请重试。' : '未保存'}</Text>}
       {!bailianSetupPersona && (
         <HStack justify="between" align="center" wrap="wrap" gap={2}>
-          <SegmentedControl label="设置类别" value={settingsSection} onChange={setSettingsSection} isDisabled={saving}>
+          <SegmentedControl label="设置类别" value={settingsSection} onChange={next => {
+            if (next !== settingsSection) navigate(() => { setSettingsSection(next); setSavedFlag(false); });
+          }} isDisabled={saving}>
             <SegmentedControlItem value="chat" label="对话服务" />
             <SegmentedControlItem value="voice" label="语音" />
             <SegmentedControlItem value="lookup" label="联网查证" />
@@ -705,7 +796,7 @@ export function ModelsAndVoicePanel({
             <HStack gap={2} align="center">
               {savedFlag && <Text size="sm" role="status">已保存</Text>}
               {savedFlag && <Button label="前往伴随主台" onClick={onGoToCompanion} />}
-              <Button variant="primary" label="保存设置" isLoading={saving} onClick={handleConfirmSave} />
+              <Button variant="primary" label="保存设置" isLoading={saving} onClick={() => void handleConfirmSave()} />
             </HStack>
           )}
         </HStack>
@@ -716,7 +807,7 @@ export function ModelsAndVoicePanel({
           <VStack gap={2}>
             <Heading level={4}>对话模型</Heading>
             <Text type="supporting" size="sm">
-              一把硅基流动 Key 可复用于聊天、同平台云端识别和 CosyVoice2 播报；符合条件且已领取的 16 元券可抵扣费用，是否有券以账号实际情况为准。
+              一把硅基流动 Key 可复用于聊天、同平台云端识别和 CosyVoice2 播报。计费与可用额度以服务商账户为准。
             </Text>
             <Selector
               label="对话服务商"
@@ -734,7 +825,7 @@ export function ModelsAndVoicePanel({
               autoComplete="off"
               width="100%"
               isDisabled={saving}
-              onChange={setApiKeyInput}
+              onChange={edit(setApiKeyInput)}
               onEnter={() => void handleConfirmSave()}
             />
             {draftChatPreset && (
@@ -755,8 +846,9 @@ export function ModelsAndVoicePanel({
               value={draft.api.asr_mode}
               width="100%"
               onChange={(value) => {
-                if (!value) return;
-                setDraft((prev) => ({
+                if (!value || saving) return;
+                if (value === 'local_cpu_low_priority') setAsrApiKeyInput('');
+                edit(setDraft)((prev) => ({
                   ...prev,
                   api: { ...prev.api, asr_mode: value as AsrRuntimeMode },
                 }));
@@ -789,7 +881,7 @@ export function ModelsAndVoicePanel({
                         placeholder={asrKeySaved ? '已保存，留空沿用' : '粘贴所选平台的 Key'}
                         autoComplete="off"
                         width="100%"
-                        onChange={setAsrApiKeyInput}
+                        onChange={edit(setAsrApiKeyInput)}
                       />
                     )}
                   </VStack>
@@ -800,6 +892,14 @@ export function ModelsAndVoicePanel({
         </Card>
       )}
 
+      {settingsSection === 'voice' && !bailianSetupPersona && (
+        <section ref={target === 'tts' ? anchor : null}>
+          <VStack gap={2}>
+            <Text wordBreak="break-word">{voiceSummary}</Text>
+            <Button label="试听当前声线" onClick={onPreview} />
+          </VStack>
+        </section>
+      )}
       {(bailianSetupPersona || settingsSection === 'voice') && (
         <Card padding={4}>
           <VStack gap={3}>
@@ -832,10 +932,11 @@ export function ModelsAndVoicePanel({
                 width="100%"
                 description="搭档单独选择过的声线在搭档大厅管理。"
                 onChange={(val) => {
-                  if (!val || val === activeTtsProvider) return;
+                  if (saving || !val || val === activeTtsProvider) return;
                   setTtsApiKeyInput('');
+                  setBailianMapFile(null);
                   setVoiceSetupOpen(val !== 'local-sapi' && val !== 'edge-tts');
-                  setDraft((prev) => {
+                  edit(setDraft)((prev) => {
                     const nextApi = { ...prev.api, tts_provider: val };
                     if (val === 'bailian-tts') {
                       nextApi.tts_base_url = '';
@@ -878,7 +979,7 @@ export function ModelsAndVoicePanel({
                         description="本机独立加密保存，已有百炼 Key 可留空。"
                         autoComplete="off"
                         width="100%"
-                        onChange={setTtsApiKeyInput}
+                        onChange={edit(setTtsApiKeyInput)}
                       />
                       <FileInput
                         label="音色映射"
@@ -890,7 +991,7 @@ export function ModelsAndVoicePanel({
                         placeholder="选择已审核的 JSON"
                         description="留空时使用已配置的音色或桌面 GameMate 文件夹里的映射。"
                         onChange={(file) => {
-                          setBailianMapFile(Array.isArray(file) ? file[0] ?? null : file);
+                          edit(setBailianMapFile)(Array.isArray(file) ? file[0] ?? null : file);
                           setBailianFileError('');
                         }}
                         status={bailianFileError ? { type: 'error', message: bailianFileError } : undefined}
@@ -900,7 +1001,7 @@ export function ModelsAndVoicePanel({
                           variant="primary"
                           label={bailianCompanion ? `为「${bailianCompanion}」启用百炼` : '一键配置百炼'}
                           isLoading={saving}
-                          onClick={() => void handleQuickBailianSetup()}
+                          onClick={() => void (bailianSetupPersona ? handleQuickBailianSetup() : handleConfirmSave())}
                         />
                         {ttsKeySaved && Boolean(Object.keys(initialSettings.api.bailian_voice_ids ?? {}).length) && (
                           <Text type="supporting" size="sm">
@@ -929,7 +1030,7 @@ export function ModelsAndVoicePanel({
                           : '填入 Fish Audio API Key'
                       }
                       width="100%"
-                      onChange={setTtsApiKeyInput}
+                      onChange={edit(setTtsApiKeyInput)}
                     />
                   )}
 
@@ -944,7 +1045,7 @@ export function ModelsAndVoicePanel({
                           : '填入 sk-... 或 tp-... 小米开放平台 Key'
                       }
                       width="100%"
-                      onChange={setTtsApiKeyInput}
+                      onChange={edit(setTtsApiKeyInput)}
                     />
                   )}
 
@@ -959,7 +1060,7 @@ export function ModelsAndVoicePanel({
                           : '填入 MiniMax 开放平台 API Key'
                       }
                       width="100%"
-                      onChange={setTtsApiKeyInput}
+                      onChange={edit(setTtsApiKeyInput)}
                     />
                   )}
 
@@ -982,7 +1083,7 @@ export function ModelsAndVoicePanel({
                           placeholder={isSameSavedTtsProvider && ttsKeySaved ? '已保存，留空沿用' : '粘贴所选平台的 Key'}
                           autoComplete="off"
                           width="100%"
-                          onChange={setTtsApiKeyInput}
+                          onChange={edit(setTtsApiKeyInput)}
                         />
                       )}
                     </>
@@ -1019,15 +1120,15 @@ export function ModelsAndVoicePanel({
                     placeholder={initialSettings.api.deepseek_key_configured ? '已保存，留空沿用' : '粘贴官方 Key'}
                     autoComplete="off"
                     width="100%"
-                    onChange={setSearchApiKeyInput}
+                    onChange={edit(setSearchApiKeyInput)}
                   />
                   <Button variant="ghost" size="sm" label="获取 DeepSeek 官方 Key ↗" onClick={() => onOpenApiKey('deepseek')} />
                 </>
               )}
-              <Switch
+              <Switch isDisabled={saving}
                 label="自动联网查资料"
                 value={draft.save.live_search_whitelist_enabled}
-                onChange={(enabled) => setDraft((prev) => ({
+                onChange={(enabled) => edit(setDraft)((prev) => ({
                   ...prev,
                   save: { ...prev.save, live_search_whitelist_enabled: enabled },
                 }))}
@@ -1039,7 +1140,7 @@ export function ModelsAndVoicePanel({
 
       {!bailianSetupPersona && settingsSection === 'other' && (
         <VStack gap={3}>
-          <Collapsible defaultIsOpen={false} trigger={<Text weight="medium">本地歌单与背景音</Text>}>
+          <Collapsible defaultIsOpen={target === 'songs'} trigger={<Text weight="medium">本地歌单与背景音</Text>}>
             <VStack gap={3}>
               <Slider
                 label="故事彩蛋 BGM 音量"
@@ -1136,8 +1237,10 @@ export function ModelsAndVoicePanel({
               </Dialog>
             </VStack>
           </Collapsible>
+          <section ref={target === 'memory' ? anchor : null}>
           <MemorySettingsCard status={status} onAutoChange={(enabled) =>
             onSaveSettings({ ...initialSettings, auto_memory_enabled: enabled }, null, null, null)} />
+          </section>
           <Text size="sm" type="supporting">官方正版通道、第三方开源扩展（用户自备）及外部 Agent 已移到扩展中心。</Text>
           <Button label="前往扩展与插件" onClick={onOpenExtensions} />
         </VStack>
@@ -1192,7 +1295,7 @@ export function SubtitleSettingsPanel({
 
         <Banner
           status="success"
-          title="已升级纯 CPU Direct2D + DirectWrite 原生分层渲染（零 WebView2、零显卡争抢）：锁定态鼠标完全穿透游戏，解锁后可自由拖到屏幕任意位置或副屏。"
+          title="字幕由 Direct2D / DirectWrite 绘制。锁定时优先使用 DirectComposition 合成，解锁拖动或合成失败时使用 Win32 分层窗口。显示异常可在托盘勾选「字幕兼容模式（传统 Win32）」。实际开销因设备而异。"
         />
         <Switch
           label="开启游戏内电影字幕"

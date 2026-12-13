@@ -70,7 +70,7 @@ export function parseMcpImport(input: string, existing: readonly McpServerConfig
   for (const item of result) { if (ids.has(item.id)) throw new Error(`ID ${item.id} 已存在，请修改后再预览；不会覆盖原配置。`); ids.add(item.id); }
   return result;
 }
-export const mcpPreset = (kind: 'fetch' | 'filesystem' | 'playwright', directory = 'D:/桌面'): string => JSON.stringify({ mcpServers: {
+export const mcpPreset = (kind: 'fetch' | 'filesystem' | 'playwright', directory = ''): string => JSON.stringify({ mcpServers: {
   [kind]: kind === 'fetch' ? { command: 'uvx', args: ['mcp-server-fetch'] }
     : { command: 'npx', args: kind === 'filesystem' ? ['-y', '@modelcontextprotocol/server-filesystem', directory] : ['-y', '@playwright/mcp@latest'] },
 } }, null, 2);

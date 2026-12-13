@@ -563,6 +563,13 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
         mic_level: 0,
       };
       break;
+    case 'update_weather_city': {
+      const cfg = browserPreviewState.advanced_settings;
+      const plugins = cfg.desktop_plugins ?? { enabled: true, weather_enabled: true, pot_port: 60828 };
+      browserPreviewState = { ...browserPreviewState, advanced_settings: { ...cfg,
+        desktop_plugins: { ...plugins, weather_city: cmd.payload } } };
+      break;
+    }
     case 'update_audio_config':
       browserPreviewState = {
         ...browserPreviewState,

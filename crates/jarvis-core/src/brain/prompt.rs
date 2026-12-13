@@ -870,6 +870,8 @@ mod tests {
             memories_migrated: false,
             mimo_master_personas: Vec::new(),
             bailian_voice_personas: Vec::new(),
+            effective_voice: None,
+            effective_voice_key_ready: false,
             fish_voice_options: std::collections::HashMap::new(),
             last_tts_notice: None,
             last_launcher_notice: None,

@@ -11,7 +11,8 @@ import { MediaControlCard } from './MediaControlCard';
 import { McpServersCard } from './McpServersCard';
 import type { SaveSettingsHandler } from './SettingsPanels';
 
-export function ExtensionsPanel({ status, onSaveSettings, onMediaCommand, onAgentCommand, onMcpCommand }: {
+export function ExtensionsPanel({ onSongs, status, onSaveSettings, onMediaCommand, onAgentCommand, onMcpCommand }: {
+  onSongs: () => void;
   status: SnapshotStatus; onSaveSettings: SaveSettingsHandler;
   onMediaCommand: (command: MediaCommand) => Promise<boolean>;
   onAgentCommand: (command: AgentCommand) => Promise<boolean>;
@@ -25,7 +26,7 @@ export function ExtensionsPanel({ status, onSaveSettings, onMediaCommand, onAgen
       state: (settings.media_control ?? DEFAULT_MEDIA_CONFIG).enabled ? '已开启' : '已关闭' },
     { id: 'agents', label: '外部 AI 帮手', hint: '委派任务给助手', icon: 'M12 3v4M4 7h16v13H4zM8 12v2m8-2v2M10 17h4M2 11v5m20-5v5',
       state: (settings.external_agents ?? DEFAULT_EXTERNAL_AGENTS).enabled ? '已开启' : '已关闭' },
-    ...PLUGIN_ROWS.map(row => ({ ...row, state: plugins.rowReady(row) ? '已就绪' : '未安装' })),
+    ...PLUGIN_ROWS.map(row => ({ ...row, state: plugins.rowState(row) })),
   ];
   const selected = PLUGIN_ROWS.find(row => row.id === active);
   const advanced = '高级工具（MCP）';
@@ -51,6 +52,7 @@ export function ExtensionsPanel({ status, onSaveSettings, onMediaCommand, onAgen
       width={selected ? 480 : 720} maxHeight="88dvh" padding={4}>
       <DialogHeader title={cards.find(card => card.id === active)?.label ?? advanced} onOpenChange={close} />
       <VStack isScrollable paddingBlockStart={3}>
+        {active === 'media' && <Button label="管理本地歌单" onClick={onSongs} />}
         {active === 'media' && <MediaControlCard status={status} onSaveSettings={onSaveSettings} onCommand={onMediaCommand} />}
         {active === 'agents' && <ExternalAgentsCard status={status} onSaveSettings={onSaveSettings} onCommand={onAgentCommand} />}
         {active === 'mcp' && <McpServersCard status={status} onSaveSettings={onSaveSettings} onCommand={onMcpCommand} />}
