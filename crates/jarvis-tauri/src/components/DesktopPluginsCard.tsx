@@ -4,20 +4,62 @@ import { dispatchCoreCommand } from '../services/coreBridge';
 import type { DesktopPluginsConfig, SnapshotStatus } from '../types/protocol';
 import type { SaveSettingsHandler } from './SettingsPanels';
 
-interface PluginMeta {
-  id: 'yt-dlp' | 'mpv' | 'bbdown' | 'kazumi' | 'everything' | 'sharex' | 'pot';
+interface PluginRow {
+  /** 一键安装命令的插件标识（后端 winget 白名单键）。 */
+  id: string;
+  /** 人话功能名。 */
   label: string;
-  tagline: string;
+  /** 「直接怎么说」口语示例。 */
+  usage: string;
+  /** 视为已就绪需要全部在位的插件检测 ID。 */
+  pluginIds: string[];
+  /** 未就绪时的兜底官方入口（取 PLUGIN_OFFICIAL_URLS 里的第一个）。 */
+  manualId: string;
 }
 
-const PLUGIN_CATALOG: PluginMeta[] = [
-  { id: 'yt-dlp', label: 'yt-dlp', tagline: '全网视频解析' },
-  { id: 'mpv', label: 'mpv', tagline: '本地小窗播放' },
-  { id: 'bbdown', label: 'BBDown', tagline: 'B 站视频下载' },
-  { id: 'kazumi', label: 'Kazumi', tagline: '桌面追番神器' },
-  { id: 'everything', label: 'Everything (es)', tagline: '秒搜本机文件' },
-  { id: 'sharex', label: 'ShareX', tagline: '录屏截动图' },
-  { id: 'pot', label: 'Pot 翻译', tagline: '本地划词翻译' },
+const PLUGIN_ROWS: PluginRow[] = [
+  {
+    id: 'video_play',
+    label: '小窗看视频',
+    usage: '说「帮我找 B 站 XX 攻略视频播放」，装好后直接小窗播（没装也会自动开网页搜）',
+    pluginIds: ['yt-dlp', 'mpv'],
+    manualId: 'yt-dlp',
+  },
+  {
+    id: 'bbdown',
+    label: 'B 站视频下载',
+    usage: '说「帮我下载这个 B 站视频」，确认后自动存到「下载」文件夹',
+    pluginIds: ['bbdown'],
+    manualId: 'bbdown',
+  },
+  {
+    id: 'kazumi',
+    label: '追番看动画',
+    usage: '说「打开 Kazumi 追番」，一键唤起看番软件',
+    pluginIds: ['kazumi'],
+    manualId: 'kazumi',
+  },
+  {
+    id: 'everything',
+    label: '全盘秒找文件',
+    usage: '说「找一下电脑里昨天的 XX 文档」，毫秒级列出文件路径',
+    pluginIds: ['everything'],
+    manualId: 'everything',
+  },
+  {
+    id: 'sharex',
+    label: '语音录屏 / 截动图',
+    usage: '说「帮我录一段屏」或「截个动图」，确认后立刻开录',
+    pluginIds: ['sharex'],
+    manualId: 'sharex',
+  },
+  {
+    id: 'pot',
+    label: '生肉屏幕翻译',
+    usage: '打开 Pot 后说「翻译一下这段外语」，直接翻成中文',
+    pluginIds: ['pot'],
+    manualId: 'pot',
+  },
 ];
 
 const DEFAULT_CONFIG: DesktopPluginsConfig = {
@@ -37,8 +79,10 @@ export function DesktopPluginsCard({
   const cfg = status.advanced_settings.desktop_plugins ?? DEFAULT_CONFIG;
   const detections = status.plugin_detections ?? [];
   const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState<string | null>(null);
   const [potPortInput, setPotPortInput] = useState(String(cfg.pot_port || 60828));
   const [notice, setNotice] = useState('');
+  const [rowNotice, setRowNotice] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setPotPortInput(String(cfg.pot_port || 60828));
@@ -80,11 +124,28 @@ export function DesktopPluginsCard({
     }
   };
 
-  const openOfficial = async (pluginId: PluginMeta['id']) => {
+  const openOfficial = async (pluginId: string) => {
     try {
       await dispatchCoreCommand({ cmd: 'open_desktop_plugin_url', payload: { plugin_id: pluginId } });
     } catch {
       setNotice('无法打开官方下载链接。');
+    }
+  };
+
+  const install = async (row: PluginRow) => {
+    if (installing) return;
+    setInstalling(row.id);
+    setRowNotice((prev) => ({ ...prev, [row.id]: '' }));
+    try {
+      await dispatchCoreCommand({ cmd: 'install_desktop_plugin', payload: { plugin_id: row.id } });
+      setRowNotice((prev) => ({ ...prev, [row.id]: '安装完成，已自动重新检测，直接张嘴喊就能用。' }));
+    } catch {
+      setRowNotice((prev) => ({
+        ...prev,
+        [row.id]: '一键安装没成功，可点「手动 ↗」去官网下载安装包。',
+      }));
+    } finally {
+      setInstalling(null);
     }
   };
 
@@ -98,6 +159,9 @@ export function DesktopPluginsCard({
     await detect();
   };
 
+  const rowReady = (row: PluginRow) =>
+    row.pluginIds.every((id) => detections.find((d) => d.id === id)?.available);
+
   return (
     <Card padding={4}>
       <VStack gap={3}>
@@ -105,6 +169,10 @@ export function DesktopPluginsCard({
           <Heading level={3}>实用与娱乐插件</Heading>
           <Button label="重新检测" size="sm" isDisabled={busy} onClick={() => void detect()} />
         </HStack>
+
+        <Text type="supporting" size="sm">
+          点一下「一键安装」自动配好，装完直接张嘴喊就能用。
+        </Text>
 
         <Switch
           label="启用实用与娱乐插件"
@@ -116,26 +184,48 @@ export function DesktopPluginsCard({
           onChange={(enabled) => void saveConfig({ enabled })}
         />
 
-        <VStack gap={1.5}>
-          {PLUGIN_CATALOG.map((item) => {
-            const det = detections.find((d) => d.id === item.id);
-            const available = Boolean(det?.available);
+        <VStack gap={3}>
+          {PLUGIN_ROWS.map((row) => {
+            const ready = rowReady(row);
+            const installingRow = installing === row.id;
             return (
-              <HStack key={item.id} justify="between" align="center" gap={2} wrap="wrap">
-                <HStack gap={2} align="center" wrap="wrap">
-                  <Text size="sm" weight="semibold">{item.label}</Text>
-                  <Text size="xsm" type="supporting">{item.tagline}</Text>
+              <VStack key={row.id} gap={1}>
+                <HStack justify="between" align="center" gap={2} wrap="wrap">
+                  <HStack gap={2} align="center" wrap="wrap">
+                    <Text size="sm" weight="semibold">{row.label}</Text>
+                    <Badge
+                      variant={ready ? 'success' : installingRow ? 'info' : 'neutral'}
+                      label={ready ? '已就绪' : installingRow ? '安装中…' : '未安装'}
+                    />
+                  </HStack>
+                  <HStack gap={2} align="center">
+                    {!ready && (
+                      <Button
+                        label={installingRow ? '安装中…' : '一键安装'}
+                        size="sm"
+                        variant="primary"
+                        isDisabled={Boolean(installing)}
+                        onClick={() => void install(row)}
+                      />
+                    )}
+                    {!ready && (
+                      <Button
+                        label="手动 ↗"
+                        size="sm"
+                        variant="ghost"
+                        isDisabled={Boolean(installing)}
+                        onClick={() => void openOfficial(row.manualId)}
+                      />
+                    )}
+                  </HStack>
                 </HStack>
-                <HStack gap={2} align="center">
-                  <Badge variant={available ? 'success' : 'neutral'} label={available ? '已找到' : '未安装'} />
-                  <Button
-                    label="获取 ↗"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void openOfficial(item.id)}
-                  />
-                </HStack>
-              </HStack>
+                <Text type="supporting" size="xsm">
+                  怎么用：{row.usage}
+                </Text>
+                {rowNotice[row.id] && (
+                  <Text role="status" size="xsm">{rowNotice[row.id]}</Text>
+                )}
+              </VStack>
             );
           })}
         </VStack>

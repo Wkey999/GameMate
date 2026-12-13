@@ -484,6 +484,16 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     case 'open_desktop_plugin_url':
       activityPreviewEffects.opened.push(cmd.payload.plugin_id);
       break;
+    case 'install_desktop_plugin': {
+      // 浏览器预览 mock：模拟 winget 安装完成后立即标记已就绪。
+      const ids = cmd.payload.plugin_id === 'video_play'
+        ? ['yt-dlp', 'mpv']
+        : [cmd.payload.plugin_id];
+      browserPreviewState.plugin_detections = (browserPreviewState.plugin_detections ?? []).map(
+        (det) => (ids.includes(det.id) ? { ...det, available: true, path: `C:\\winget-preview\\${det.id}.exe` } : det),
+      );
+      break;
+    }
     case 'dispatch_external_agent': {
       if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';
       if (!cmd.payload.task.trim() || cmd.payload.task.trimStart().startsWith('-')) throw 'agent_invalid_task';

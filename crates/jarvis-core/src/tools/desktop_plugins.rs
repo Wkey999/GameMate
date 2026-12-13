@@ -103,6 +103,118 @@ pub fn official_plugin_url(plugin_id: &str) -> Option<&'static str> {
         .map(|(_, url)| *url)
 }
 
+/// 严格写死的 winget 白名单：键为前端插件标识，值为 winget 包 ID 列表。
+/// 绝不接受任意外部包名或 shell 拼接，未知/注入 ID 一律返回 None。
+const WINGET_PLUGIN_PACKAGES: [(&str, &[&str]); 8] = [
+    ("video_play", &["yt-dlp.yt-dlp", "shinchiro.mpv"]),
+    ("yt-dlp", &["yt-dlp.yt-dlp"]),
+    ("mpv", &["shinchiro.mpv"]),
+    ("bbdown", &["nilaoda.BBDown"]),
+    ("kazumi", &["Predidit.Kazumi"]),
+    ("everything", &["voidtools.Everything", "voidtools.Everything.Cli"]),
+    ("sharex", &["ShareX.ShareX"]),
+    ("pot", &["Pylogmon.pot"]),
+];
+
+pub fn winget_packages_for_plugin(plugin_id: &str) -> Option<&'static [&'static str]> {
+    let key = plugin_id.trim().to_ascii_lowercase();
+    WINGET_PLUGIN_PACKAGES
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, pkgs)| *pkgs)
+}
+
+const WINGET_UNAVAILABLE_HINT: &str =
+    "未检测到 Windows 应用安装器（winget），请点击右侧「手动下载」前往官网安装。";
+
+/// winget 一键安装：白名单校验 → 逐包 `winget install --exact`（180 秒单包上限，
+/// 已安装/无需升级均视为成功），返回人话结果说明。
+pub fn install_desktop_plugin_via_winget(plugin_id: &str) -> Result<String, String> {
+    let packages = winget_packages_for_plugin(plugin_id)
+        .ok_or_else(|| "未知的插件，无法提供一键安装。".to_owned())?;
+    let probe = Command::new("winget")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| WINGET_UNAVAILABLE_HINT.to_owned())?;
+    if !probe.status.success() {
+        return Err(WINGET_UNAVAILABLE_HINT.to_owned());
+    }
+
+    let mut installed = Vec::new();
+    let mut already = Vec::new();
+    for pkg in packages {
+        let mut child = Command::new("winget")
+            .args([
+                "install",
+                "--id",
+                pkg,
+                "--exact",
+                "--source",
+                "winget",
+                "--accept-package-agreements",
+                "--accept-source-agreements",
+                "--disable-interactivity",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("启动 winget 失败：{e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let outcome = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let output = child
+                        .wait_with_output()
+                        .map_err(|e| format!("读取 winget 输出失败：{e}"))?;
+                    break Ok((status, output));
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(format!(
+                        "安装 {pkg} 超过 180 秒未完成，请稍后重试或点「手动 ↗」手动安装。"
+                    ));
+                }
+                Err(e) => break Err(format!("winget 进程异常：{e}")),
+            }
+        };
+        let (status, output) = outcome.map_err(|e| e)?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if status.success() {
+            installed.push(*pkg);
+        } else if text.contains("already installed")
+            || text.contains("已安装")
+            || text.contains("-1978335189")
+        {
+            already.push(*pkg);
+        } else {
+            return Err(format!(
+                "安装 {pkg} 失败（winget 退出码 {:?}），可点「手动 ↗」前往官网安装。",
+                status.code()
+            ));
+        }
+    }
+
+    if already.is_empty() {
+        Ok(format!("安装完成：{}", installed.join("、")))
+    } else {
+        Ok(format!(
+            "已就绪（{} 个新装，{} 个此前已装）。",
+            installed.len(),
+            already.len()
+        ))
+    }
+}
+
 fn find_exe_in_dirs(exe_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
         if !dir.is_absolute() || !dir.is_dir() {
@@ -136,6 +248,64 @@ fn collect_search_dirs(extra_patterns: &[&str]) -> Vec<PathBuf> {
     dirs
 }
 
+/// 各插件对应的 winget 便携包目录名令牌（小写匹配）。
+fn winget_dir_tokens(plugin_id: &str) -> &'static [&'static str] {
+    match plugin_id {
+        "yt-dlp" => &["yt-dlp"],
+        "mpv" => &["mpv"],
+        "bbdown" => &["bbdown"],
+        "kazumi" => &["kazumi"],
+        "everything" => &["voidtools", "everything"],
+        "sharex" => &["sharex"],
+        "pot" => &["pot"],
+        _ => &[],
+    }
+}
+
+/// winget 便携包安装后 exe 位于 `%LOCALAPPDATA%\Microsoft\WinGet\Packages`
+/// 的 `<包名>_<版本>` 子目录里，运行中进程的 PATH 不会自动刷新。这里在传入的
+/// 目录（含 WinGet Packages 根）下做最多 3 层、仅限目录名命中插件令牌的
+/// 定向扫描（毫秒级，不扫全盘），保证刚装完不重启即可检出。
+fn find_exe_in_winget_packages_dirs(
+    exe_name: &str,
+    tokens: &[&str],
+    dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if tokens.is_empty() {
+        return None;
+    }
+    let exe_lower = exe_name.to_ascii_lowercase();
+    for dir in dirs {
+        if !dir.is_absolute() || !dir.is_dir() {
+            continue;
+        }
+        let mut stack = vec![(dir.clone(), 0u8)];
+        while let Some((cur, depth)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name_lower = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if path.is_file() && name_lower == exe_lower {
+                    return Some(path);
+                }
+                if depth < 3
+                    && path.is_dir()
+                    && tokens.iter().any(|t| name_lower.contains(t))
+                {
+                    stack.push((path, depth + 1));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn probe_pot_loopback(port: u16) -> bool {
     if port == 0 {
         return false;
@@ -147,6 +317,7 @@ fn probe_pot_loopback(port: u16) -> bool {
 pub fn detect_desktop_plugins(pot_port: u16) -> Vec<DesktopPluginDetection> {
     let common_dirs = collect_search_dirs(&[
         "%LOCALAPPDATA%\\Microsoft\\WinGet\\Links",
+        "%LOCALAPPDATA%\\Microsoft\\WinGet\\Packages",
         "%USERPROFILE%\\scoop\\shims",
         "%LOCALAPPDATA%\\Programs\\yt-dlp",
         "%LOCALAPPDATA%\\Programs\\mpv",
@@ -182,7 +353,8 @@ pub(crate) fn detect_desktop_plugins_in_dirs(
     let mut out: Vec<DesktopPluginDetection> = specs
         .into_iter()
         .map(|(id, name, exe)| {
-            let found = find_exe_in_dirs(exe, dirs);
+            let found = find_exe_in_dirs(exe, dirs)
+                .or_else(|| find_exe_in_winget_packages_dirs(exe, winget_dir_tokens(id), dirs));
             DesktopPluginDetection {
                 id: id.into(),
                 name: name.into(),
@@ -192,7 +364,8 @@ pub(crate) fn detect_desktop_plugins_in_dirs(
         })
         .collect();
 
-    let pot_exe = find_exe_in_dirs("pot.exe", dirs);
+    let pot_exe = find_exe_in_dirs("pot.exe", dirs)
+        .or_else(|| find_exe_in_winget_packages_dirs("pot.exe", &["pot"], dirs));
     let pot_running = pot_exe.is_some() || pot_probe(pot_port);
     out.push(DesktopPluginDetection {
         id: "pot".into(),
@@ -818,5 +991,51 @@ mod tests {
         assert!(det.iter().find(|d| d.id == "pot").unwrap().available);
         assert!(!det.iter().find(|d| d.id == "mpv").unwrap().available);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn winget_whitelist_covers_all_plugins_and_rejects_injection() {
+        assert_eq!(
+            winget_packages_for_plugin("video_play"),
+            Some(&["yt-dlp.yt-dlp", "shinchiro.mpv"][..])
+        );
+        assert_eq!(winget_packages_for_plugin("bbdown"), Some(&["nilaoda.BBDown"][..]));
+        assert_eq!(winget_packages_for_plugin("kazumi"), Some(&["Predidit.Kazumi"][..]));
+        assert_eq!(
+            winget_packages_for_plugin("everything"),
+            Some(&["voidtools.Everything", "voidtools.Everything.Cli"][..])
+        );
+        assert_eq!(winget_packages_for_plugin("sharex"), Some(&["ShareX.ShareX"][..]));
+        assert_eq!(winget_packages_for_plugin("pot"), Some(&["Pylogmon.pot"][..]));
+        assert_eq!(winget_packages_for_plugin("yt-dlp"), Some(&["yt-dlp.yt-dlp"][..]));
+        assert_eq!(winget_packages_for_plugin("mpv"), Some(&["shinchiro.mpv"][..]));
+        assert_eq!(winget_packages_for_plugin("foo; calc"), None);
+        assert_eq!(winget_packages_for_plugin("video_play; calc"), None);
+        assert_eq!(winget_packages_for_plugin("../evil"), None);
+        assert_eq!(winget_packages_for_plugin(""), None);
+        assert_eq!(winget_packages_for_plugin("everything_cli"), None);
+    }
+
+    #[test]
+    fn winget_packages_nested_dirs_detected_without_restart() {
+        let root = std::env::temp_dir().join(format!("gamemate-winget-pkg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mpv_dir = root.join("shinchiro.mpv_2.0.0");
+        fs::create_dir_all(&mpv_dir).unwrap();
+        fs::write(mpv_dir.join("mpv.exe"), b"").unwrap();
+        let es_dir = root.join("voidtools.Everything.Cli_1.0.0");
+        fs::create_dir_all(&es_dir).unwrap();
+        fs::write(es_dir.join("es.exe"), b"").unwrap();
+        let bb_dir = root.join("nilaoda.BBDown_1.0.0");
+        fs::create_dir_all(&bb_dir).unwrap();
+        fs::write(bb_dir.join("BBDown.exe"), b"").unwrap();
+
+        let det = detect_desktop_plugins_in_dirs(&[root.clone()], 60828, |_| false);
+        assert!(det.iter().find(|d| d.id == "mpv").unwrap().available);
+        assert!(det.iter().find(|d| d.id == "everything").unwrap().available);
+        assert!(det.iter().find(|d| d.id == "bbdown").unwrap().available);
+        assert!(!det.iter().find(|d| d.id == "sharex").unwrap().available);
+        assert!(!det.iter().find(|d| d.id == "pot").unwrap().available);
+        let _ = fs::remove_dir_all(&root);
     }
 }

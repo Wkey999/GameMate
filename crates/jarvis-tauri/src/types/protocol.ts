@@ -426,6 +426,7 @@ export type CoreCommand =
   | import('./media').MediaCommand
   | { cmd: 'detect_desktop_plugins' }
   | { cmd: 'open_desktop_plugin_url'; payload: { plugin_id: string } }
+  | { cmd: 'install_desktop_plugin'; payload: { plugin_id: string } }
   | { cmd: 'configure_bailian_tts'; payload: { new_tts_api_key: string | null; voice_map_json: string | null; persona?: PersonaTone } }
   | { cmd: 'start_session' }
   | { cmd: 'stop_session' }

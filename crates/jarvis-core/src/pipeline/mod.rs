@@ -631,6 +631,31 @@ impl JarvisRuntime {
                     .map_err(|_| "open_url_failed")??;
                 self.state.read().await.clone()
             }
+            CoreCommand::InstallDesktopPlugin { plugin_id } => {
+                let pot_port = self.state.read().await.advanced_settings.desktop_plugins.pot_port;
+                let runtime = self.clone();
+                tokio::spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        crate::tools::desktop_plugins::install_desktop_plugin_via_winget(&plugin_id)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("插件安装任务执行失败。".to_owned()));
+                    // 安装完成后立即重新检测，免重启更新前端「已就绪」状态。
+                    let detections = tokio::task::spawn_blocking(move || {
+                        crate::tools::desktop_plugins::detect_desktop_plugins(pot_port)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let mut s = runtime.state.write().await;
+                    s.plugin_detections = detections;
+                    s.last_tts_notice = Some(match result {
+                        Ok(msg) => format!("✅ {msg}"),
+                        Err(e) => format!("⚠ {e}"),
+                    });
+                    runtime.emit_diagnostics(&s);
+                });
+                self.state.read().await.clone()
+            }
             CoreCommand::DispatchExternalAgent(request) => {
                 self.dispatch_external_agent(request).await?;
                 self.state.read().await.clone()

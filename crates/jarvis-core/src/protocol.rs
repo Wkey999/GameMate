@@ -826,6 +826,8 @@ pub enum CoreCommand {
     OpenRecommendedPluginUrl { plugin_id: String },
     DetectDesktopPlugins,
     OpenDesktopPluginUrl { plugin_id: String },
+    /// 用户在扩展页显式点击「一键安装」触发；不在 LLM 工具面暴露。
+    InstallDesktopPlugin { plugin_id: String },
     DetectExternalAgents,
     DispatchExternalAgent(crate::tools::AgentRequest),
     ResolveToolApproval { task_id: String, accept: bool },
