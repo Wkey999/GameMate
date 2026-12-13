@@ -349,6 +349,9 @@ impl JarvisRuntime {
             if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
                 return false;
             }
+            if !self.allow_companion_playback(&guard, speech_gen) {
+                return false;
+            }
             self.tts.set_music_volume(0.20);
             self.mic_flags
                 .suppress_auto_vad

@@ -7,6 +7,7 @@ license.workspace = true
 # Strict architecture invariant:
 # jarvis-core MUST NOT depend on tauri or any GUI framework.
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 rig-core = { version = "=0.47.2", default-features = false, features = ["reqwest", "rustls"] }
 rig-agent = { version = "=0.47.2", default-features = false }
 rig-rmcp = "=0.47.2"

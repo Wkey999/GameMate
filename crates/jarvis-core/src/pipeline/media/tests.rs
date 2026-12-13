@@ -343,6 +343,29 @@ async fn media_ui_and_voice_share_enable_and_game_protection() {
 }
 
 #[tokio::test]
+async fn proactive_song_waits_for_explicit_followup_and_runs_existing_media_once() {
+    let (rt, fake) = fixture();
+    {
+        let mut state = rt.state.write().await;
+        state.running = true;
+        state.voice_phase = VoicePhase::Listening;
+        state.advanced_settings.media_control.enabled = true;
+        state.advanced_settings.media_control.musicdl_auto_play = false;
+    }
+    *rt.last_activity_at.lock().await = Instant::now() - Duration::from_secs(15);
+    rt.tick_companion(|| chrono::NaiveDate::from_ymd_opt(2026, 12, 13).unwrap()
+        .and_hms_opt(9, 0, 15).unwrap()).await;
+    assert!(fake.calls.lock().unwrap().is_empty());
+    let snapshot = rt.state.read().await.clone();
+    assert!(snapshot.recent_qa[0].answer.contains("晴天"));
+    let generation = rt.cancel_for_input();
+    let q = "放吧";
+    assert!(rt.handle_companion_input(q, rt.take_companion_offer(q), &snapshot, generation).await);
+    assert!(rt.take_companion_offer(q).is_none());
+    assert_eq!(fake.calls.lock().unwrap().iter().filter(|c| c.starts_with("spotify:search:")).count(), 1);
+}
+
+#[tokio::test]
 async fn media_search_receipt_is_honest_and_preference_can_be_overridden() {
     let (rt, fake) = fixture();
     let mut events = rt.subscribe();

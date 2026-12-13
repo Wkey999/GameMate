@@ -9,6 +9,7 @@ impl JarvisRuntime {
         *started = true;
         drop(started);
         self.spawn_pbz_companion();
+        self.spawn_proactive();
 
         {
             let mut hk_guard = self.hotkey_handle.lock().await;
@@ -104,6 +105,7 @@ impl JarvisRuntime {
 
                     let mut pvp_interrupt = None;
                     if game_changed {
+                        runtime.clear_companion_context();
                         guard.game_status = proc_snap.game_status.clone();
                         if !allow_save_probe {
                             pvp_interrupt = Some(runtime.enter_pvp_audio_protection());
@@ -707,12 +709,6 @@ impl JarvisRuntime {
             };
             *self.pending_pickup.lock().await = Some((pickup.clone(), Instant::now()));
             ("pickup", label, line)
-        } else if persona.idle_banter_enabled
-            && self.events.lock().is_ok_and(|mut events| events.banter_due(
-                tel, activity.elapsed(), persona.idle_banter_after_secs.into(), now_epoch_ms()))
-        {
-            let line = self.tease_engine.lock().await.pick_idle_banter_line(&tone);
-            ("idle", "（闲置搭话）".to_owned(), line)
         } else {
             return;
         };

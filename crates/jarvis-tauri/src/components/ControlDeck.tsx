@@ -1053,40 +1053,54 @@ export function ControlDeck({
                             })
                           }
                         />
-                        <Switch
-                          label="闲置时主动搭话（讲段子 / 打趣）"
-                          description="法环离线遥测在线时，脱战闲置一段时间后主动聊一句"
-                          value={status.persona_config.idle_banter_enabled ?? true}
-                          labelPosition="start"
-                          labelSpacing="spread"
-                          width="100%"
-                          onChange={(checked) =>
-                            onPersonaChange({
-                              ...status.persona_config,
-                              idle_banter_enabled: checked,
-                            })
-                          }
-                        />
-
-                        <Slider
-                          label="闲置多久开始搭话"
-                          value={status.persona_config.idle_banter_after_secs ?? 300}
-                          min={60}
-                          max={900}
-                          step={60}
-                          isDisabled={!(status.persona_config.idle_banter_enabled ?? true)}
-                          valueDisplay="text"
-                          formatValue={(v) => `${Math.round(v / 60)} 分钟 (${v}s)`}
-                          width="100%"
-                          onChange={(v: number | [number, number]) => {
-                            if (typeof v === 'number') {
-                              onPersonaChange({
-                                ...status.persona_config,
-                                idle_banter_after_secs: Math.round(v),
-                              });
-                            }
-                          }}
-                        />
+                        <SegmentedControl
+                          label="主动陪伴"
+                          size="sm"
+                          layout="fill"
+                          value={status.persona_config.proactive_companion_preset ?? 'Natural'}
+                          onChange={(value) => onPersonaChange({
+                            ...status.persona_config,
+                            proactive_companion_preset: value as 'Quiet' | 'Natural' | 'Lively' | 'Custom',
+                          })}
+                        >
+                          <SegmentedControlItem value="Quiet" label="仅报时" />
+                          <SegmentedControlItem value="Natural" label="自然" />
+                          <SegmentedControlItem value="Lively" label="活跃" />
+                          <SegmentedControlItem value="Custom" label="自定义" />
+                        </SegmentedControl>
+                        {([
+                          ['hourly_chime_enabled', '整点报时'],
+                          ['idle_companion_enabled', '空闲搭话（自然 30–60 分钟，活跃 15–30 分钟）'],
+                          ['recommend_music', '推荐歌曲，等我确认再放'],
+                          ['recommend_news', '推荐游戏新闻（允许联网时预取）'],
+                          ['casual_chat', '闲聊与休息提醒'],
+                          ['quiet_hours_enabled', '免打扰（起止相同则不限制）'],
+                        ] as const).map(([key, label]) => (
+                          <Switch key={key} label={label} labelPosition="start" labelSpacing="spread" width="100%"
+                            isDisabled={key === 'idle_companion_enabled' && status.persona_config.proactive_companion_preset === 'Quiet'}
+                            value={status.persona_config[key] ?? (key === 'idle_companion_enabled' ? status.persona_config.idle_banter_enabled : true) ?? true}
+                            onChange={(checked) => onPersonaChange({
+                              ...status.persona_config, [key]: checked,
+                              ...(key === 'idle_companion_enabled' ? { idle_banter_enabled: checked } : {}),
+                            })}
+                          />
+                        ))}
+                        {([
+                          ['idle_interval_mins', '自定义间隔', 45],
+                          ['quiet_start_hour', '免打扰开始', 1],
+                          ['quiet_end_hour', '免打扰结束', 8],
+                        ] as const).map(([key, label, fallback]) => {
+                          const minutes = key === 'idle_interval_mins';
+                          if (minutes ? status.persona_config.proactive_companion_preset !== 'Custom' : status.persona_config.quiet_hours_enabled === false) return null;
+                          return <Slider key={key} label={label} value={status.persona_config[key] ?? fallback}
+                            min={minutes ? 10 : 0} max={minutes ? 180 : 23} step={1}
+                            valueDisplay="text" width="100%"
+                            formatValue={(v) => minutes ? `${v} 分钟` : `${v}:00`}
+                            onChange={(v: number | [number, number]) => {
+                              if (typeof v === 'number') onPersonaChange({ ...status.persona_config, [key]: Math.round(v) });
+                            }}
+                          />;
+                        })}
 
                         <Switch
                           label="拾取新装备时主动提一句"
@@ -1259,7 +1273,7 @@ export function ControlDeck({
                                   </HStack>
 
                                   <Text weight="semibold" size="sm">
-                                    {item.evidence_sources.includes('法环 · 主动搭话')
+                                    {item.evidence_sources.includes('法环 · 主动搭话') || item.id.startsWith('proactive-')
                                       ? item.question
                                       : `你：${item.question}`}
                                   </Text>

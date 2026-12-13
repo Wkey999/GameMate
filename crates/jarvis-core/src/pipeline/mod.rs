@@ -112,6 +112,7 @@ pub struct JarvisRuntime {
     last_grace_alert_at: Arc<Mutex<Option<Instant>>>,
     last_low_hp_alert_at: Arc<Mutex<Option<Instant>>>,
     /// 最近一次「活跃」时刻（用户提问 / 任何语音播报都会刷新），闲置闲聊的计时基准。
+    companion_schedule: Arc<std::sync::Mutex<proactive::Schedule>>,
     last_activity_at: Arc<Mutex<Instant>>,
     events: Arc<std::sync::Mutex<companion::EventWindow>>,
     pbz: Arc<Mutex<pbz::Tracker>>,
@@ -285,6 +286,7 @@ fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
     }
 }
 
+mod proactive;
 mod background;
 mod companion;
 mod pbz;
@@ -438,6 +440,7 @@ impl JarvisRuntime {
             prev_discovered_graces: Arc::new(Mutex::new(HashMap::new())),
             last_grace_alert_at: Arc::new(Mutex::new(None)),
             last_low_hp_alert_at: Arc::new(Mutex::new(None)),
+            companion_schedule: Default::default(),
             last_activity_at: Arc::new(Mutex::new(Instant::now())),
             events: Default::default(),
             pbz: Default::default(),
@@ -734,6 +737,7 @@ impl JarvisRuntime {
                     if guard.persona_config.tone != cfg.tone {
                         self.clear_memory_suggestion(&mut guard);
                     }
+                    self.clear_companion_context();
                     guard.persona_config = cfg;
                     (
                         guard.advanced_settings.api.clone(),
@@ -982,6 +986,7 @@ impl JarvisRuntime {
                 let mut gate = self.agent_gate.lock().await;
                 let mut guard = self.state.write().await;
                 let mut memory = self.conversation.lock().await;
+                self.clear_companion_context();
                 memory.switch_topic(archive).map_err(|err| {
                     let code = if err.kind() == std::io::ErrorKind::NotFound {
                         "conversation_archive_unavailable"
@@ -1037,7 +1042,7 @@ impl JarvisRuntime {
                 };
                 let runtime = self.clone();
                 let input_ended_at = Instant::now();
-                let generation = self.cancel_active_reply();
+                let generation = self.cancel_for_input();
                 tokio::spawn(async move {
                     runtime.complete_speech_interrupt(generation).await;
                     if !runtime.wait_for_typed_qa(generation).await { return; }
@@ -1547,6 +1552,12 @@ impl JarvisRuntime {
     }
 
     fn cancel_active_reply(&self) -> u64 {
+        let generation = self.cancel_for_input();
+        self.clear_companion_context();
+        generation
+    }
+
+    fn cancel_for_input(&self) -> u64 {
         self.mcp_interrupt_epoch.fetch_add(1, Ordering::SeqCst);
         let generation = self.speech_generation.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         self.proactive_speech_generation.store(0, Ordering::Release);

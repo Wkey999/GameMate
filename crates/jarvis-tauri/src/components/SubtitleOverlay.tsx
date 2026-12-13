@@ -118,7 +118,7 @@ export function SubtitleOverlay() {
       if (!active || generation !== displayGeneration) return;
 
       const durationMs = Math.min(12_000, Math.max(5_000, cleanAnswer.length * 180 + 2_500));
-      displayLine(formatSubtitleMetaLabel(rec.question), cleanAnswer, rec.persona_tone ?? currentTone, durationMs);
+      displayLine(rec.id.startsWith('proactive-') ? rec.question : formatSubtitleMetaLabel(rec.question), cleanAnswer, rec.persona_tone ?? currentTone, durationMs);
     };
 
     const showPreviewLine = async () => {
