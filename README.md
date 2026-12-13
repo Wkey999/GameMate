@@ -6,9 +6,14 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 ## 下载
 
-当前开发版本为 **v2.2.0**，尚未发布。可用版本请以 [Releases](https://github.com/Wkey999/GameMate/releases) 为准。
+当前版本为 **v2.2.1**。可用版本请以 [Releases](https://github.com/Wkey999/GameMate/releases) 为准。
 
-发布后可使用 [Windows x64 安装包 GameMate-Setup-2.2.0.exe](https://github.com/Wkey999/GameMate/releases/download/v2.2.0/GameMate-Setup-2.2.0.exe) 和 [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.2.0/SHA256SUMS.txt)。发布前链接可能无法访问。安装前请核对来源和校验值。
+发布后可使用 [Windows x64 安装包 GameMate-Setup-2.2.1.exe](https://github.com/Wkey999/GameMate/releases/download/v2.2.1/GameMate-Setup-2.2.1.exe) 和 [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.2.1/SHA256SUMS.txt)。安装前请核对来源和校验值。
+
+## 2.2.1 更新
+
+- **Minecraft 零 Mod 整合包深度伴随**。自动识别 CurseForge / Modrinth / Prism / PCL2 / HMCL / 官方启动器实例（支持在「游戏启动台」手动指定或恢复自动识别），可查询整合包名称、Mod 列表、FTB Quests 任务书进度，分析 `latest.log` 与 `crash-reports` 崩溃原因；支持通过 L1 审批从 Modrinth 下载兼容的轻量光影 ZIP 到 `shaderpacks`（不注入进程、不自动启用）。
+- **《鸣潮》荣耀之丘纯语音打牌跟随指导**。严格区分七丘（2.4 重构回 1 费）与拉海洛（3.0/3.1 领域/奇藏/同化、弃牌不回费且以游戏内右上角感叹号为准），覆盖 6 套主流流派与核实词条；仅做只读看屏描述与 1–2 句短口语建议，绝不自动打牌或模拟按键，日常看屏不误触牌桌提示词。
 
 ## 2.2.0 开发版
 

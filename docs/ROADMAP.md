@@ -1,6 +1,11 @@
 # GameMate 迭代路线图（ROADMAP）
 
-更新于 2026-12-13。当前开发版本为 **v2.2.0**，尚未发布。[Windows x64 下载地址](https://github.com/Wkey999/GameMate/releases/download/v2.2.0/GameMate-Setup-2.2.0.exe) 预留给发布后的安装包，现有版本见 [Releases](https://github.com/Wkey999/GameMate/releases)。
+更新于 2026-12-14。当前版本为 **v2.2.1**（已合入 MC 整合包深度伴随与《鸣潮》荣耀之丘纯语音打牌指导）。[Windows x64 下载地址](https://github.com/Wkey999/GameMate/releases/download/v2.2.1/GameMate-Setup-2.2.1.exe) 预留给发布后的安装包，现有版本见 [Releases](https://github.com/Wkey999/GameMate/releases)。
+
+## v2.2.1 新增亮点
+
+- **MC 零 Mod 整合包深度伴随**：自动/手动绑定整合包实例，读取 FTB Quests 任务书与崩溃日志，L1 审批下载 Modrinth 轻量光影 ZIP。
+- **《鸣潮》荣耀之丘纯语音打牌指导**：区分七丘 / 拉海洛两代规则与 6 套主流流派，结合牌桌看屏给短口语建议（纯语音指导，严禁代操作）。
 
 ## v2.2.0 已实现与待验收项
 
