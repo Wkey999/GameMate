@@ -290,8 +290,7 @@ impl Round {
                         format!("{game_id} {display_name}")
                     }
                     _ => String::new(),
-                }) && (wuthering::cards::is_card_question(&self.question)
-                    || wuthering::cards::wants_board_vision(&self.question)))
+                }) && wuthering::cards::wants_board_vision(&self.question))
                 .then(|| wuthering::cards::board_vision_prompt(&self.question));
                 let guard = self.clone();
                 let api = state.advanced_settings.api;

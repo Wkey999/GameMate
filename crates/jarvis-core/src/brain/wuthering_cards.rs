@@ -88,28 +88,29 @@ pub(crate) fn is_card_question(query: &str) -> bool {
 
 pub(crate) fn wants_board_vision(query: &str) -> bool {
     let lower = query.to_ascii_lowercase();
-    [
-        "怎么打",
+    let explicit_board = [
+        "牌面",
+        "手牌",
+        "留牌",
         "留哪张",
         "出哪张",
-        "留牌",
-        "起手留",
         "先重构",
-        "先拍",
+        "起手留",
         "能斩杀",
         "斩杀吗",
-        "怎么防",
         "看下牌面",
         "看看牌面",
-        "帮我看",
-        "这把",
-        "这回合",
-        "对面这套",
-        "手牌",
         "卡手",
     ]
     .iter()
-    .any(|kw| lower.contains(kw))
+    .any(|kw| lower.contains(kw));
+    if explicit_board {
+        return true;
+    }
+    let general_decision = ["帮我看", "这把", "怎么打", "先拍", "这回合", "怎么防", "对面这套"]
+        .iter()
+        .any(|kw| lower.contains(kw));
+    general_decision && is_card_question(query)
 }
 
 pub(crate) fn board_vision_prompt(question: &str) -> String {
@@ -151,7 +152,7 @@ pub(crate) fn lookup_card_guide(query: &str) -> String {
         }
         CardRegion::Unknown => {
             sections.push(
-                "【两代地区规则区分】先看所在地区：七丘（2.4）重构可返还 1 点能量，调谐严格 1→1→3；拉海洛（3.0/3.1）引入领域与奇藏且社区实测弃牌/调谐不回费，领域充能留 2 以下，以游戏内右上角感叹号为准。核实词条：调谐、变幻、重构、同化、万变、充能、爆发、坚韧、嘲讽、隐身、钳制、协调。"
+                "【两代地区规则区分】先看所在地区：七丘（2.4）重构可返还 1 点能量，调谐严格 1→1→3；拉海洛（3.0/3.1）引入领域与奇藏且社区实测弃牌/调谐不回费，领域充能留 2 以下，以游戏内右上角感叹号为准。"
                     .to_owned(),
             );
         }
@@ -269,7 +270,12 @@ mod tests {
     fn distinguishes_board_vision_from_pure_rules() {
         assert!(wants_board_vision("帮我看下牌面这回合怎么打"));
         assert!(wants_board_vision("起手留哪张，先重构还是先拍"));
+        assert!(wants_board_vision("荣耀之丘这把怎么打"));
         assert!(wants_board_vision("这把能斩杀吗"));
+        assert!(!wants_board_vision("帮我看下这把武器"));
+        assert!(!wants_board_vision("这个 Boss 怎么打"));
+        assert!(!is_card_question("帮我看下这把武器"));
+        assert!(!is_card_question("这个 Boss 怎么打"));
         assert!(!wants_board_vision("七丘调谐规则是什么"));
         assert!(!wants_board_vision("奇藏卡是什么作用"));
     }
