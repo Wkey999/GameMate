@@ -61,19 +61,55 @@ fn quiet(p: &ProactiveConfig, h: u32) -> bool {
 }
 
 fn interest<'a>(texts: impl Iterator<Item = &'a str>) -> &'static str {
-    const PUBLIC: [&str; 7] = [
+    const PUBLIC: &[&str] = &[
+        "影之刃零",
+        "鸣潮",
+        "我的世界",
         "艾尔登法环",
         "黑暗之魂",
+        "周杰伦",
+        "日文",
+        "动漫",
+        "古风",
+        "说唱",
+        "纯音乐",
         "爵士",
         "摇滚",
         "钢琴",
         "古典",
+        "NBA",
+        "篮球",
+        "电竞",
+        "科技",
+        "AI",
         "游戏",
     ];
     texts
         .filter_map(|t| PUBLIC.iter().copied().find(|tag| t.contains(tag)))
         .next()
         .unwrap_or("游戏")
+}
+
+// Never substitute a memory fragment or a playback title into an external search.
+fn public_song(tag: &str, rotation: usize) -> (&'static str, &'static str) {
+    match tag {
+        "影之刃零" | "古风" => ("沧海一声笑", "许冠杰"),
+        "鸣潮" | "日文" => ("Lemon", "米津玄师"),
+        "我的世界" => ("Sweden", "C418"),
+        "艾尔登法环" | "黑暗之魂" => ("Gwyn, Lord of Cinder", "Motoi Sakuraba"),
+        "周杰伦" => ("七里香", "周杰伦"),
+        "动漫" => ("青鸟", "生物股长"),
+        "说唱" => ("Lose Yourself", "Eminem"),
+        "纯音乐" => ("River Flows in You", "Yiruma"),
+        "爵士" => ("Take Five", "The Dave Brubeck Quartet"),
+        "摇滚" => ("Yellow", "Coldplay"),
+        "钢琴" | "古典" => ("Clair de lune", "Debussy"),
+        "NBA" | "篮球" => ("斗牛", "周杰伦"),
+        "电竞" => ("Warriors", "Imagine Dragons"),
+        "科技" | "AI" => ("Digital Love", "Daft Punk"),
+        _ if rotation % 2 == 0 => ("晴天", "周杰伦"),
+        _ => ("起风了", "买辣椒也用券"),
+    }
 }
 
 fn online(s: &SnapshotStatus) -> bool {
@@ -93,9 +129,11 @@ impl Schedule {
     }
     fn control(&mut self, q: &str, now: NaiveDateTime) -> Option<&'static str> {
         let (date, reply) = match q {
-            "今天别主动找我聊天了" | "今天别主动说话了" | "安静一天" => {
-                (Some(now.date()), "好，今天不主动搭话，也不报时了。")
-            }
+            "今天别主动找我聊天了"
+            | "今天别主动说话了"
+            | "安静一天"
+            | "今天别搭话了"
+            | "今天别报时了" => (Some(now.date()), "好，今天不主动搭话，也不报时了。"),
             "恢复主动搭话" => (None, "好，恢复原来的陪伴设置了。"),
             _ => return None,
         };
@@ -170,8 +208,17 @@ impl Schedule {
             return None;
         }
         match (&offer, q) {
-            (Song { .. }, "放吧" | "来一首" | "播放吧")
-            | (News { .. }, "讲讲那条新闻" | "展开说说") => Some(offer),
+            (_, "好" | "好啊" | "好呀" | "好的" | "行" | "可以" | "要")
+            | (
+                Song { .. },
+                "放吧" | "播吧" | "播放吧" | "来一首" | "放一首" | "听吧" | "放呗" | "好啊放吧"
+                | "好呀放吧",
+            )
+            | (
+                News { .. },
+                "讲讲那条新闻" | "展开说说" | "讲讲" | "说说" | "听听" | "讲一下" | "说一下"
+                | "听摘要",
+            ) => Some(offer),
             _ => None,
         }
     }
@@ -360,13 +407,7 @@ impl JarvisRuntime {
         if !s.advanced_settings.media_control.enabled {
             return None;
         }
-        let (query, artist) = match self.public_interest(s) {
-            "爵士" => ("Take Five", "The Dave Brubeck Quartet"),
-            "摇滚" => ("Yellow", "Coldplay"),
-            "钢琴" | "古典" => ("Clair de lune", "Debussy"),
-            _ if rotation % 2 == 0 => ("晴天", "周杰伦"),
-            _ => ("起风了", "买辣椒也用券"),
-        };
+        let (query, artist) = public_song(self.public_interest(s), rotation);
         Some(Song {
             query: query.into(),
             artist: artist.into(),
@@ -784,15 +825,37 @@ fn record(
     }
 }
 
+fn short_line_payload(api: &ApiProviderConfig, prompt: &str) -> serde_json::Value {
+    use crate::brain::{
+        http::is_siliconflow_api_url, should_disable_thinking, should_use_low_reasoning_effort,
+    };
+    use serde_json::json;
+    let (base, model) = (&api.base_url, &api.vision_model);
+    let mut body = json!({
+        "model":model, "stream":false, "max_tokens":64,
+        "messages":[{"role":"user","content":prompt}]
+    });
+    if should_disable_thinking(base, model) {
+        if is_siliconflow_api_url(base) {
+            body["enable_thinking"] = json!(false);
+        } else {
+            body["thinking"] = json!({"type":"disabled"});
+        }
+    } else if should_use_low_reasoning_effort(base, model) {
+        body["reasoning_effort"] = json!("low");
+    }
+    body
+}
+
 async fn short_line(api: &ApiProviderConfig, prompt: String) -> Option<String> {
     let key = load_api_key_for_base_url_dpapi(&api.base_url).ok()??;
     if key.trim().is_empty() {
         return None;
     }
     let endpoint = format!("{}/chat/completions", api.base_url.trim_end_matches('/'));
-    let body = serde_json::json!({"model":api.vision_model,"messages":[{"role":"user","content":prompt}],"max_tokens":64,"stream":false});
+    let body = short_line_payload(api, &prompt);
     let bytes = reqwest::Client::builder()
-        .timeout(Duration::from_millis(1800))
+        .timeout(Duration::from_millis(3000))
         .build()
         .ok()?
         .post(endpoint)
@@ -926,7 +989,13 @@ mod tests {
     fn snooze_restores_and_private_inputs_never_become_prompt_text() {
         let mut plan = Schedule::default();
         let p = ProactiveConfig::default();
-        for q in ["今天别主动找我聊天了", "今天别主动说话了", "安静一天"] {
+        for q in [
+            "今天别主动找我聊天了",
+            "今天别主动说话了",
+            "安静一天",
+            "今天别搭话了",
+            "今天别报时了",
+        ] {
             assert!(matches!(
                 evaluate_utterance(q, &AudioConfig::default(), false),
                 UtteranceDecision::Ask(_)
@@ -945,6 +1014,110 @@ mod tests {
     }
 
     #[test]
+    fn exact_consent_is_scoped_to_the_next_turn_and_offer_kind() {
+        let now = Instant::now();
+        let song = Song {
+            query: "合成".into(),
+            artist: "测试".into(),
+            local_id: None,
+        };
+        let news = article(100);
+        let mut plan = Schedule::default();
+        for (phrases, play, read) in [
+            ("好 好啊 好呀 好的 行 可以 要", true, true),
+            (
+                "放吧 播吧 播放吧 来一首 放一首 听吧 放呗 好啊放吧 好呀放吧",
+                true,
+                false,
+            ),
+            (
+                "讲讲那条新闻 展开说说 讲讲 说说 听听 讲一下 说一下 听摘要",
+                false,
+                true,
+            ),
+            (
+                "好像不行 不要 不好 别放吧 不可以 不要讲讲 我想听听你的看法 好啊放吧然后下载 他说可以 好的不用了 嗯 帮我下载",
+                false,
+                false,
+            ),
+        ] {
+            for q in phrases.split_whitespace() {
+                for (offer, accepted) in [(&song, play), (&news, read)] {
+                    assert!(plan.take(q, now).is_none());
+                    plan.pending = Some((now, offer.clone()));
+                    assert_eq!(plan.take(q, now).is_some(), accepted, "{q}");
+                    assert!(plan.take("好", now).is_none());
+                    plan.pending = Some((now, offer.clone()));
+                    assert!(plan.take(q, now + OFFER).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn public_tags_and_music_candidates_never_echo_private_text() {
+        for tag in "影之刃零 鸣潮 我的世界 艾尔登法环 黑暗之魂 周杰伦 日文 动漫 古风 说唱 纯音乐 爵士 摇滚 钢琴 古典 NBA 篮球 电竞 科技 AI 游戏".split_whitespace() {
+            let memory = format!("姓名和邮箱 secret@example.invalid 我喜欢{tag}游戏");
+            let public = interest([memory.as_str()].into_iter());
+            assert_eq!(public, tag);
+            let song = public_song(public, 0);
+            assert!(!song.0.is_empty() && !song.1.is_empty());
+            assert!(!song.0.contains("secret") && !song.1.contains("secret"));
+            if tag != "游戏" {
+                assert_ne!(song, public_song("游戏", 0));
+            }
+        }
+        assert_eq!(public_song("未知私人文本", 0), ("晴天", "周杰伦"));
+        assert_eq!(public_song("我的世界", 0), ("Sweden", "C418"));
+        assert_eq!(public_song("篮球", 0), ("斗牛", "周杰伦"));
+    }
+
+    #[test]
+    fn short_line_gateway_options_are_mutually_exclusive() {
+        use serde_json::json;
+        for (base, model, options) in [
+            (
+                "https://api.siliconflow.cn/v1",
+                "deepseek-ai/DeepSeek-V4.1-Flash",
+                json!({"enable_thinking":false}),
+            ),
+            (
+                "https://api.deepseek.com/v1",
+                "deepseek-flash",
+                json!({"thinking":{"type":"disabled"}}),
+            ),
+            (
+                "https://api.openai.com/v1",
+                "gpt-6.1-terra",
+                json!({"reasoning_effort":"low"}),
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "gemini-4-hydrogen",
+                json!({"reasoning_effort":"low"}),
+            ),
+            (
+                "https://api.deepseek.com/v1",
+                "deepseek-reasoner",
+                json!({}),
+            ),
+            ("https://example.invalid/v1", "plain", json!({})),
+        ] {
+            let api = ApiProviderConfig {
+                base_url: base.into(),
+                vision_model: model.into(),
+                ..Default::default()
+            };
+            let mut expected = json!({"model":model,"messages":[{"role":"user","content":"测试"}],"max_tokens":64,"stream":false});
+            expected
+                .as_object_mut()
+                .unwrap()
+                .extend(options.as_object().unwrap().clone());
+            assert_eq!(short_line_payload(&api, "测试"), expected);
+        }
+    }
+
+    #[test]
     fn cache_expiry_dedupe_and_one_shot_consent() {
         let mut plan = Schedule::default();
         plan.cache.push(article(100));
@@ -959,21 +1132,6 @@ mod tests {
             assert!(plan.take(q, now).is_none());
             plan.pending = Some((now, news.clone()));
             assert!(plan.take(q, now + OFFER).is_none());
-        }
-        for q in ["放吧", "来一首", "播放吧", "别放吧", "嗯", "帮我下载"] {
-            plan.pending = Some((
-                now,
-                Song {
-                    query: "合成".into(),
-                    artist: "测试".into(),
-                    local_id: None,
-                },
-            ));
-            assert_eq!(
-                plan.take(q, now).is_some(),
-                matches!(q, "放吧" | "来一首" | "播放吧")
-            );
-            assert!(plan.take("放吧", now).is_none());
         }
     }
 
