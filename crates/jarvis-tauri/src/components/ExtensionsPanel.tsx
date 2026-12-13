@@ -1,9 +1,12 @@
-import { Text, VStack } from '@astryxdesign/core';
+import { useState } from 'react';
+import { DEFAULT_EXTERNAL_AGENTS } from '../types/agents';
+import { DEFAULT_MEDIA_CONFIG } from '../types/media';
+import { Badge, Button, Dialog, DialogHeader, HStack, Text, VStack } from '@astryxdesign/core';
 import type { AgentCommand } from '../types/agents';
 import type { MediaCommand } from '../types/media';
 import type { SnapshotStatus } from '../types/protocol';
 import { ExternalAgentsCard } from './ExternalAgentsCard';
-import { DesktopPluginsCard } from './DesktopPluginsCard';
+import { DesktopPluginsCard, PLUGIN_ROWS, useDesktopPlugins } from './DesktopPluginsCard';
 import { MediaControlCard } from './MediaControlCard';
 import { McpServersCard } from './McpServersCard';
 import type { SaveSettingsHandler } from './SettingsPanels';
@@ -14,11 +17,45 @@ export function ExtensionsPanel({ status, onSaveSettings, onMediaCommand, onAgen
   onAgentCommand: (command: AgentCommand) => Promise<boolean>;
   onMcpCommand: (command: import('../types/mcp').McpCommand) => Promise<boolean>;
 }) {
-  return <VStack gap={4}>
-    <Text type="supporting">这里管三件事：听歌、加工具、叫帮手。看不懂的都可以不填，默认就能用。</Text>
-    <MediaControlCard status={status} onSaveSettings={onSaveSettings} onCommand={onMediaCommand} />
-    <McpServersCard status={status} onSaveSettings={onSaveSettings} onCommand={onMcpCommand} />
-    <ExternalAgentsCard status={status} onSaveSettings={onSaveSettings} onCommand={onAgentCommand} />
-    <DesktopPluginsCard status={status} onSaveSettings={onSaveSettings} />
+  const [active, setActive] = useState<string | null>(null);
+  const plugins = useDesktopPlugins({ status, onSaveSettings });
+  const settings = status.advanced_settings;
+  const cards = [
+    { id: 'media', label: '听歌与电台', hint: '点歌与播放控制', icon: 'M9 17V5l11-2v12M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M20 15a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+      state: (settings.media_control ?? DEFAULT_MEDIA_CONFIG).enabled ? '已开启' : '已关闭' },
+    { id: 'agents', label: '外部 AI 帮手', hint: '委派任务给助手', icon: 'M12 3v4M4 7h16v13H4zM8 12v2m8-2v2M10 17h4M2 11v5m20-5v5',
+      state: (settings.external_agents ?? DEFAULT_EXTERNAL_AGENTS).enabled ? '已开启' : '已关闭' },
+    ...PLUGIN_ROWS.map(row => ({ ...row, state: plugins.rowReady(row) ? '已就绪' : '未安装' })),
+  ];
+  const selected = PLUGIN_ROWS.find(row => row.id === active);
+  const advanced = '高级工具（MCP）';
+  const close = () => setActive(null);
+  return <VStack gap={3}>
+    <HStack justify="end" align="center" gap={2} wrap="wrap">
+      <Button label="重新检测" size="sm" isDisabled={plugins.busy || Boolean(plugins.installing)}
+        onClick={() => void plugins.detect()} />
+      <Button label={advanced} variant="ghost" size="sm" onClick={() => setActive('mcp')} />
+    </HStack>
+    {!active && plugins.notice && <Text role="status">{plugins.notice}</Text>}
+    <section className="gm-extension-grid" aria-label="扩展与插件">
+      {cards.map(card => <button key={card.id} type="button" className="gm-extension-tile"
+        aria-haspopup="dialog" onClick={() => setActive(card.id)}>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={card.icon} /></svg>
+        <Badge variant={card.state === '已就绪' || card.state === '已开启' ? 'success' : 'neutral'} label={card.state} />
+        <strong>{card.label}</strong>
+        <small>{card.hint}</small>
+      </button>)}
+    </section>
+    {active && <Dialog isOpen onOpenChange={close} className="gm-game-launcher-dialog"
+      width={selected ? 480 : 720} maxHeight="88dvh" padding={4}>
+      <DialogHeader title={cards.find(card => card.id === active)?.label ?? advanced} onOpenChange={close} />
+      <VStack isScrollable paddingBlockStart={3}>
+        {active === 'media' && <MediaControlCard status={status} onSaveSettings={onSaveSettings} onCommand={onMediaCommand} />}
+        {active === 'agents' && <ExternalAgentsCard status={status} onSaveSettings={onSaveSettings} onCommand={onAgentCommand} />}
+        {active === 'mcp' && <McpServersCard status={status} onSaveSettings={onSaveSettings} onCommand={onMcpCommand} />}
+        {selected && <DesktopPluginsCard row={selected} plugins={plugins} />}
+      </VStack>
+    </Dialog>}
   </VStack>;
 }

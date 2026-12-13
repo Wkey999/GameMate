@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Collapsible, Heading, HStack, Switch, Text, TextInput, VStack } from '@astryxdesign/core';
+import { Badge, Button, Collapsible, HStack, Switch, Text, TextInput, VStack } from '@astryxdesign/core';
 import { useEffect, useState } from 'react';
 import { dispatchCoreCommand } from '../services/coreBridge';
 import type { DesktopPluginDetection, DesktopPluginsConfig, SnapshotStatus } from '../types/protocol';
@@ -13,52 +13,58 @@ interface PluginRow {
   usage: string;
   /** 视为已就绪需要全部在位的插件检测 ID。 */
   pluginIds: string[];
-  /** 未就绪时的兜底官方入口（取 PLUGIN_OFFICIAL_URLS 里的第一个）。 */
-  manualId: string;
+  hint: string;
+  icon: string;
 }
 
-const PLUGIN_ROWS: PluginRow[] = [
+export const PLUGIN_ROWS: PluginRow[] = [
   {
     id: 'video_play',
     label: '小窗看视频',
     usage: '说「帮我找 B 站 XX 攻略视频播放」，装好后直接小窗播（没装也会自动开网页搜）',
     pluginIds: ['yt-dlp', 'mpv'],
-    manualId: 'yt-dlp',
+    hint: '搜索并播放视频',
+    icon: 'M3 5h18v14H3z M10 9l5 3-5 3z',
   },
   {
     id: 'bbdown',
     label: 'B 站视频下载',
     usage: '说「帮我下载这个 B 站视频」，确认后自动存到「下载」文件夹',
     pluginIds: ['bbdown'],
-    manualId: 'bbdown',
+    hint: '保存视频到本地',
+    icon: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   },
   {
     id: 'kazumi',
     label: '追番看动画',
     usage: '说「打开 Kazumi 追番」，一键唤起看番软件',
     pluginIds: ['kazumi'],
-    manualId: 'kazumi',
+    hint: '打开番剧播放器',
+    icon: 'M8 3l4 4 4-4M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2M8 12v3m8-3v3',
   },
   {
     id: 'everything',
     label: '全盘秒找文件',
     usage: '说「找一下电脑里昨天的 XX 文档」，毫秒级列出文件路径',
     pluginIds: ['everything'],
-    manualId: 'everything',
+    hint: '按文件名搜索',
+    icon: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
   },
   {
     id: 'sharex',
     label: '语音录屏 / 截动图',
     usage: '说「帮我录一段屏」或「截个动图」，确认后立刻开录',
     pluginIds: ['sharex'],
-    manualId: 'sharex',
+    hint: '录制精彩瞬间',
+    icon: 'M3 6h12v12H3zM15 10l6-3v10l-6-3z',
   },
   {
     id: 'pot',
     label: '生肉屏幕翻译',
     usage: '打开 Pot 后说「翻译一下这段外语」，直接翻成中文',
     pluginIds: ['pot'],
-    manualId: 'pot',
+    hint: '翻译外语文本',
+    icon: 'M3 6h12M9 3v3m3 0q-1 8-9 12M6 9q1 4 5 6m1 6 5-12 5 12m-8-4h6',
   },
 ];
 
@@ -69,7 +75,7 @@ const DEFAULT_CONFIG: DesktopPluginsConfig = {
   pot_port: 60828,
 };
 
-export function DesktopPluginsCard({
+export function useDesktopPlugins({
   status,
   onSaveSettings,
 }: {
@@ -112,7 +118,7 @@ export function DesktopPluginsCard({
     setBusy(true);
     setNotice('');
     try {
-      await onSaveSettings(
+      const saved = await onSaveSettings(
         {
           ...status.advanced_settings,
           desktop_plugins: { ...cfg, ...patch },
@@ -121,8 +127,11 @@ export function DesktopPluginsCard({
         null,
         null,
       );
+      if (!saved) setNotice('保存插件配置失败。');
+      return saved;
     } catch {
       setNotice('保存插件配置失败。');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -157,7 +166,7 @@ export function DesktopPluginsCard({
       void detect();
       setRowNotice((prev) => ({
         ...prev,
-        [row.id]: '一键安装没成功（可能未启用 winget 或网络超时），可点「手动 ↗」去官网下载。',
+        [row.id]: '一键安装没成功（可能未启用 winget 或网络超时），可点「手动下载」去官网下载。',
       }));
     } finally {
       setInstalling(null);
@@ -165,100 +174,49 @@ export function DesktopPluginsCard({
   };
 
   const savePotPort = async () => {
-    const parsed = Number.parseInt(potPortInput.trim(), 10);
+    const parsed = Number(potPortInput.trim());
     if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
       setNotice('Pot 端口需为 1024–65535 之间的整数。');
       return;
     }
-    await saveConfig({ pot_port: parsed });
-    await detect();
+    if (await saveConfig({ pot_port: parsed })) await detect();
   };
 
   const rowReady = (row: PluginRow) =>
     row.pluginIds.every((id) => detections.find((d) => d.id === id)?.available);
 
-  return (
-    <Card padding={4}>
-      <VStack gap={3}>
-        <HStack justify="between" align="center" wrap="wrap" gap={2}>
-          <Heading level={3}>实用与娱乐插件</Heading>
-          <Button label="重新检测" size="sm" isDisabled={busy} onClick={() => void detect()} />
-        </HStack>
+  return { cfg, busy, installing, notice, rowNotice, detections, detect, rowReady, saveConfig,
+    potPortInput, setPotPortInput, savePotPort, install, openOfficial };
+}
 
-        <Text type="supporting" size="sm">
-          点一下「一键安装」自动配好，装完直接张嘴喊就能用。
-        </Text>
-
-        <Switch
-          label="启用实用与娱乐插件"
-          value={cfg.enabled}
-          labelPosition="start"
-          labelSpacing="spread"
-          width="100%"
-          isDisabled={busy}
-          onChange={(enabled) => void saveConfig({ enabled })}
-        />
-
-        <VStack gap={3}>
-          {PLUGIN_ROWS.map((row) => {
-            const ready = rowReady(row);
-            const installingRow = installing === row.id;
-            return (
-              <VStack key={row.id} gap={1}>
-                <HStack justify="between" align="center" gap={2} wrap="wrap">
-                  <HStack gap={2} align="center" wrap="wrap">
-                    <Text size="sm" weight="semibold">{row.label}</Text>
-                    <Badge
-                      variant={ready ? 'success' : installingRow ? 'info' : 'neutral'}
-                      label={ready ? '已就绪' : installingRow ? '安装中…' : '未安装'}
-                    />
-                  </HStack>
-                  <HStack gap={2} align="center">
-                    {!ready && (
-                      <Button
-                        label={installingRow ? '安装中…' : '一键安装'}
-                        size="sm"
-                        variant="primary"
-                        isDisabled={Boolean(installing)}
-                        onClick={() => void install(row)}
-                      />
-                    )}
-                    {!ready && (
-                      <Button
-                        label="手动 ↗"
-                        size="sm"
-                        variant="ghost"
-                        isDisabled={Boolean(installing)}
-                        onClick={() => void openOfficial(row.manualId)}
-                      />
-                    )}
-                  </HStack>
-                </HStack>
-                <Text type="supporting" size="xsm">
-                  怎么用：{row.usage}
-                </Text>
-                {rowNotice[row.id] && (
-                  <Text role="status" size="xsm">{rowNotice[row.id]}</Text>
-                )}
-              </VStack>
-            );
-          })}
-        </VStack>
-
-        <Collapsible trigger="高级端口（可选）" defaultIsOpen={false}>
-          <HStack gap={2} align="end" wrap="wrap">
-            <TextInput
-              label="Pot 本地端口"
-              value={potPortInput}
-              placeholder="60828"
-              onChange={setPotPortInput}
-            />
-            <Button label="保存端口" size="sm" isDisabled={busy} onClick={() => void savePotPort()} />
-          </HStack>
-        </Collapsible>
-
-        {notice && <Text role="status" size="sm">{notice}</Text>}
-      </VStack>
-    </Card>
-  );
+export function DesktopPluginsCard({ row, plugins }: {
+  row: PluginRow;
+  plugins: ReturnType<typeof useDesktopPlugins>;
+}) {
+  const { cfg, busy, installing, notice, rowNotice, detections, rowReady, saveConfig,
+    potPortInput, setPotPortInput, savePotPort, install, openOfficial } = plugins;
+  const ready = rowReady(row);
+  return <VStack gap={3}>
+    <Text>{row.usage}</Text>
+    {row.pluginIds.map(id => {
+      const plugin = detections.find(item => item.id === id);
+      return <HStack key={id} align="center" gap={2} wrap="wrap">
+        <Text weight="semibold">{plugin?.name ?? id}</Text>
+        <Badge variant={plugin?.available ? 'success' : 'neutral'} label={plugin?.available ? '已就绪' : '未安装'} />
+        <Button label="手动下载 ↗" size="sm" variant="ghost" onClick={() => void openOfficial(id)} />
+      </HStack>;
+    })}
+    <Button label={installing === row.id ? '安装中…' : '一键安装'} variant="primary"
+      isDisabled={ready || Boolean(installing) || busy} onClick={() => void install(row)} />
+    {rowNotice[row.id] && <Text role="status" size="sm">{rowNotice[row.id]}</Text>}
+    <Switch label="启用实用与娱乐插件（全局）" value={cfg.enabled} labelPosition="start"
+      labelSpacing="spread" width="100%" isDisabled={busy} onChange={enabled => void saveConfig({ enabled })} />
+    {row.id === 'pot' && <Collapsible trigger="高级端口（可选）" defaultIsOpen={false}>
+      <HStack gap={2} align="end" wrap="wrap">
+        <TextInput label="Pot 本地端口" value={potPortInput} placeholder="60828" onChange={setPotPortInput} />
+        <Button label="保存端口" size="sm" isDisabled={busy} onClick={() => void savePotPort()} />
+      </HStack>
+    </Collapsible>}
+    {notice && <Text role="status" size="sm">{notice}</Text>}
+  </VStack>;
 }

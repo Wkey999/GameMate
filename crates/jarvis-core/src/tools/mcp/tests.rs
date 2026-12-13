@@ -162,6 +162,10 @@ fn mcp_config_defaults_ids_urls_shell_and_secret_debug() {
     legacy.as_object_mut().unwrap().remove("mcp");
     let settings: crate::protocol::AdvancedSettings = serde_json::from_value(legacy).unwrap();
     assert!(settings.mcp.enabled);
+    let disabled: McpConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+    assert!(!disabled.enabled);
+    let saved = serde_json::to_value(&disabled).unwrap();
+    assert_eq!(serde_json::from_value::<McpConfig>(saved).unwrap(), disabled);
     assert!(settings.mcp.servers.is_empty());
     for id in ["", "a b", "中文", "a.b", "x/", &"a".repeat(33)] {
         let mut c = config();

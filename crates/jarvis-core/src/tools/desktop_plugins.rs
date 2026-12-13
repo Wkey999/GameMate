@@ -316,6 +316,199 @@ fn find_exe_in_winget_packages_dirs(
     None
 }
 
+// Only a known publisher may supply the AppsFolder target.
+const KAZUMI_FAMILY: &str = "com.flutter.kazumi_wbnnev551gwxy";
+
+fn kazumi_target(marker: &str) -> Option<String> {
+    let id = marker.strip_prefix("msix:")?;
+    (id == format!("{KAZUMI_FAMILY}!kazumi")).then(|| format!(r"shell:AppsFolder\{id}"))
+}
+
+fn local_unlinked(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let Prefix::Disk(letter) = prefix.kind() else {
+            return false;
+        };
+        let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        // Removable or fixed disk only. Reject mapped shares before probing files.
+        if !matches!(
+            unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) },
+            2 | 3
+        ) {
+            return false;
+        }
+    }
+    // Check parents first so a junction cannot redirect even the metadata probe.
+    path.ancestors()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .all(|part| {
+            let Ok(meta) = part.symlink_metadata() else {
+                return false;
+            };
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            }
+            #[cfg(not(windows))]
+            {
+                !meta.is_symlink()
+            }
+        })
+}
+
+fn kazumi_package(packages: &Path) -> Option<String> {
+    let dir = packages.join(KAZUMI_FAMILY);
+    (local_unlinked(&dir) && dir.is_dir()).then(|| format!("msix:{KAZUMI_FAMILY}!kazumi"))
+}
+
+#[cfg(windows)]
+mod uninstall {
+    use super::*;
+    use windows::{
+        Win32::{Foundation::ERROR_SUCCESS, System::Registry::*},
+        core::{PCWSTR, PWSTR, w},
+    };
+
+    // Never interpret registry strings as commands. Only take a directory and
+    // append our own executable name (Everything's CLI lives beside the GUI).
+    pub(super) fn candidate(raw: &str, icon: bool, key: &str) -> Option<(&'static str, PathBuf)> {
+        let mut value = raw.trim();
+        if icon
+            && let Some((file, index)) = value.rsplit_once(',')
+            && index.trim().parse::<i32>().is_ok()
+        {
+            value = file.trim();
+        }
+        if let Some(quoted) = value.strip_prefix('"') {
+            value = quoted.strip_suffix('"')?;
+        }
+        let bytes = value.as_bytes();
+        if bytes.len() < 4
+            || !bytes[0].is_ascii_alphabetic()
+            || &bytes[1..3] != b":\\"
+            || value[3..].contains([':', '"', '/', '|', '<', '>', '*', '?'])
+            || value.chars().any(char::is_control)
+            || value.split('\\').any(|part| part.ends_with(['.', ' ']))
+        {
+            return None;
+        }
+        let path = Path::new(value);
+        let dir = if icon { path.parent()? } else { path };
+        let leaf = dir.file_name()?.to_str()?;
+        for (id, exe) in [
+            ("sharex", "ShareX.exe"),
+            ("everything", "es.exe"),
+            ("pot", "pot.exe"),
+            ("kazumi", "kazumi.exe"),
+            ("mpv", "mpv.exe"),
+            ("yt-dlp", "yt-dlp.exe"),
+            ("bbdown", "BBDown.exe"),
+        ] {
+            let matches = if icon {
+                let name = path.file_name()?.to_str()?;
+                name.eq_ignore_ascii_case(exe)
+                    || (id == "everything" && name.eq_ignore_ascii_case("Everything.exe"))
+            } else {
+                leaf.eq_ignore_ascii_case(id)
+                    || key
+                        .split(['_', ' ', '.'])
+                        .any(|token| token.eq_ignore_ascii_case(id))
+            };
+            if matches {
+                return Some((id, dir.join(exe)));
+            }
+        }
+        None
+    }
+
+    pub(super) fn probe(mut results: Vec<DesktopPluginDetection>) -> Vec<DesktopPluginDetection> {
+        if results.iter().all(|row| row.available) {
+            return results;
+        }
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            for root in [
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+                w!("Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+            ] {
+                let mut handle = HKEY::default();
+                if unsafe {
+                    RegOpenKeyExW(hive, root, None, KEY_READ | KEY_WOW64_64KEY, &mut handle)
+                } != ERROR_SUCCESS
+                {
+                    continue;
+                }
+                let mut name = [0u16; 256];
+                let mut data = [0u16; 4096];
+                for index in 0.. {
+                    let mut len = name.len() as u32;
+                    if unsafe {
+                        RegEnumKeyExW(
+                            handle,
+                            index,
+                            Some(PWSTR(name.as_mut_ptr())),
+                            &mut len,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                    } != ERROR_SUCCESS
+                    {
+                        break;
+                    }
+                    let key = String::from_utf16_lossy(&name[..len as usize]);
+                    for (field, icon) in [(w!("InstallLocation"), false), (w!("DisplayIcon"), true)]
+                    {
+                        let mut size = std::mem::size_of_val(&data) as u32;
+                        if unsafe {
+                            RegGetValueW(
+                                handle,
+                                PCWSTR(name.as_ptr()),
+                                field,
+                                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                                None,
+                                Some(data.as_mut_ptr().cast()),
+                                Some(&mut size),
+                            )
+                        } != ERROR_SUCCESS
+                            || size < 2
+                        {
+                            continue;
+                        }
+                        let Ok(raw) = String::from_utf16(&data[..size as usize / 2 - 1]) else {
+                            continue;
+                        };
+                        let Some((id, file)) = candidate(&raw, icon, &key) else {
+                            continue;
+                        };
+                        if let Some(row) = results.iter_mut().find(|r| r.id == id && !r.available)
+                            && local_unlinked(&file)
+                            && file.is_file()
+                        {
+                            row.available = true;
+                            row.path = Some(file.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+                let _ = unsafe { RegCloseKey(handle) };
+            }
+        }
+        results
+    }
+}
+
 fn probe_pot_loopback(port: u16) -> bool {
     if port == 0 {
         return false;
@@ -325,7 +518,7 @@ fn probe_pot_loopback(port: u16) -> bool {
 }
 
 pub fn detect_desktop_plugins(pot_port: u16) -> Vec<DesktopPluginDetection> {
-    let common_dirs = collect_search_dirs(&[
+    let mut common_dirs = collect_search_dirs(&[
         "%LOCALAPPDATA%\\Microsoft\\WinGet\\Links",
         "%LOCALAPPDATA%\\Microsoft\\WinGet\\Packages",
         "%USERPROFILE%\\scoop\\shims",
@@ -344,7 +537,13 @@ pub fn detect_desktop_plugins(pot_port: u16) -> Vec<DesktopPluginDetection> {
         "%ProgramFiles%\\Pot",
     ]);
 
-    detect_desktop_plugins_in_dirs(&common_dirs, pot_port, probe_pot_loopback)
+    if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+        common_dirs.push(PathBuf::from(root).join("Packages"));
+    }
+    let results = detect_desktop_plugins_in_dirs(&common_dirs, pot_port, probe_pot_loopback);
+    #[cfg(windows)]
+    let results = uninstall::probe(results);
+    results
 }
 
 pub(crate) fn detect_desktop_plugins_in_dirs(
@@ -352,6 +551,12 @@ pub(crate) fn detect_desktop_plugins_in_dirs(
     pot_port: u16,
     pot_probe: impl FnOnce(u16) -> bool,
 ) -> Vec<DesktopPluginDetection> {
+    // App data is not an executable search path. Never descend into an MSIX
+    // package (or a lookalike) while scanning portable WinGet packages.
+    let (packages, search): (Vec<_>, Vec<_>) = dirs.iter().cloned().partition(|dir| {
+        dir.ends_with("Packages") && !dir.ends_with(Path::new("WinGet").join("Packages"))
+    });
+    let dirs = &search;
     let specs = [
         ("yt-dlp", "yt-dlp", "yt-dlp.exe"),
         ("mpv", "mpv", "mpv.exe"),
@@ -364,12 +569,20 @@ pub(crate) fn detect_desktop_plugins_in_dirs(
         .into_iter()
         .map(|(id, name, exe)| {
             let found = find_exe_in_dirs(exe, dirs)
-                .or_else(|| find_exe_in_winget_packages_dirs(exe, winget_dir_tokens(id), dirs));
+                .or_else(|| find_exe_in_winget_packages_dirs(exe, winget_dir_tokens(id), dirs))
+                .filter(|path| id != "kazumi" || local_unlinked(path))
+                .map(|p| p.to_string_lossy().into_owned())
+                .or_else(|| {
+                    if id != "kazumi" {
+                        return None;
+                    }
+                    packages.iter().find_map(|dir| kazumi_package(dir))
+                });
             DesktopPluginDetection {
                 id: id.into(),
                 name: name.into(),
                 available: found.is_some(),
-                path: found.map(|p| p.to_string_lossy().into_owned()),
+                path: found,
             }
         })
         .collect();
@@ -637,6 +850,10 @@ pub fn validate_video_download_target(target: &str) -> Result<String, &'static s
 }
 
 pub fn open_url_in_browser(url: &str) -> Result<(), &'static str> {
+    shell_open(url)
+}
+
+fn shell_open(url: &str) -> Result<(), &'static str> {
     #[cfg(windows)]
     {
         use windows::{
@@ -893,6 +1110,11 @@ pub fn execute_trigger_desktop_tool(action: DesktopToolAction, pot_port: u16) ->
             else {
                 return Err("本机尚未安装 Kazumi，可在「扩展与插件」点官方链接安装。".to_owned());
             };
+            if exe.starts_with("msix:") {
+                let target = kazumi_target(&exe).ok_or("无效的 Kazumi 包标识。")?;
+                shell_open(&target).map_err(|_| "无法启动 Kazumi。")?;
+                return Ok("已启动 Kazumi。".to_owned());
+            }
             Command::new(&exe)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -932,6 +1154,74 @@ pub async fn execute_pot_translate(text: &str, pot_port: u16) -> String {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn kazumi_msix_detection_and_strict_launch_target() {
+        let root = std::env::temp_dir().join(format!("gm-kazumi-{}", std::process::id()));
+        let packages = root.join("Packages");
+        fs::create_dir_all(packages.join(format!("{KAZUMI_FAMILY}.fake"))).unwrap();
+        fs::write(
+            packages
+                .join(format!("{KAZUMI_FAMILY}.fake"))
+                .join("kazumi.exe"),
+            b"",
+        )
+        .unwrap();
+        let detect = || {
+            detect_desktop_plugins_in_dirs(std::slice::from_ref(&packages), 0, |_| false)
+                .into_iter()
+                .find(|r| r.id == "kazumi")
+                .unwrap()
+        };
+        assert!(!detect().available);
+        fs::create_dir(packages.join(KAZUMI_FAMILY)).unwrap();
+        let row = detect();
+        assert!(row.available);
+        let marker = row.path.unwrap();
+        assert_eq!(
+            kazumi_target(&marker).unwrap(),
+            r"shell:AppsFolder\com.flutter.kazumi_wbnnev551gwxy!kazumi"
+        );
+        for bad in [
+            "msix:other!kazumi",
+            "msix:com.flutter.kazumi_other!kazumi",
+            &marker.replace("!kazumi", "!other"),
+            &format!("{marker} & calc"),
+            &format!("{marker}\0"),
+            &format!("{marker}\\.."),
+        ] {
+            assert!(kazumi_target(bad).is_none());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_candidates_are_app_specific_local_paths() {
+        use uninstall::candidate;
+        assert_eq!(
+            candidate(r#""D:\My Tools\ShareX\ShareX.exe", -1"#, true, "").unwrap(),
+            ("sharex", PathBuf::from(r"D:\My Tools\ShareX\ShareX.exe"))
+        );
+        assert_eq!(
+            candidate(r"D:\Apps\Everything\Everything.exe,0", true, "")
+                .unwrap()
+                .1,
+            PathBuf::from(r"D:\Apps\Everything\es.exe")
+        );
+        assert_eq!(candidate(r#""D:\Apps\Pot\""#, false, "").unwrap().0, "pot");
+        for bad in [
+            r"\\server\share\pot.exe",
+            r"D:\Apps\..\pot.exe",
+            r"D:\apps\other.exe",
+            r"D:\Apps\pot.exe --x",
+            r"D:\Apps\pot.exe,0 & calc",
+            r"D:\Apps\pot.exe:pot.exe",
+        ] {
+            assert!(candidate(bad, true, "Pot").is_none());
+        }
+        assert!(candidate(r"D:\Apps\Spotify", false, "Spotify").is_none());
+    }
 
     #[test]
     fn wttr_json_parse_cache_and_city_validation() {

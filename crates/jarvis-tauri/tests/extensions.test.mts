@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DEFAULT_MCP } from '../src/types/mcp.ts';
 import { mcpPreset, parseMcpImport } from '../src/types/mcpImport.ts';
 import { activityUnread, isSystemReceipt, mergeSystemActivities } from '../src/types/systemActivity.ts';
+
+test('MCP starts enabled with no configured servers', () => {
+  assert.deepEqual(DEFAULT_MCP, { enabled: true, servers: [] });
+});
 
 test('three presets are configuration only and have fixed argv', () => {
   for (const [kind, command, args] of [
