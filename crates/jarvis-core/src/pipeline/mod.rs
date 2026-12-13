@@ -632,29 +632,27 @@ impl JarvisRuntime {
                 self.state.read().await.clone()
             }
             CoreCommand::InstallDesktopPlugin { plugin_id } => {
+                if crate::tools::desktop_plugins::winget_packages_for_plugin(&plugin_id).is_none() {
+                    return Err("unknown_desktop_plugin");
+                }
                 let pot_port = self.state.read().await.advanced_settings.desktop_plugins.pot_port;
-                let runtime = self.clone();
-                tokio::spawn(async move {
-                    let result = tokio::task::spawn_blocking(move || {
-                        crate::tools::desktop_plugins::install_desktop_plugin_via_winget(&plugin_id)
-                    })
-                    .await
-                    .unwrap_or_else(|_| Err("插件安装任务执行失败。".to_owned()));
-                    // 安装完成后立即重新检测，免重启更新前端「已就绪」状态。
-                    let detections = tokio::task::spawn_blocking(move || {
-                        crate::tools::desktop_plugins::detect_desktop_plugins(pot_port)
-                    })
-                    .await
-                    .unwrap_or_default();
-                    let mut s = runtime.state.write().await;
-                    s.plugin_detections = detections;
-                    s.last_tts_notice = Some(match result {
-                        Ok(msg) => format!("✅ {msg}"),
-                        Err(e) => format!("⚠ {e}"),
-                    });
-                    runtime.emit_diagnostics(&s);
-                });
-                self.state.read().await.clone()
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::tools::desktop_plugins::install_desktop_plugin_via_winget(&plugin_id)
+                })
+                .await
+                .map_err(|_| "plugin_install_failed")?;
+                // 安装完成后立即重新检测，免重启更新前端「已就绪」状态，且不污染语音提示栏。
+                let detections = tokio::task::spawn_blocking(move || {
+                    crate::tools::desktop_plugins::detect_desktop_plugins(pot_port)
+                })
+                .await
+                .unwrap_or_default();
+                let mut s = self.state.write().await;
+                s.plugin_detections = detections;
+                let snap = s.clone();
+                drop(s);
+                result.map_err(|_| "plugin_install_failed")?;
+                snap
             }
             CoreCommand::DispatchExternalAgent(request) => {
                 self.dispatch_external_agent(request).await?;

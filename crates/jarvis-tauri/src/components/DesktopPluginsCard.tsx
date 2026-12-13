@@ -1,7 +1,7 @@
 import { Badge, Button, Card, Collapsible, Heading, HStack, Switch, Text, TextInput, VStack } from '@astryxdesign/core';
 import { useEffect, useState } from 'react';
 import { dispatchCoreCommand } from '../services/coreBridge';
-import type { DesktopPluginsConfig, SnapshotStatus } from '../types/protocol';
+import type { DesktopPluginDetection, DesktopPluginsConfig, SnapshotStatus } from '../types/protocol';
 import type { SaveSettingsHandler } from './SettingsPanels';
 
 interface PluginRow {
@@ -77,7 +77,8 @@ export function DesktopPluginsCard({
   onSaveSettings: SaveSettingsHandler;
 }) {
   const cfg = status.advanced_settings.desktop_plugins ?? DEFAULT_CONFIG;
-  const detections = status.plugin_detections ?? [];
+  const [localDetections, setLocalDetections] = useState<DesktopPluginDetection[] | null>(null);
+  const detections = localDetections ?? status.plugin_detections ?? [];
   const [busy, setBusy] = useState(false);
   const [installing, setInstalling] = useState<string | null>(null);
   const [potPortInput, setPotPortInput] = useState(String(cfg.pot_port || 60828));
@@ -92,7 +93,10 @@ export function DesktopPluginsCard({
     setBusy(true);
     setNotice('');
     try {
-      await dispatchCoreCommand({ cmd: 'detect_desktop_plugins' });
+      const snap = await dispatchCoreCommand({ cmd: 'detect_desktop_plugins' });
+      if (snap?.plugin_detections) {
+        setLocalDetections(snap.plugin_detections);
+      }
     } catch {
       setNotice('检测插件状态失败，请稍后重试。');
     } finally {
@@ -135,14 +139,25 @@ export function DesktopPluginsCard({
   const install = async (row: PluginRow) => {
     if (installing) return;
     setInstalling(row.id);
-    setRowNotice((prev) => ({ ...prev, [row.id]: '' }));
+    setRowNotice((prev) => ({ ...prev, [row.id]: '正在通过 Windows 应用安装器自动下载并安装，请稍候…' }));
     try {
-      await dispatchCoreCommand({ cmd: 'install_desktop_plugin', payload: { plugin_id: row.id } });
-      setRowNotice((prev) => ({ ...prev, [row.id]: '安装完成，已自动重新检测，直接张嘴喊就能用。' }));
-    } catch {
+      const snap = await dispatchCoreCommand({ cmd: 'install_desktop_plugin', payload: { plugin_id: row.id } });
+      const latest = snap?.plugin_detections ?? detections;
+      if (snap?.plugin_detections) {
+        setLocalDetections(snap.plugin_detections);
+      }
+      const nowReady = row.pluginIds.every((id) => latest.find((d) => d.id === id)?.available);
       setRowNotice((prev) => ({
         ...prev,
-        [row.id]: '一键安装没成功，可点「手动 ↗」去官网下载安装包。',
+        [row.id]: nowReady
+          ? '安装完成，已自动检测就绪，直接张嘴喊就能用。'
+          : '安装命令已执行，若仍显示未安装请点右上角「重新检测」或稍候片刻。',
+      }));
+    } catch {
+      void detect();
+      setRowNotice((prev) => ({
+        ...prev,
+        [row.id]: '一键安装没成功（可能未启用 winget 或网络超时），可点「手动 ↗」去官网下载。',
       }));
     } finally {
       setInstalling(null);

@@ -127,12 +127,22 @@ pub fn winget_packages_for_plugin(plugin_id: &str) -> Option<&'static [&'static 
 const WINGET_UNAVAILABLE_HINT: &str =
     "未检测到 Windows 应用安装器（winget），请点击右侧「手动下载」前往官网安装。";
 
+fn winget_command() -> Command {
+    let mut cmd = Command::new("winget");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 /// winget 一键安装：白名单校验 → 逐包 `winget install --exact`（180 秒单包上限，
 /// 已安装/无需升级均视为成功），返回人话结果说明。
 pub fn install_desktop_plugin_via_winget(plugin_id: &str) -> Result<String, String> {
     let packages = winget_packages_for_plugin(plugin_id)
         .ok_or_else(|| "未知的插件，无法提供一键安装。".to_owned())?;
-    let probe = Command::new("winget")
+    let probe = winget_command()
         .arg("--version")
         .stdin(Stdio::null())
         .output()
@@ -144,7 +154,7 @@ pub fn install_desktop_plugin_via_winget(plugin_id: &str) -> Result<String, Stri
     let mut installed = Vec::new();
     let mut already = Vec::new();
     for pkg in packages {
-        let mut child = Command::new("winget")
+        let mut child = winget_command()
             .args([
                 "install",
                 "--id",
