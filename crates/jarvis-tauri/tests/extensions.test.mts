@@ -1,11 +1,64 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
 import { DEFAULT_MCP } from '../src/types/mcp.ts';
 import { mcpPreset, parseMcpImport } from '../src/types/mcpImport.ts';
 import { activityUnread, isSystemReceipt, mergeSystemActivities } from '../src/types/systemActivity.ts';
 
 test('MCP starts enabled with no configured servers', () => {
   assert.deepEqual(DEFAULT_MCP, { enabled: true, servers: [] });
+});
+
+test('desktop plugin dialog', async t => {
+  const server = await createServer({
+    root: fileURLToPath(new URL('..', import.meta.url)),
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  t.after(() => server.close());
+  const { DesktopPluginsCard, PLUGIN_ROWS } = await server.ssrLoadModule('/src/components/DesktopPluginsCard.tsx');
+  function render(id: string, available: string[] = [], installing: string | null = null, installProgress = 0) {
+    const row = PLUGIN_ROWS.find((item: { id: string }) => item.id === id);
+    const plugins = {
+      cfg: { enabled: true }, busy: false, rowNotice: {}, installing, installProgress,
+      detections: available.map(id => ({ id, available: true })),
+      rowReady: () => row.pluginIds.every((id: string) => available.includes(id)),
+    };
+    return renderToStaticMarkup(createElement(DesktopPluginsCard, { row, plugins }));
+  }
+
+  await t.test('explains each component and offers downloads only for missing ones', () => {
+    const partial = render('video_play', ['yt-dlp']);
+    assert.match(partial, /yt-dlp（找视频链接）/);
+    assert.match(partial, /mpv（小窗播放器）/);
+    assert.equal(partial.match(/手动下载 ↗/g)?.length, 1);
+    assert.ok(partial.indexOf('手动下载 ↗') > partial.indexOf('mpv（小窗播放器）'));
+    assert.match(partial, /一键安装/);
+    for (const [id, label] of Object.entries({
+      bbdown: 'BBDown（B 站下载器）', kazumi: 'Kazumi（追番播放器）', everything: 'Everything（全盘秒搜）',
+      sharex: 'ShareX（录屏截动图）', pot: 'Pot（划词翻译）',
+    })) assert.ok(render(id).includes(label), label);
+  });
+
+  await t.test('ready components have a disabled secondary completion button', () => {
+    const ready = render('video_play', ['yt-dlp', 'mpv']);
+    assert.match(ready, /<button(?=[^>]*data-variant="secondary")(?=[^>]*disabled)[^>]*>.*?已完成/);
+    assert.doesNotMatch(ready, /手动下载|一键安装|正在下载并安装/);
+  });
+
+  await t.test('only the active row shows loading and numeric progress', () => {
+    const active = render('video_play', [], 'video_play', 90);
+    assert.match(active, /data-variant="primary"[^>]*aria-label="安装中…"[^>]*aria-busy="true"/);
+    assert.match(active, /正在下载并安装….*90%.*aria-valuenow="90"/);
+    assert.doesNotMatch(render('pot', [], 'video_play', 90), /安装中…|正在下载并安装|90%/);
+    const done = render('pot', ['pot'], 'pot', 100);
+    assert.match(done, /已完成.*aria-valuenow="100"/);
+    assert.doesNotMatch(done, /安装中…/);
+  });
 });
 
 test('three presets are configuration only and have fixed argv', () => {

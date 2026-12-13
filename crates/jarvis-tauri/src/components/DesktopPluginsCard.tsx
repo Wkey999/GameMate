@@ -1,4 +1,4 @@
-import { Badge, Button, Collapsible, HStack, Switch, Text, TextInput, VStack } from '@astryxdesign/core';
+import { Badge, Button, Collapsible, HStack, ProgressBar, Switch, Text, TextInput, VStack } from '@astryxdesign/core';
 import { useEffect, useState } from 'react';
 import { dispatchCoreCommand } from '../services/coreBridge';
 import type { DesktopPluginDetection, DesktopPluginsConfig, SnapshotStatus } from '../types/protocol';
@@ -68,6 +68,16 @@ export const PLUGIN_ROWS: PluginRow[] = [
   },
 ];
 
+const COMPONENT_LABELS: Record<string, string> = {
+  'yt-dlp': 'yt-dlp（找视频链接）',
+  mpv: 'mpv（小窗播放器）',
+  bbdown: 'BBDown（B 站下载器）',
+  kazumi: 'Kazumi（追番播放器）',
+  everything: 'Everything（全盘秒搜）',
+  sharex: 'ShareX（录屏截动图）',
+  pot: 'Pot（划词翻译）',
+};
+
 const DEFAULT_CONFIG: DesktopPluginsConfig = {
   enabled: true,
   weather_enabled: true,
@@ -87,9 +97,24 @@ export function useDesktopPlugins({
   const detections = localDetections ?? status.plugin_detections ?? [];
   const [busy, setBusy] = useState(false);
   const [installing, setInstalling] = useState<string | null>(null);
+  const [installProgress, setInstallProgress] = useState(0);
   const [potPortInput, setPotPortInput] = useState(String(cfg.pot_port || 60828));
   const [notice, setNotice] = useState('');
   const [rowNotice, setRowNotice] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!installing) return;
+    if (installProgress === 100) {
+      const timer = window.setTimeout(() => setInstalling(null), 400);
+      return () => window.clearTimeout(timer);
+    }
+    // winget 不回传下载进度，预估值停在 90%，等待检测确认。
+    if (installProgress >= 90) return;
+    const timer = window.setTimeout(() => {
+      setInstallProgress(value => value >= 90 ? value : value + Math.ceil((90 - value) / 10));
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [installing, installProgress]);
 
   useEffect(() => {
     setPotPortInput(String(cfg.pot_port || 60828));
@@ -147,6 +172,7 @@ export function useDesktopPlugins({
 
   const install = async (row: PluginRow) => {
     if (installing) return;
+    setInstallProgress(10);
     setInstalling(row.id);
     setRowNotice((prev) => ({ ...prev, [row.id]: '正在通过 Windows 应用安装器自动下载并安装，请稍候…' }));
     try {
@@ -156,6 +182,8 @@ export function useDesktopPlugins({
         setLocalDetections(snap.plugin_detections);
       }
       const nowReady = row.pluginIds.every((id) => latest.find((d) => d.id === id)?.available);
+      if (nowReady) setInstallProgress(100);
+      else setInstalling(null);
       setRowNotice((prev) => ({
         ...prev,
         [row.id]: nowReady
@@ -168,7 +196,6 @@ export function useDesktopPlugins({
         ...prev,
         [row.id]: '一键安装没成功（可能未启用 winget 或网络超时），可点「手动下载」去官网下载。',
       }));
-    } finally {
       setInstalling(null);
     }
   };
@@ -185,7 +212,7 @@ export function useDesktopPlugins({
   const rowReady = (row: PluginRow) =>
     row.pluginIds.every((id) => detections.find((d) => d.id === id)?.available);
 
-  return { cfg, busy, installing, notice, rowNotice, detections, detect, rowReady, saveConfig,
+  return { cfg, busy, installing, installProgress, notice, rowNotice, detections, detect, rowReady, saveConfig,
     potPortInput, setPotPortInput, savePotPort, install, openOfficial };
 }
 
@@ -193,21 +220,25 @@ export function DesktopPluginsCard({ row, plugins }: {
   row: PluginRow;
   plugins: ReturnType<typeof useDesktopPlugins>;
 }) {
-  const { cfg, busy, installing, notice, rowNotice, detections, rowReady, saveConfig,
+  const { cfg, busy, installing, installProgress, notice, rowNotice, detections, rowReady, saveConfig,
     potPortInput, setPotPortInput, savePotPort, install, openOfficial } = plugins;
   const ready = rowReady(row);
+  const isInstalling = installing === row.id;
   return <VStack gap={3}>
     <Text>{row.usage}</Text>
     {row.pluginIds.map(id => {
       const plugin = detections.find(item => item.id === id);
       return <HStack key={id} align="center" gap={2} wrap="wrap">
-        <Text weight="semibold">{plugin?.name ?? id}</Text>
+        <Text weight="semibold">{COMPONENT_LABELS[id] ?? plugin?.name ?? id}</Text>
         <Badge variant={plugin?.available ? 'success' : 'neutral'} label={plugin?.available ? '已就绪' : '未安装'} />
-        <Button label="手动下载 ↗" size="sm" variant="ghost" onClick={() => void openOfficial(id)} />
+        {!plugin?.available && <Button label="手动下载 ↗" size="sm" variant="ghost" onClick={() => void openOfficial(id)} />}
       </HStack>;
     })}
-    <Button label={installing === row.id ? '安装中…' : '一键安装'} variant="primary"
+    <Button label={ready ? '已完成' : isInstalling ? '安装中…' : '一键安装'}
+      variant={ready ? 'secondary' : 'primary'} isLoading={!ready && isInstalling}
       isDisabled={ready || Boolean(installing) || busy} onClick={() => void install(row)} />
+    {isInstalling && <ProgressBar label="正在下载并安装…" value={installProgress} max={100}
+      variant="accent" hasValueLabel />}
     {rowNotice[row.id] && <Text role="status" size="sm">{rowNotice[row.id]}</Text>}
     <Switch label="启用实用与娱乐插件（全局）" value={cfg.enabled} labelPosition="start"
       labelSpacing="spread" width="100%" isDisabled={busy} onChange={enabled => void saveConfig({ enabled })} />
