@@ -406,7 +406,7 @@ impl JarvisRuntime {
         }
     }
 
-    fn recent_music_snapshot(&self) -> Vec<(String, String)> {
+    pub(super) fn recent_music_snapshot(&self) -> Vec<(String, String)> {
         self.recent_music_played
             .lock()
             .map(|recent| recent.iter().cloned().collect())

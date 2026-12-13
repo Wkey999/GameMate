@@ -426,10 +426,9 @@ impl Round {
             .tool_server_handle(self.server(specs))
             .build();
         let history = history.iter().flat_map(|t| {
-            [
-                Message::user(t.user.clone()),
-                Message::assistant(t.assistant.clone()),
-            ]
+            (!t.user.is_empty()).then(|| Message::user(t.user.clone()))
+                .into_iter()
+                .chain(std::iter::once(Message::assistant(t.assistant.clone())))
         });
         let mut stream = agent.prompt(msg).history(history).max_turns(LIMIT).stream();
         let start = Instant::now();

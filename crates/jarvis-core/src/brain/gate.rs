@@ -137,7 +137,7 @@ fn evaluate(
     let command = normalize_for_match(addressed.unwrap_or(trimmed));
     let music_control = matches!(command.as_str(), "暂停一下音乐" | "停一下歌")
         || crate::tools::media::is_music_stop_command(&command);
-    let is_stop = !music_control && if casual {
+    let is_stop = command != "安静一天" && !music_control && if casual {
         CASUAL_STOP_WORDS.contains(&command.as_str())
     } else {
         STOP_WORDS.contains(&norm.as_str())

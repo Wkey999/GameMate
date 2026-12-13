@@ -102,6 +102,16 @@ export interface PersonaConfig {
   death_tease_cooldown_secs: number;
   proactive_radar_enabled?: boolean;
   proactive_radar_range_m?: number;
+  proactive_companion_preset?: 'Quiet' | 'Natural' | 'Lively' | 'Custom';
+  hourly_chime_enabled?: boolean;
+  idle_companion_enabled?: boolean;
+  idle_interval_mins?: number;
+  recommend_music?: boolean;
+  recommend_news?: boolean;
+  casual_chat?: boolean;
+  quiet_hours_enabled?: boolean;
+  quiet_start_hour?: number;
+  quiet_end_hour?: number;
   idle_banter_enabled?: boolean;
   idle_banter_after_secs?: number;
   pickup_intro_enabled?: boolean;

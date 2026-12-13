@@ -66,7 +66,9 @@ pub fn build_chat_messages(
     let mut messages = Vec::with_capacity(2 + history.len() * 2);
     messages.push(json!({ "role": "system", "content": system_prompt }));
     for turn in history {
-        messages.push(json!({ "role": "user", "content": turn.user }));
+        if !turn.user.is_empty() {
+            messages.push(json!({ "role": "user", "content": turn.user }));
+        }
         messages.push(json!({ "role": "assistant", "content": turn.assistant }));
     }
     messages.push(json!({ "role": "user", "content": user_content }));

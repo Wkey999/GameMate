@@ -162,6 +162,9 @@ pub(super) struct Tracker {
     gear_request: Option<u64>,
 }
 impl Tracker {
+    pub(super) fn boss_active(&self) -> bool {
+        self.current(self.pid, now_epoch_ms()).is_some_and(|frame| frame.bosses.iter().any(|b| b.hp > 0))
+    }
     pub(super) fn boss_rows(&self, pid: u32, now: u64) -> Option<Vec<(String, u8)>> {
         self.current(pid, now)?.rows()
     }

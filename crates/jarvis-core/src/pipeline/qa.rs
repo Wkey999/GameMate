@@ -1856,9 +1856,14 @@ impl JarvisRuntime {
                 snapshot_before.coop_voice_active,
             )
         };
+        if attached_image.is_some() {
+            self.clear_companion_context();
+        }
         if attached_image.is_none() {
             if let UtteranceDecision::Ask(question) = &decision {
+                let offer = self.take_companion_offer(question);
                 if self.handle_agent_utterance(question).await { return; }
+                if self.handle_companion_input(question, offer, &snapshot_before, initial_speech_gen).await { return; }
                 if self.handle_music_utterance(question).await { return; }
                 if self.handle_desktop_utterance(question).await { return; }
             }
@@ -2859,7 +2864,12 @@ impl JarvisRuntime {
             if memory.revision() != conversation_revision { return; }
             memory.dialogue(&conversation_scope, now_epoch_ms(), &cleaned_question)
         } else { None };
-        let history_clone = dialogue.unwrap_or_else(|| if casual_turn { casual_history } else { history.clone() });
+        let mut history_clone = dialogue.unwrap_or_else(|| if casual_turn { casual_history } else { history.clone() });
+        // Only the final text context sees assistant notices. Player intent and tool
+        // authorization above always use the original player turns.
+        if !reset && let Some(turn) = self.companion_turn() {
+            history_clone.push(turn);
+        }
         let context_turns = history_clone.len();
         if context_turns != 0 {
             sources.push(format!("连续上下文({context_turns}轮)"));
@@ -3969,7 +3979,7 @@ impl JarvisRuntime {
         self.finish_conversation_turn_with_context(scope, revision, record, timing, false, None).await
     }
 
-    async fn finish_conversation_turn_with_context(
+    pub(super) async fn finish_conversation_turn_with_context(
         &self,
         scope: ConversationScope,
         revision: u64,

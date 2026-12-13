@@ -316,8 +316,51 @@ impl CustomCompanion {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ProactivePreset {
+    Quiet,
+    #[default]
+    Natural,
+    Lively,
+    Custom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ProactiveConfig {
+    pub proactive_companion_preset: ProactivePreset,
+    pub hourly_chime_enabled: bool,
+    pub idle_companion_enabled: bool,
+    pub idle_interval_mins: u32,
+    pub recommend_music: bool,
+    pub recommend_news: bool,
+    pub casual_chat: bool,
+    pub quiet_hours_enabled: bool,
+    pub quiet_start_hour: u32,
+    pub quiet_end_hour: u32,
+}
+
+impl Default for ProactiveConfig {
+    fn default() -> Self {
+        Self {
+            proactive_companion_preset: ProactivePreset::Natural,
+            hourly_chime_enabled: true,
+            idle_companion_enabled: true,
+            idle_interval_mins: 45,
+            recommend_music: true,
+            recommend_news: true,
+            casual_chat: true,
+            quiet_hours_enabled: true,
+            quiet_start_hour: 1,
+            quiet_end_hour: 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersonaConfig {
+    #[serde(flatten)]
+    pub proactive: ProactiveConfig,
     pub tone: PersonaTone,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_companion: Option<CustomCompanion>,
@@ -341,6 +384,11 @@ pub struct PersonaConfig {
 
 impl PersonaConfig {
     pub(crate) fn normalize_selection(&mut self) {
+        let p = &mut self.proactive;
+        p.idle_companion_enabled &= self.idle_banter_enabled;
+        p.idle_interval_mins = p.idle_interval_mins.clamp(10, 180);
+        p.quiet_start_hour = p.quiet_start_hour.min(23);
+        p.quiet_end_hour = p.quiet_end_hour.min(23);
         self.tone = self.tone.clone().into_selectable_companion();
         if self.custom_companion.as_ref().is_some_and(|profile| !profile.is_valid()) {
             self.custom_companion = None;
@@ -361,6 +409,7 @@ impl Default for PersonaConfig {
             death_tease_cooldown_secs: 300,
             proactive_radar_enabled: true,
             proactive_radar_range_m: 115,
+            proactive: ProactiveConfig::default(),
             idle_banter_enabled: true,
             idle_banter_after_secs: 300,
             pickup_intro_enabled: true,
