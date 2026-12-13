@@ -3,7 +3,7 @@
   "productName": "GameMate",
   "mainBinaryName": "GameMate",
   "identifier": "com.wkey999.gamemate",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",

@@ -1,6 +1,12 @@
 # GameMate 迭代路线图（ROADMAP）
 
-更新于 2026-12-14。当前版本为 **v2.2.1**（已合入 MC 整合包深度伴随与《鸣潮》荣耀之丘纯语音打牌指导）。[Windows x64 下载地址](https://github.com/Wkey999/GameMate/releases/download/v2.2.1/GameMate-Setup-2.2.1.exe) 预留给发布后的安装包，现有版本见 [Releases](https://github.com/Wkey999/GameMate/releases)。
+更新于 2026-12-14。当前版本为 **v2.2.2**（已落地跨天约定提醒、分服务商角色音色隔离与展示/播报口语分离）。[Windows x64 下载地址](https://github.com/Wkey999/GameMate/releases/download/v2.2.2/GameMate-Setup-2.2.2.exe) 预留给发布后的安装包，现有版本见 [Releases](https://github.com/Wkey999/GameMate/releases)。
+
+## v2.2.2 新增亮点
+
+- **跨天主动搭话与约定提醒调度**：SQLite 本地持久化一次性/周期提醒，自动避让 PvP 竞技保护与静音时段。
+- **分服务商角色音色隔离**：Fish / 硅基流动 / 百炼 / MiniMax 各自独立保存角色绑定，切换不覆盖不串用。
+- **展示文案与 TTS 播报口语分离**：`spoken::prepare_for_tts` 自动净化链接、符号与路径，支持云端 TTS 场景语气提示。
 
 ## v2.2.1 新增亮点
 

@@ -6,9 +6,15 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 ## 下载
 
-当前版本为 **v2.2.1**。可用版本请以 [Releases](https://github.com/Wkey999/GameMate/releases) 为准。
+当前版本为 **v2.2.2**。可用版本请以 [Releases](https://github.com/Wkey999/GameMate/releases) 为准。
 
-发布后可使用 [Windows x64 安装包 GameMate-Setup-2.2.1.exe](https://github.com/Wkey999/GameMate/releases/download/v2.2.1/GameMate-Setup-2.2.1.exe) 和 [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.2.1/SHA256SUMS.txt)。安装前请核对来源和校验值。
+发布后可使用 [Windows x64 安装包 GameMate-Setup-2.2.2.exe](https://github.com/Wkey999/GameMate/releases/download/v2.2.2/GameMate-Setup-2.2.2.exe) 和 [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.2.2/SHA256SUMS.txt)。安装前请核对来源和校验值。
+
+## 2.2.2 更新
+
+- **跨天主动搭话与约定提醒调度**。支持口语或界面设定一次性/周期性跨天提醒（如「明天晚上八点提醒我打团」「每周五晚上提醒」），SQLite 本地持久化，支持查询、延后与取消，触发前自动检查免打扰与竞技保护状态。
+- **分服务商角色音色隔离**。在 Fish Audio、硅基流动、阿里云百炼、MiniMax 等服务商下分别保存各自的角色音色绑定（`character_voice_bindings`），切换服务商时原音色绑定完整保留、绝不串用，并兼容旧配置。
+- **展示文案与 TTS 播报口语分离**。屏幕上保留完整 Markdown 排版、引用链接与文件路径；送入语音合成前自动净化裸 URL、Markdown 符号、来源标注与长路径，并按引擎支持度（百炼 CosyVoice v3.5 / 小米 MiMo）传递场景语气提示。
 
 ## 2.2.1 更新
 

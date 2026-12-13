@@ -65,7 +65,7 @@ fn valid_url(url: &str, project: &str, version: &str, file: &str) -> bool {
 }
 fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent("GameMate/2.2.1")
+        .user_agent("GameMate/2.2.2")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(35))
         .build()
