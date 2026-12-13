@@ -150,9 +150,7 @@ async fn check_app_update(app: tauri::AppHandle) -> Result<jarvis_core::AppUpdat
 
 #[tauri::command]
 fn open_release_page(url: String) -> Result<(), String> {
-    let official = url == "https://github.com/Wkey999/GameMate"
-        || url.starts_with(jarvis_core::update::RELEASE_PREFIX);
-    if !official || url.chars().any(char::is_control) {
+    if !jarvis_core::update::is_release_link(&url) {
         return Err("发布地址不属于 GameMate 官方仓库".into());
     }
     if open_external_link(&url) { Ok(()) } else { Err("无法打开 GitHub 发布页面".into()) }

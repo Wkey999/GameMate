@@ -133,10 +133,12 @@ interface AboutPanelProps {
   checkingUpdate?: boolean;
   updateNotice?: string;
   onCheckUpdate?: () => void;
+  onOpenUpdateDialog?: () => void;
+  onOpenReleases?: () => void;
   onOpenRepo?: () => void;
 }
 
-export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotice, onCheckUpdate, onOpenRepo }: AboutPanelProps) {
+export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotice, onCheckUpdate, onOpenRepo, onOpenUpdateDialog, onOpenReleases }: AboutPanelProps) {
   const [sponsorOpen, setSponsorOpen] = useState(false);
   const sponsorTimer = useRef<number | null>(null);
   const openSponsor = () => {
@@ -156,13 +158,22 @@ export function AboutPanel({ appVersion, updateInfo, checkingUpdate, updateNotic
         <HStack gap={2} align="center" wrap="wrap">
           <Heading level={3}>{ABOUT_CONTENT.title}</Heading>
           <Badge variant="neutral" label={`v${appVersion ?? '—'}`} />
-          {updateInfo?.has_update && <Badge variant="success" label={`新版 v${updateInfo.latest_version}`} />}
         </HStack>
         <Text type="supporting">{ABOUT_CONTENT.subtitle}</Text>
         <HStack gap={2} wrap="wrap">
+          {updateInfo?.has_update && (
+            <Button variant="primary" label={'查看新版 v' + updateInfo.latest_version} onClick={onOpenUpdateDialog} isDisabled={!onOpenUpdateDialog} />
+          )}
+          <Button label="发布历史（Releases）" onClick={onOpenReleases} isDisabled={!onOpenReleases} />
           <Button label="检查更新" isLoading={checkingUpdate} isDisabled={!onCheckUpdate} onClick={onCheckUpdate} />
           <Button label="GitHub 仓库" isDisabled={!onOpenRepo} onClick={onOpenRepo} />
         </HStack>
+        {updateInfo && !updateInfo.has_update && (
+          <Text size="sm" role="status">
+            本机 v{updateInfo.current_version} · GitHub 正式版 v{updateInfo.latest_version}
+            {updateInfo.current_version === updateInfo.latest_version ? ' · 已是最新版本' : ' · 暂无更高正式版'}
+          </Text>
+        )}
         {updateNotice && <Text size="sm" role="status">{updateNotice}</Text>}
         <Divider />
         <Heading level={4}>{ABOUT_CONTENT.storyHeading}</Heading>

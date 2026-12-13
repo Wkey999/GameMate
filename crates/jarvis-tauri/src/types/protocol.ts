@@ -74,6 +74,8 @@ export interface AppUpdateInfo {
   release_url: string;
   notes_preview: string;
   installer_name: string | null;
+  published_at?: string | null;
+  installer_url?: string | null;
 }
 
 export interface AudioConfig {

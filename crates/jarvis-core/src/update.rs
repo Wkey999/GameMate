@@ -12,6 +12,38 @@ pub struct AppUpdateInfo {
     pub release_url: String,
     pub notes_preview: String,
     pub installer_name: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub installer_url: Option<String>,
+}
+
+pub fn is_release_link(url: &str) -> bool {
+    if url == RELEASE_PREFIX.trim_end_matches('/') || url == format!("{RELEASE_PREFIX}releases") {
+        return true;
+    }
+    let Some(path) = url.strip_prefix(RELEASE_PREFIX) else {
+        return false;
+    };
+    let mut segments = path.split('/');
+    let valid_tag = |tag: &str| tag.trim() == tag && version_parts(tag).is_some();
+    match (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) {
+        (Some("releases"), Some("tag"), Some(tag), None) => valid_tag(tag),
+        (Some("releases"), Some("download"), Some(tag), Some(file)) => {
+            valid_tag(tag)
+                && segments.next().is_none()
+                && file.to_ascii_lowercase().ends_with(".exe")
+                && file
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+        }
+        _ => false,
+    }
 }
 
 fn version_parts(version: &str) -> Option<[u64; 3]> {
@@ -44,11 +76,13 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 #[derive(Deserialize)]
 struct ReleaseAsset {
     name: String,
+    browser_download_url: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    published_at: Option<String>,
     name: Option<String>,
     html_url: String,
     body: Option<String>,
@@ -65,18 +99,32 @@ pub fn parse_latest_release_json(
     raw_json: &str,
 ) -> Result<AppUpdateInfo, String> {
     let release: Release =
-        serde_json::from_str(raw_json).map_err(|e| format!("无法解析发布信息：{e}"))?;
+        serde_json::from_str(raw_json).map_err(|_| "无法解析 GitHub 发布信息")?;
     if release.draft || release.prerelease {
         return Err("仅检查正式发布版本".into());
-    }
-    if !release.html_url.starts_with(RELEASE_PREFIX)
-        || release.html_url.chars().any(char::is_control)
-    {
-        return Err("发布地址不属于 GameMate 官方仓库".into());
     }
     if version_parts(&release.tag_name).is_none() {
         return Err("发布版本格式无效".into());
     }
+    if release.html_url != format!("{RELEASE_PREFIX}releases/tag/{}", release.tag_name)
+        || !is_release_link(&release.html_url)
+    {
+        return Err("发布地址不属于 GameMate 官方仓库".into());
+    }
+    let installer = release
+        .assets
+        .into_iter()
+        .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"));
+    let installer_url = installer.as_ref().and_then(|asset| {
+        let url = asset.browser_download_url.as_ref()?;
+        (is_release_link(url)
+            && *url
+                == format!(
+                    "{RELEASE_PREFIX}releases/download/{}/{}",
+                    release.tag_name, asset.name
+                ))
+        .then(|| url.clone())
+    });
     let notes = release
         .body
         .unwrap_or_default()
@@ -94,19 +142,38 @@ pub fn parse_latest_release_json(
             .unwrap_or(release.tag_name),
         release_url: release.html_url,
         notes_preview: notes.chars().take(600).collect(),
-        installer_name: release
-            .assets
-            .into_iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-            .map(|a| a.name),
+        installer_name: installer.map(|a| a.name),
+        installer_url,
+        published_at: release
+            .published_at
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+            .map(|date| date.date_naive().to_string()),
     })
+}
+
+fn update_error(error: &str) -> &'static str {
+    match error {
+        "GET HTTP 403" | "GET HTTP 429" => "GitHub 请求受限，请稍后重试。",
+        "GET HTTP 404" => "GitHub 暂无可用的正式版。",
+        e if e.starts_with("GET HTTP ") => "GitHub 发布服务暂时不可用。",
+        // ERROR_WINHTTP_TIMEOUT (12002) as rendered by windows::core::Error.
+        e if e.to_ascii_lowercase().contains("0x80072ee2")
+            || e.contains("12002")
+            || e.contains("超时")
+            || e.to_ascii_lowercase().contains("timed out") =>
+        {
+            "连接 GitHub 超时，请稍后重试。"
+        }
+        _ => "无法连接 GitHub，请检查网络或代理设置。",
+    }
 }
 
 pub fn check_github_release_update(current_version: &str) -> Result<AppUpdateInfo, String> {
     // The shared WinHTTP session supplies User-Agent: GameMate/0.1.
     let raw = crate::brain::http::winhttp_get_text(
         "https://api.github.com/repos/Wkey999/GameMate/releases/latest",
-    )?;
+    )
+    .map_err(|error| update_error(&error))?;
     parse_latest_release_json(current_version, &raw)
 }
 
@@ -177,5 +244,59 @@ mod tests {
             assert!(parse_latest_release_json("1.0.0", &data.to_string()).is_err());
         }
         assert!(parse_latest_release_json("1.0.0", "not json").is_err());
+    }
+
+    #[test]
+    fn release_date_and_matching_installer_are_optional() {
+        let mut data = release();
+        data["published_at"] = "2024-02-29T13:05:00Z".into();
+        let url = format!("{RELEASE_PREFIX}releases/download/v1.5.0/GameMate_1.5.0.exe");
+        data["assets"][1]["browser_download_url"] = url.clone().into();
+        let info = parse_latest_release_json("1.6.0", &data.to_string()).unwrap();
+        assert!(!info.has_update);
+        assert_eq!(info.published_at.as_deref(), Some("2024-02-29"));
+        assert_eq!(info.installer_url, Some(url));
+        data["published_at"] = "2025-02-29T13:05:00Z".into();
+        assert!(parse_latest_release_json("1.0.0", &data.to_string())
+            .unwrap()
+            .published_at
+            .is_none());
+    }
+
+    #[test]
+    fn untrusted_or_mismatched_downloads_are_hidden() {
+        let mut data = release();
+        for url in [
+            "https://example.com/GameMate_1.5.0.exe".into(),
+            format!("{RELEASE_PREFIX}releases/download/v1.5.0/GameMate_1.5.0.exe\n"),
+            format!("{RELEASE_PREFIX}releases/download/v1.5.0/../evil.exe"),
+            format!("{RELEASE_PREFIX}releases/download/v1.5.0/%2e%2e%2fevil.exe"),
+            format!("{RELEASE_PREFIX}releases/download/v1.4.0/GameMate_1.5.0.exe"),
+            format!("{RELEASE_PREFIX}releases/download/v1.5.0/other.exe"),
+        ] {
+            data["assets"][1]["browser_download_url"] = url.into();
+            assert!(parse_latest_release_json("1.0.0", &data.to_string())
+                .unwrap()
+                .installer_url
+                .is_none());
+        }
+        assert!(!is_release_link(&format!(
+            "{RELEASE_PREFIX}releases/tag/../../evil"
+        )));
+    }
+
+    #[test]
+    fn safe_update_errors() {
+        for (error, expected) in [
+            ("GET HTTP 403", "受限"),
+            ("GET HTTP 429", "受限"),
+            ("GET HTTP 404", "正式版"),
+            ("GET HTTP 500", "服务"),
+            ("WinHttpReceiveResponse GET failed: (0x80072EE2)", "超时"),
+            ("private detail (0x80072EE7)", "检查网络"),
+        ] {
+            assert!(update_error(error).contains(expected));
+            assert!(!update_error(error).contains("private"));
+        }
     }
 }

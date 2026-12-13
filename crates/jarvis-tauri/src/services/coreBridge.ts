@@ -223,12 +223,27 @@ export async function deleteLocalSongEntry(songId: string): Promise<LocalSongLib
 export async function checkAppUpdate(): Promise<AppUpdateInfo> {
   return isTauri() ? invoke('check_app_update') : {
     current_version: '', latest_version: '', has_update: false, release_title: '',
-    release_url: '', notes_preview: '', installer_name: null,
+    release_url: '', notes_preview: '', installer_name: null, published_at: null, installer_url: null,
   };
 }
 
+export const GAME_MATE_REPO = 'https://github.com/Wkey999/GameMate';
+export const RELEASES_URL = GAME_MATE_REPO + '/releases';
+
+export function isInstallerUrl(url?: string | null): boolean {
+  const prefix = RELEASES_URL + '/download/';
+  return !!url && url.startsWith(prefix)
+    && /^v?\d+\.\d+\.\d+\/[a-zA-Z0-9._+-]+\.[Ee][Xx][Ee]$/.test(url.slice(prefix.length));
+}
+
 export async function openReleasePage(url: string): Promise<void> {
+  const tagPrefix = RELEASES_URL + '/tag/';
+  if (url !== GAME_MATE_REPO && url !== RELEASES_URL && !isInstallerUrl(url)
+    && !(url.startsWith(tagPrefix) && /^v?\d+\.\d+\.\d+$/.test(url.slice(tagPrefix.length)))) {
+    throw new Error('发布地址不属于 GameMate 官方仓库');
+  }
   if (isTauri()) await invoke('open_release_page', { url });
+  else window.open(url, '_blank', 'noopener,noreferrer');
 }
 let previewArchives: (ConversationArchive & { records: SnapshotStatus['recent_qa'] })[] = [];
 

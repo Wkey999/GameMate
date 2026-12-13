@@ -5,7 +5,8 @@ import appIcon from '../assets/app-icon.svg';
 import { CHARACTER_ROSTER, getCharacterProfile } from '../data/characters';
 import { parseFishVoiceId } from '../data/fishVoiceId';
 import { useCompanionArtwork } from '../data/useCompanionArtwork';
-import { checkAppUpdate, openReleasePage, subscribeMainModelSettings, type ApiKeyProvider, type CompanionArtwork, type SubtitleStyleConfig } from '../services/coreBridge';
+import { advanceStarUsage, completeStarPrompt, loadStarPrompt, saveStarPrompt, shouldShowStarPrompt, snoozeStarPrompt } from '../services/starPrompt';
+import { GAME_MATE_REPO, RELEASES_URL, isInstallerUrl, checkAppUpdate, openReleasePage, subscribeMainModelSettings, type ApiKeyProvider, type CompanionArtwork, type SubtitleStyleConfig } from '../services/coreBridge';
 import { useAppearance } from '../theme/ThemeProvider';
 import { localAsrKind } from '../types/protocol';
 import type {
@@ -360,9 +361,39 @@ export function ControlDeck({
   const [updateChecking, setUpdateChecking] = useState(false);
   const checkingUpdate = useRef(false);
 
-  async function checkUpdateManually() {
+  const starEnabled = !isBrowserPreview || new URLSearchParams(window.location.search).get('gm_star_prompt') === '1';
+  const [star, setStar] = useState(() => starEnabled ? loadStarPrompt() : null);
+  const starRef = useRef(star);
+  const installerUrl = updateInfo?.installer_url;
+  const trackingStar = starEnabled && star?.status !== 'done';
+  const live = status.live_telemetry;
+  const inCombat = !!(live?.in_combat || live?.active_boss_name || live?.active_boss_hp_ratio != null)
+    || (typeof status.game_status === 'object' && 'paused_for_pvp' in status.game_status);
+
+  function persistStar(next: ReturnType<typeof loadStarPrompt>) {
+    starRef.current = next;
+    setStar(next);
+    saveStarPrompt(next);
+  }
+
+  useEffect(() => {
+    if (!trackingStar) return;
+    let last = Math.floor(Date.now() / 1000);
+    const timer = window.setInterval(() => {
+      const now = Math.floor(Date.now() / 1000);
+      if (starRef.current) persistStar(advanceStarUsage(starRef.current, now - last));
+      last = now;
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [trackingStar]);
+
+  function openGitHub(url: string) {
+    void openReleasePage(url).catch(() => setUpdateNotice('无法打开 GitHub，请稍后重试。'));
+  }
+
+  async function checkForUpdates(manual = true) {
     if (isBrowserPreview) {
-      setUpdateNotice('浏览器预览无法检查更新，请在桌面端使用。');
+      setUpdateNotice('浏览器预览无法检查更新，请手动查看发布历史。');
       return;
     }
     if (checkingUpdate.current) return;
@@ -372,10 +403,11 @@ export function ControlDeck({
     try {
       const info = await checkAppUpdate();
       setUpdateInfo(info);
-      if (info.has_update) setUpdateDialogOpen(true);
-      else setUpdateNotice('已是最新版本');
-    } catch {
-      setUpdateNotice('暂时无法检查更新，稍后可重试。');
+      if (info.has_update && manual) setUpdateDialogOpen(true);
+    } catch (error) {
+      setUpdateInfo(null);
+      const reason = typeof error === 'string' ? error : '暂时无法检查更新。';
+      setUpdateNotice(reason + ' 请手动查看发布历史（Releases）。');
     } finally {
       checkingUpdate.current = false;
       setUpdateChecking(false);
@@ -384,14 +416,8 @@ export function ControlDeck({
 
   useEffect(() => {
     if (isBrowserPreview) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      if (checkingUpdate.current) return;
-      void checkAppUpdate().then((info) => {
-        if (active) setUpdateInfo(info);
-      }, () => {});
-    }, 3000);
-    return () => { active = false; window.clearTimeout(timer); };
+    const timer = window.setTimeout(() => void checkForUpdates(false), 3000);
+    return () => window.clearTimeout(timer);
   }, [isBrowserPreview]);
   // gm_launcher=1 与 gm_tab 同属回归截图的直达参数，运行时默认关闭。
   const [gameLauncherOpen, setGameLauncherOpen] = useState(
@@ -577,7 +603,7 @@ export function ControlDeck({
           {appVersion && (
             <VStack gap={0.5}>
               <HStack gap={1} wrap="wrap" align="center">
-                <Button label={`v${appVersion}`} variant="ghost" size="sm" isLoading={updateChecking} onClick={() => void checkUpdateManually()} tooltip="检查更新" />
+                <Button label={`v${appVersion}`} variant="ghost" size="sm" isLoading={updateChecking} onClick={() => void checkForUpdates()} tooltip="检查更新" />
                 {updateInfo?.has_update && <Token label={`新版 v${updateInfo.latest_version}`} color="green" size="sm" onClick={() => setUpdateDialogOpen(true)} />}
               </HStack>
               {updateNotice && <Text type="supporting" size="xsm" role="status">{updateNotice}</Text>}
@@ -1343,14 +1369,10 @@ export function ControlDeck({
               updateInfo={updateInfo}
               checkingUpdate={updateChecking}
               updateNotice={updateNotice}
-              onCheckUpdate={() => void checkUpdateManually()}
-              onOpenRepo={() => {
-                if (isBrowserPreview) {
-                  setUpdateNotice('浏览器预览无法打开外部页面，请在桌面端使用。');
-                  return;
-                }
-                void openReleasePage('https://github.com/Wkey999/GameMate').catch(() => setUpdateNotice('无法打开 GitHub 仓库，请稍后重试。'));
-              }}
+              onCheckUpdate={() => void checkForUpdates()}
+              onOpenUpdateDialog={() => setUpdateDialogOpen(true)}
+              onOpenReleases={() => openGitHub(RELEASES_URL)}
+              onOpenRepo={() => openGitHub(GAME_MATE_REPO)}
             />
           )}
 
@@ -1359,15 +1381,34 @@ export function ControlDeck({
           )}
         </div>
       </main>
+      {starEnabled && star && !updateDialogOpen && shouldShowStarPrompt(star, inCombat) && (
+        <Dialog isOpen width={420} padding={4} onOpenChange={(open) => {
+          if (!open) persistStar(snoozeStarPrompt(star));
+        }}>
+          <DialogHeader title="已经陪你满 1 小时啦" />
+          <VStack gap={3} paddingBlockStart={3}>
+            <Text>GameMate 是免费开源的个人项目。如果这 1 小时用着还顺手，欢迎去 GitHub 给仓库点一颗免费的 Star，你的支持就是继续更新的动力。</Text>
+            <Button variant="primary" label="去 GitHub 点个 Star" onClick={() => {
+              openGitHub(GAME_MATE_REPO);
+              persistStar(completeStarPrompt(star));
+            }} />
+            <Button variant="secondary" label="稍后再说" onClick={() => persistStar(snoozeStarPrompt(star))} />
+            <Button variant="ghost" label="不再提醒" onClick={() => persistStar(completeStarPrompt(star))} />
+          </VStack>
+        </Dialog>
+      )}
       {updateDialogOpen && updateInfo?.has_update && (
-        <Dialog isOpen onOpenChange={setUpdateDialogOpen} padding={4}>
+        <Dialog isOpen onOpenChange={setUpdateDialogOpen} padding={4} maxHeight="88dvh" width={480}>
           <DialogHeader title={updateInfo.release_title} subtitle={`当前 v${updateInfo.current_version} · 新版 v${updateInfo.latest_version}`} onOpenChange={setUpdateDialogOpen} />
           <VStack gap={3} paddingBlockStart={3} isScrollable>
+            {updateInfo.published_at && <Text type="supporting" size="sm">发布日期：{updateInfo.published_at}</Text>}
             <Text wordBreak="break-word" style={{ whiteSpace: 'pre-wrap' }}>{updateInfo.notes_preview || '发布说明请见 GitHub 页面。'}</Text>
             {updateInfo.installer_name && <Text type="supporting" size="sm" wordBreak="break-word">安装包：{updateInfo.installer_name}</Text>}
-            <Button label="前往 GitHub 下载页面" variant="primary" onClick={() => {
-              void openReleasePage(updateInfo.release_url).catch(() => setUpdateNotice('无法打开发布页面，请稍后重试。'));
-            }} />
+            <Text type="supporting" size="sm">下载后请对照同版本 SHA256SUMS.txt 核对哈希</Text>
+            <Button label="前往 GitHub 发布页" variant="primary" onClick={() => openGitHub(updateInfo.release_url)} />
+            {installerUrl && isInstallerUrl(installerUrl) && (
+              <Button label="直接下载安装包" variant="secondary" onClick={() => openGitHub(installerUrl)} />
+            )}
           </VStack>
         </Dialog>
       )}
