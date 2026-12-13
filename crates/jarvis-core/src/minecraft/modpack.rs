@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
-    sync::LazyLock,
+    sync::{LazyLock, RwLock},
 };
 mod quests;
 #[cfg(test)]
@@ -289,6 +289,72 @@ fn read_pcl_launch_folders() -> Option<String> {
 fn read_pcl_launch_folders() -> Option<String> {
     None
 }
+static LAUNCHER_DIRS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+
+pub(crate) fn remember_launcher_dirs(dirs: Vec<PathBuf>) {
+    if dirs.is_empty() {
+        return;
+    }
+    if let Ok(mut slot) = LAUNCHER_DIRS.write() {
+        for d in dirs {
+            if !slot.contains(&d) {
+                slot.push(d);
+            }
+        }
+        if slot.len() > 16 {
+            let drain = slot.len() - 16;
+            slot.drain(0..drain);
+        }
+    }
+}
+
+fn remembered_launcher_dirs() -> Vec<PathBuf> {
+    LAUNCHER_DIRS
+        .read()
+        .map(|slot| slot.clone())
+        .unwrap_or_default()
+}
+
+fn shallow_mc_roots(s: &mut Scan, drive_root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for base in ["mc", "Minecraft", "PCL", "HMCL"] {
+        let dir = drive_root.join(base);
+        if !safe(&dir) || !dir.is_dir() {
+            continue;
+        }
+        out.push(dir.join(".minecraft"));
+        out.push(dir.clone());
+        for sub in s.list(&dir).into_iter().take(32) {
+            if sub.is_dir() {
+                out.push(sub.join(".minecraft"));
+                out.push(sub);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn fixed_drive_mc_roots(s: &mut Scan) -> Vec<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    let mut out = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let drive: Vec<u16> = format!("{}:\\\0", letter as char).encode_utf16().collect();
+        let kind = unsafe { GetDriveTypeW(drive.as_ptr()) };
+        if kind == DRIVE_FIXED {
+            let root = PathBuf::from(format!("{}:\\", letter as char));
+            out.extend(shallow_mc_roots(s, &root));
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn fixed_drive_mc_roots(_s: &mut Scan) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 fn expand_versions(s: &mut Scan, root: &Path) -> Vec<PathBuf> {
     if has_mods(root) {
         return vec![];
@@ -306,6 +372,8 @@ fn discover_with_env(
     user_profile: Option<&Path>,
     local_app: Option<&Path>,
     pcl_folders: Option<&str>,
+    launcher_dirs: &[PathBuf],
+    extra_roots: &[PathBuf],
 ) -> Result<PathBuf, &'static str> {
     if let Some(dir) = manual {
         let p = PathBuf::from(dir);
@@ -355,6 +423,11 @@ fn discover_with_env(
     if let Some(pcl) = pcl_folders {
         roots.extend(parse_pcl_launch_folders(pcl));
     }
+    for dir in launcher_dirs {
+        roots.push(dir.join(".minecraft"));
+        roots.push(dir.clone());
+    }
+    roots.extend(extra_roots.iter().cloned());
     let mut expanded = Vec::new();
     for r in &roots {
         expanded.extend(expand_versions(s, r));
@@ -373,16 +446,26 @@ pub(crate) fn scan(manual: Option<&str>) -> Pack {
     let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let local_app = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let pcl_folders = read_pcl_launch_folders();
+    let launcher_dirs = remembered_launcher_dirs();
+    let mut scan_probe = Scan::default();
+    let extra_roots = if manual.is_none() {
+        fixed_drive_mc_roots(&mut scan_probe)
+    } else {
+        Vec::new()
+    };
     scan_with_env(
         manual,
         &app,
         user_profile.as_deref(),
         local_app.as_deref(),
         pcl_folders.as_deref(),
+        &launcher_dirs,
+        &extra_roots,
     )
 }
+#[cfg(test)]
 fn scan_at(manual: Option<&str>, app: &Path) -> Pack {
-    scan_with_env(manual, app, None, None, None)
+    scan_with_env(manual, app, None, None, None, &[], &[])
 }
 fn scan_with_env(
     manual: Option<&str>,
@@ -390,10 +473,21 @@ fn scan_with_env(
     user_profile: Option<&Path>,
     local_app: Option<&Path>,
     pcl_folders: Option<&str>,
+    launcher_dirs: &[PathBuf],
+    extra_roots: &[PathBuf],
 ) -> Pack {
     let mut s = Scan::default();
     let mut pack = Pack::default();
-    let root = match discover_with_env(&mut s, manual, app, user_profile, local_app, pcl_folders) {
+    let root = match discover_with_env(
+        &mut s,
+        manual,
+        app,
+        user_profile,
+        local_app,
+        pcl_folders,
+        launcher_dirs,
+        extra_roots,
+    ) {
         Ok(p) => p,
         Err(e) => {
             pack.info.notice = e.into();

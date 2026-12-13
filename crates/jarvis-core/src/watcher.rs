@@ -190,15 +190,16 @@ pub fn enumerate_processes() -> Vec<(u32, String)> {
 struct VisibleWindow {
     pid: u32,
     foreground: bool,
+    is_mc_gl_window: bool,
 }
 
 #[cfg(windows)]
 fn visible_windows() -> Vec<VisibleWindow> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindow,
-        GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        WS_EX_TOOLWINDOW,
+        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetClientRect, GetForegroundWindow,
+        GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, WS_EX_TOOLWINDOW,
     };
     use windows_sys::core::BOOL;
     struct Collection {
@@ -227,9 +228,18 @@ fn visible_windows() -> Vec<VisibleWindow> {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
             if pid != 0 {
+                let mut class_buf = [0u16; 64];
+                let class_len = unsafe {
+                    GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32)
+                };
+                let is_mc_gl_window = class_len > 0 && {
+                    let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+                    matches!(class_name.as_str(), "GLFW30" | "LWJGL")
+                };
                 collection.windows.push(VisibleWindow {
                     pid,
                     foreground: hwnd == collection.foreground,
+                    is_mc_gl_window,
                 });
             }
         }
@@ -358,6 +368,30 @@ impl GameProcessWatcher {
                 .find(|g|g.appid==4115450).map(|g|PathBuf::from(&g.directory)));
             self.library_refresh = Some(Instant::now());
         }
+        let launcher_dirs: Vec<PathBuf> = processes
+            .iter()
+            .filter(|(_, name)| {
+                let lower = name.to_ascii_lowercase();
+                lower.starts_with("pcl")
+                    || [
+                        "plain craft launcher",
+                        "hmcl",
+                        "bakaxl",
+                        "prismlauncher",
+                        "modrinth",
+                    ]
+                    .iter()
+                    .any(|kw| lower.contains(kw))
+            })
+            .filter_map(|(pid, _)| {
+                self.executable_paths
+                    .entry(*pid)
+                    .or_insert_with(|| executable_path(*pid))
+                    .as_deref()
+                    .and_then(|p| p.parent().map(PathBuf::from))
+            })
+            .collect();
+        crate::minecraft::modpack::remember_launcher_dirs(launcher_dirs);
         let mut windows = visible_windows();
         windows.sort_by_key(|window| (!window.foreground, Some(window.pid) != self.last_game));
         let mut attached = None;
@@ -365,14 +399,20 @@ impl GameProcessWatcher {
             let Some(exe) = by_pid.get(&window.pid) else {
                 continue;
             };
-            // Java is also used by IDEs and launchers. Only a live mod heartbeat
-            // from this exact window's process can attach the game.
+            // Java is also used by IDEs and launchers. Attach only with a live mod
+            // heartbeat or a confirmed Minecraft OpenGL window class (GLFW30 / LWJGL).
             if matches!(exe.as_str(),"javaw.exe"|"java.exe") {
                 if crate::minecraft::read(window.pid).is_some() {
                     attached.get_or_insert((window, GameAttachStatus::Attached {
                         game_id: "minecraft_java".into(),
                         display_name: "《我的世界》".into(),
                         save_tier: "Java 单人世界 · 本地 Mod".into(),
+                    }));
+                } else if window.is_mc_gl_window {
+                    attached.get_or_insert((window, GameAttachStatus::Attached {
+                        game_id: "minecraft_java".into(),
+                        display_name: "《我的世界》".into(),
+                        save_tier: "Java 整合包伴随（无 Mod）".into(),
                     }));
                 }
                 continue;

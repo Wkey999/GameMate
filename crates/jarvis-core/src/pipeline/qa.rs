@@ -2955,7 +2955,6 @@ impl JarvisRuntime {
             if adapter.foreground_only() || (elden && (is_voice_input || follow.screen || elden_identity)) {
                 let pid = (*self.attached_pid.read().await)?;
                 return tokio::task::spawn_blocking(move || {
-                    if adapter == super::companion::Adapter::Minecraft && crate::minecraft::read(pid).is_none(){return None}
                     let dir = default_capture_dir().ok()?;
                     let frame = if pbz_hud_request {
                         capture_foreground_game_detail(&dir,pid,false).ok()?

@@ -226,6 +226,8 @@ fn discovers_pcl_hmcl_isolated_versions_and_distinguishes_shader_engines() {
         None,
         None,
         Some(&pcl_raw),
+        &[],
+        &[],
     );
     assert_eq!(Path::new(&manual_expanded.info.directory), pcl_ver);
     assert_eq!(manual_expanded.info.engine, "iris + sodium");
@@ -240,4 +242,44 @@ fn discovers_pcl_hmcl_isolated_versions_and_distinguishes_shader_engines() {
     let compat_pack = compat.scan();
     assert!(compat_pack.info.engine.contains("仅性能组件"));
     assert!(!compat_pack.info.engine.contains("iris"));
+}
+#[test]
+fn discovers_remembered_launcher_dir_and_shallow_fixed_drive_mc_pack() {
+    let t = Temp::new();
+    // 1. Running launcher sibling .minecraft/versions/<ver>/mods
+    let launcher_dir = t.0.join("portable_pcl");
+    let launcher_ver = launcher_dir.join(".minecraft/versions/落幕曲");
+    t.write("portable_pcl/.minecraft/versions/落幕曲/mods/example-1.0.jar", "");
+    let mut s = Scan::default();
+    let found_via_launcher = discover_with_env(
+        &mut s,
+        None,
+        &t.0,
+        None,
+        None,
+        None,
+        std::slice::from_ref(&launcher_dir),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(found_via_launcher, launcher_ver);
+
+    // 2. Shallow <root>/mc/<pack>/.minecraft/versions/<ver>/mods when launcher is closed
+    let t2 = Temp::new();
+    let shallow_ver = t2.0.join("mc/Snapshot 2.10.8/.minecraft/versions/落幕曲");
+    t2.write("mc/Snapshot 2.10.8/.minecraft/versions/落幕曲/mods/example-1.0.jar", "");
+    let mut s2 = Scan::default();
+    let extra = shallow_mc_roots(&mut s2, &t2.0);
+    let found_via_shallow = discover_with_env(
+        &mut s2,
+        None,
+        &t2.0,
+        None,
+        None,
+        None,
+        &[],
+        &extra,
+    )
+    .unwrap();
+    assert_eq!(found_via_shallow, shallow_ver);
 }

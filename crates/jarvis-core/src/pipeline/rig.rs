@@ -290,8 +290,6 @@ impl Round {
                 if !matches!(state.game_status, GameAttachStatus::Attached { .. }) {
                     return "未连接前台游戏".into();
                 }
-                let mc = companion::Adapter::for_capture(&state.game_status, false)
-                    == companion::Adapter::Minecraft;
                 let card_prompt = (is_wuthering_waves(&match &state.game_status {
                     GameAttachStatus::Attached { game_id, display_name, .. } => {
                         format!("{game_id} {display_name}")
@@ -314,9 +312,6 @@ impl Round {
                         &api,
                         allowed,
                         || {
-                            if mc && crate::minecraft::read(pid).is_none() {
-                                return None;
-                            }
                             let dir = default_capture_dir().ok()?;
                             if !allowed() {
                                 return None;
