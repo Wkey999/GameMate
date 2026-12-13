@@ -36,6 +36,8 @@ pub(super) struct Schedule {
     rotation: usize,
     song_index: usize,
     speech: Option<(u64, u64)>,
+    reminder: Option<(String, Option<u64>, u64)>,
+    reminder_retry: Option<(String, Instant)>,
     epoch: u64,
 }
 
@@ -435,6 +437,173 @@ impl JarvisRuntime {
         snapshot.playing
     }
 
+    pub(super) async fn stop_reminder(&self, id: Option<&str>, source: Option<u64>) {
+        let active = self.schedule().reminder.clone();
+        if let Some((key, topic, generation)) = active
+            && id.is_none_or(|i| i == key)
+            && source.is_none_or(|s| Some(s) == topic)
+            && self.proactive_speech_generation.load(Ordering::Acquire) == generation
+        {
+            self.yield_proactive_speech_to_player().await;
+        }
+    }
+
+    async fn tick_reminder(&self, clock: &impl Fn() -> NaiveDateTime, generation: u64) -> bool {
+        let Some(at) = clock().and_local_timezone(Local).single() else {
+            return false;
+        };
+        let now = at.timestamp_millis();
+        let Some(item) = self
+            .state
+            .read()
+            .await
+            .pending_reminders
+            .first()
+            .filter(|r| r.due_at_ms <= now)
+            .cloned()
+        else {
+            return false;
+        };
+        if now.saturating_sub(item.due_at_ms) > 172_800_000 {
+            let _gate = self.memory_gate.lock().await;
+            let _ = self.refresh_reminders(now).await;
+            return true;
+        }
+        let epoch = self.schedule().epoch;
+        let mut state = self.state.write().await;
+        if !self.companion_ready(&state, clock(), generation, epoch)
+            || self.last_activity_at.lock().await.elapsed() < Duration::from_secs(2)
+            || !state.pending_reminders.contains(&item)
+        {
+            return true;
+        }
+        let next = if self.synthetic {
+            generation
+        } else {
+            generation.wrapping_add(1)
+        };
+        {
+            let mut plan = self.schedule();
+            if plan
+                .reminder_retry
+                .as_ref()
+                .is_some_and(|(id, at)| id == &item.id && at.elapsed() < Duration::from_secs(60))
+            {
+                return true;
+            }
+            plan.pending = None;
+            plan.context = None;
+            plan.speech = Some((next, epoch));
+            plan.reminder = Some((item.id.clone(), None, next));
+            // Limit retries even if synthesis fails before reaching playback.
+            plan.reminder_retry = Some((item.id.clone(), Instant::now()));
+        }
+        if self.synthetic {
+            drop(state);
+            self.activate_reminder(generation, clock).await;
+        } else {
+            state.voice_phase = VoicePhase::PreparingSpeech;
+            self.proactive_speech_generation
+                .store(next, Ordering::Release);
+            let api =
+                companion_tts_config(state.advanced_settings.api.clone(), &state.persona_config);
+            let tx = self.spawn_streaming_tts_consumer(
+                generation,
+                make_tts_request_from_config(api, state.persona_config.tone.clone(), "", true),
+                Arc::new(ReplyTiming::new(Instant::now(), None)),
+            );
+            let _ = tx.send(reminder_line(&item));
+        }
+        true
+    }
+
+    // Synthesis can take seconds. Claim only after preparation, immediately
+    // before activation. Other speech generations bypass this path entirely.
+    pub(super) async fn activate_reminder(
+        &self,
+        generation: u64,
+        clock: impl Fn() -> NaiveDateTime,
+    ) -> bool {
+        let (id, epoch) = {
+            let plan = self.schedule();
+            let Some((id, None, expected)) = plan.reminder.clone() else {
+                return true;
+            };
+            if generation != expected {
+                return true;
+            }
+            let Some((_, epoch)) = plan.speech else {
+                return false;
+            };
+            (id, epoch)
+        };
+        let _gate = self.memory_gate.lock().await;
+        let Some(at) = clock().and_local_timezone(Local).single() else {
+            return false;
+        };
+        let now = at.timestamp_millis();
+        let db = self.memory_store.clone();
+        let key = id.clone();
+        let Ok(claim) = tokio::task::spawn_blocking(move || db.claim_reminder(&key, now)).await
+        else {
+            return false;
+        };
+        let Ok(Some((db, source))) = claim else {
+            let _ = self.refresh_reminders(now).await;
+            return false;
+        };
+        let mut state = self.state.write().await;
+        let mut activity = self.last_activity_at.lock().await;
+        let Some(item) = state.pending_reminders.iter().find(|r| r.id == id).cloned() else {
+            return false;
+        };
+        let final_time = clock();
+        if !self.companion_safe(&state, final_time, generation, epoch)
+            || !matches!(
+                state.voice_phase,
+                VoicePhase::Listening | VoicePhase::PreparingSpeech
+            )
+            || activity.elapsed() < Duration::from_secs(2)
+            || !final_time
+                .and_local_timezone(Local)
+                .single()
+                .is_some_and(|t| {
+                    (0..=172_800_000).contains(&t.timestamp_millis().saturating_sub(item.due_at_ms))
+                })
+        {
+            self.schedule().reminder_retry = None;
+            return false; // dropping the uncommitted connection rolls the claim back
+        }
+        if db.execute_batch("COMMIT").is_err() {
+            return false;
+        }
+        self.schedule().reminder = Some((id, Some(source), generation));
+        let mut remaining = state.pending_reminders.clone();
+        remaining.retain(|r| r.id != item.id);
+        self.publish_reminders(&mut state, remaining);
+        *activity = Instant::now();
+        let line = reminder_line(&item);
+        let tone = state.persona_config.tone.clone();
+        let mut notice = record("约定提醒", &line, &tone, vec![]);
+        notice.evidence_sources.push("本地回执".into());
+        notice.id = format!("reminder-{}", item.id);
+        self.insert_qa_record(&mut state, notice);
+        self.insert_system_activity(
+            &mut state,
+            SystemActivityItem {
+                id: format!("reminder-{}", item.id),
+                timestamp_ms: now as u64,
+                kind: SystemActivityKind::Desktop,
+                summary: "已送达一条陪伴提醒".into(),
+                detail: None,
+                action_hint: None,
+                task_id: None,
+                output_path: None,
+            },
+        );
+        true
+    }
+
     pub(super) async fn tick_companion(&self, clock: impl Fn() -> NaiveDateTime) {
         let mut interrupts = self.qa_interrupts.subscribe();
         let generation = self.speech_generation.load(Ordering::SeqCst);
@@ -453,6 +622,12 @@ impl JarvisRuntime {
         };
         if stale {
             self.external_music(true).await;
+        }
+        if !self.synthetic {
+            self.ensure_memories().await;
+        }
+        if self.tick_reminder(&clock, generation).await {
+            return;
         }
         let (s, chime, rotation, epoch) = {
             let state = self.state.read().await;
@@ -723,7 +898,11 @@ impl JarvisRuntime {
         let control = self
             .schedule()
             .control(clean(q), Local::now().naive_local());
-        let answer = if let Some(reply) = control {
+        let reminder = self.reminder_request(q, &fence, Local::now()).await;
+        let private = reminder.is_some();
+        let answer = if let Some(reply) = reminder {
+            reply
+        } else if let Some(reply) = control {
             reply.to_owned()
         } else {
             let Some(offer) = offer else { return false };
@@ -805,7 +984,14 @@ impl JarvisRuntime {
                 .finish_conversation_turn_with_context(
                     ConversationScope::new(&tone, &s.game_status),
                     s.conversation_revision,
-                    record(q, &answer, &tone, refs),
+                    if private {
+                        let mut receipt = record("本地提醒请求", &answer, &tone, refs);
+                        receipt.evidence_sources.push("本地回执".into());
+                        receipt.id = format!("reminder-request-{}", receipt.timestamp_ms);
+                        receipt
+                    } else {
+                        record(q, &answer, &tone, refs)
+                    },
                     &timing,
                     matches!(s.game_status, GameAttachStatus::NoGame),
                     Some(&fence),
@@ -822,6 +1008,14 @@ impl JarvisRuntime {
             let _ = tx.send(answer);
         }
         true
+    }
+}
+
+fn reminder_line(item: &crate::protocol::PendingReminder) -> String {
+    if item.kind == "boss_followup" {
+        item.text.clone()
+    } else {
+        format!("到时间啦，提醒你：{}。", item.text)
     }
 }
 
@@ -1239,6 +1433,34 @@ mod tests {
         );
         rt.clear_companion_context();
         assert!(rt.companion_turn().is_none());
+    }
+
+    #[tokio::test]
+    async fn reminder_rechecks_after_preparation_and_deletion() {
+        let rt = fixture().await;
+        let clock = || at(12, 30, 0);
+        let ms = clock()
+            .and_local_timezone(Local)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        rt.memory_store
+            .schedule_reminder(1, "喝水", ms, ms - 60_000, None)
+            .unwrap();
+        rt.refresh_reminders(ms).await.unwrap();
+        let id = rt.state.read().await.pending_reminders[0].id.clone();
+        {
+            let mut plan = rt.schedule();
+            plan.speech = Some((0, 0));
+            plan.reminder = Some((id.clone(), None, 0));
+        }
+        rt.mic_flags.recording.store(true, Ordering::Release);
+        assert!(!rt.activate_reminder(0, clock).await);
+        rt.mic_flags.recording.store(false, Ordering::Release);
+        assert_eq!(rt.memory_store.reminders(ms).unwrap().len(), 1);
+        rt.cancel_pending(id).await.unwrap();
+        assert!(!rt.activate_reminder(0, clock).await);
+        assert!(rt.state.read().await.recent_qa.is_empty());
     }
 
     #[tokio::test]

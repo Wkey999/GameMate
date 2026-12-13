@@ -1,0 +1,578 @@
+//! The only authority for a promise is the current utterance. Do not expose
+//! this per-turn tool to the general agent, history, screenshots or MCP.
+use super::*;
+use crate::protocol::PendingReminder;
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
+use rig_agent::tool::ToolSet;
+use rig_core::{
+    message::ToolName,
+    tool::{DynamicTool, ToolContext, ToolOutput},
+};
+use serde_json::{Value, json};
+
+const NAME: &str = "schedule_companion_reminder";
+const INVALID: &str =
+    "没有设置提醒。请指定未来1分钟到7天内的本地时间和80字内的事项，不要包含敏感信息。";
+const FAILED: &str = "这次没有确认提醒，请在记忆设置里查看。";
+
+fn parse(q: &str, now: NaiveDateTime) -> Option<Value> {
+    if q.trim().ends_with(['?', '？', '吗']) {
+        return None;
+    }
+    let q = q.trim().trim_end_matches(['。', '！', '!']);
+    let q = q.strip_prefix("请").unwrap_or(q).trim();
+    let (when, text) = q.split_once("提醒我")?;
+    let when = when.trim_end_matches(['，', ',', ' ']);
+    let text: String = text.trim().chars().filter(|c| !c.is_control()).collect();
+    if let Some(minutes) = when.strip_suffix("分钟后").and_then(|n| match n.trim() {
+        "一" => Some(1),
+        "五" => Some(5),
+        "十" => Some(10),
+        "十五" => Some(15),
+        "二十" => Some(20),
+        "三十" => Some(30),
+        n => n.parse::<i64>().ok(),
+    }) {
+        return Some(json!({"text":text,"delay_minutes":minutes}));
+    }
+    let (date, time) = if let Some(t) = when.strip_prefix("明天") {
+        (
+            now.date().succ_opt()?,
+            if t.is_empty() { "10:00" } else { t },
+        )
+    } else if when == "今晚" {
+        (now.date(), "20:00")
+    } else if let Some(t) = when.strip_prefix("今天") {
+        (now.date(), t)
+    } else {
+        let t = NaiveDateTime::parse_from_str(when, "%Y-%m-%d %H:%M").ok()?;
+        return Some(
+            json!({"text":text,"target_local_time":t.format("%Y-%m-%d %H:%M").to_string()}),
+        );
+    };
+    Some(json!({"text":text,"target_local_time":format!("{date} {}",time.trim())}))
+}
+
+fn due(args: &Value, now: i64) -> Option<i64> {
+    let ms = match (args.get("delay_minutes"), args.get("target_local_time")) {
+        (Some(v), None) => now.checked_add(v.as_i64()?.checked_mul(60_000)?)?,
+        (None, Some(v)) => NaiveDateTime::parse_from_str(v.as_str()?, "%Y-%m-%d %H:%M")
+            .ok()?
+            .and_local_timezone(Local)
+            .single()?
+            .timestamp_millis(),
+        _ => return None,
+    };
+    (60_000..=604_800_000)
+        .contains(&ms.checked_sub(now)?)
+        .then_some(ms)
+}
+
+impl JarvisRuntime {
+    pub(super) fn publish_reminders(&self, s: &mut SnapshotStatus, list: Vec<PendingReminder>) {
+        if s.pending_reminders != list {
+            s.pending_reminders = list;
+            let _ = self
+                .events_tx
+                .send(CoreEvent::RemindersChanged(s.pending_reminders.clone()));
+        }
+    }
+
+    // Called with memory_gate held. No SQLite reads on ordinary 3-second ticks.
+    pub(super) async fn refresh_reminders(&self, now: i64) -> Result<(), &'static str> {
+        let db = self.memory_store.clone();
+        let list = tokio::task::spawn_blocking(move || db.reminders(now))
+            .await
+            .map_err(|_| "memory_storage_failed")??;
+        self.publish_reminders(&mut *self.state.write().await, list);
+        Ok(())
+    }
+
+    async fn promise(
+        &self,
+        fence: &fc::FcFence,
+        args: &Value,
+        now: i64,
+    ) -> Result<i64, &'static str> {
+        let due = due(args, now).ok_or("invalid_reminder")?;
+        let text = args["text"].as_str().ok_or("invalid_reminder")?.to_owned();
+        let _gate = self.memory_gate.lock().await;
+        let state = self.state.read().await;
+        if !self.fc_state_valid(&state, fence) || state.pending_tool_approval.is_some() {
+            return Err("interrupted");
+        }
+        let source = self.conversation.lock().await.active_topic_id();
+        drop(state);
+        let db = self.memory_store.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            db.schedule_reminder(source, &text, due, now, None)
+        })
+        .await
+        .map_err(|_| "memory_storage_failed")??;
+        self.refresh_reminders(now).await?;
+        Ok(saved)
+    }
+
+    pub(super) async fn reminder_request(
+        &self,
+        q: &str,
+        fence: &fc::FcFence,
+        now: DateTime<Local>,
+    ) -> Option<String> {
+        let Some(args) = parse(q, now.naive_local()) else {
+            return q.contains("提醒我").then(|| INVALID.to_string());
+        };
+        let expected = args.clone();
+        let rt = self.clone();
+        let fence = fence.clone();
+        let mut set = ToolSet::default();
+        let schema = json!({"type":"object","required":["text"],"properties":{
+          "text":{"type":"string","minLength":1,"maxLength":80},
+          "delay_minutes":{"type":"integer","minimum":1,"maximum":10080},
+          "target_local_time":{"type":"string","description":"YYYY-MM-DD HH:MM 本地时间"}},
+          "oneOf":[{"required":["delay_minutes"]},{"required":["target_local_time"]}],"additionalProperties":false});
+        set.add_dynamic_tool(DynamicTool::new(
+            ToolName::new(NAME).expect("static tool name"),
+            "仅按本轮用户明确请求设置一次本地提醒。",
+            schema.clone(),
+            move |input| {
+                let rt = rt.clone();
+                let fence = fence.clone();
+                let valid = input == expected && jsonschema::is_valid(&schema, &input);
+                Box::pin(async move {
+                    let result = if valid {
+                        rt.promise(&fence, &input, now.timestamp_millis()).await
+                    } else {
+                        Err("invalid_reminder")
+                    };
+                    Ok(ToolOutput::json(json!(result)))
+                })
+            },
+        ));
+        let result = set
+            .execute(NAME, args.to_string(), &mut ToolContext::new())
+            .await;
+        let Some(value) = result.output().as_json() else {
+            return Some(FAILED.into());
+        };
+        Some(
+            match value["Ok"]
+                .as_i64()
+                .and_then(|t| Local.timestamp_millis_opt(t).single())
+            {
+                Some(at) => format!(
+                    "好，{}提醒你：{}。",
+                    at.format("%m月%d日%H点%M分"),
+                    args["text"].as_str()?
+                ),
+                None => match value["Err"].as_str() {
+                    Some("invalid_reminder") => INVALID,
+                    Some("reminders_full") => "已有30条待提醒事项，请先取消一条。",
+                    _ => FAILED,
+                }
+                .into(),
+            },
+        )
+    }
+
+    pub(super) async fn cancel_pending(&self, id: String) -> Result<(), &'static str> {
+        let _gate = self.memory_gate.lock().await;
+        self.stop_reminder(Some(&id), None).await;
+        let db = self.memory_store.clone();
+        let now = Local::now().timestamp_millis();
+        tokio::task::spawn_blocking(move || db.cancel_reminder(&id, now))
+            .await
+            .map_err(|_| "memory_storage_failed")??;
+        self.refresh_reminders(now).await
+    }
+
+    pub(super) async fn delete_conversation_archive(
+        &self,
+        source: u64,
+    ) -> Result<(), &'static str> {
+        let _gate = self.memory_gate.lock().await;
+        if self.conversation.lock().await.active_topic_id() == source {
+            return Err("conversation_archive_unavailable");
+        }
+        self.stop_reminder(None, Some(source)).await;
+        // Erase pending content first. A failed archive rewrite is safe to retry.
+        let db = self.memory_store.clone();
+        tokio::task::spawn_blocking(move || db.clear_source(source))
+            .await
+            .map_err(|_| "memory_storage_failed")??;
+        self.refresh_reminders(Local::now().timestamp_millis())
+            .await?;
+        let mut state = self.state.write().await;
+        let mut memory = self.conversation.lock().await;
+        memory
+            .delete_conversation_archive(source)
+            .map_err(|_| "conversation_write_failed")?;
+        state.conversation_archives = memory.archives();
+        let _ = self.events_tx.send(CoreEvent::ConversationChanged {
+            conversation_revision: state.conversation_revision,
+            conversation_turns: state.conversation_turns,
+            conversation_archives: state.conversation_archives.clone(),
+            recent_qa: state.recent_qa.clone(),
+        });
+        Ok(())
+    }
+}
+
+// Only fresh offline telemetry is eligible. A death banner alone cannot
+// identify the boss. A missing sample breaks the edge, not the session.
+#[derive(Default)]
+pub(super) struct BossAttempts {
+    revision: u64,
+    last: Option<(u64, Option<i32>, Option<(String, f32)>)>,
+    counts: HashMap<String, u8>,
+}
+
+impl BossAttempts {
+    fn observe(
+        &mut self,
+        revision: u64,
+        t: &crate::telemetry::LiveTelemetrySnapshot,
+    ) -> Option<(String, bool)> {
+        if t.game_id != "elden_ring" {
+            *self = Self::default();
+            return None;
+        }
+        if self.revision != revision {
+            *self = Self {
+                revision,
+                ..Default::default()
+            }
+        }
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|(at, ..)| *at >= t.timestamp_ms)
+        {
+            return None;
+        }
+        let current = t.active_boss_name.clone().zip(t.active_boss_hp_ratio);
+        let (at, hp, boss) = self.last.replace((
+            t.timestamp_ms,
+            t.hp,
+            current.clone().filter(|(_, ratio)| *ratio > 0.001),
+        ))?;
+        if t.timestamp_ms - at > 6000 {
+            return None;
+        }
+        if let Some(name) = detect_boss_defeated(
+            boss.as_ref(),
+            t.active_boss_name.as_deref(),
+            t.active_boss_hp_ratio,
+            t.hp,
+        ) {
+            self.counts.insert(name.clone(), u8::MAX);
+            return Some((name, true));
+        }
+        if !detect_telemetry_death(hp, t.hp, t.max_hp) {
+            return None;
+        }
+        let (name, _) = boss?;
+        if current.is_some_and(|(n, r)| n != name || r <= 0.001) {
+            return None;
+        }
+        let count = self.counts.entry(name.clone()).or_default();
+        *count = count.saturating_add(1);
+        (*count == 3).then_some((name, false))
+    }
+
+    pub(super) async fn tick(
+        &mut self,
+        rt: &JarvisRuntime,
+        t: Option<&crate::telemetry::LiveTelemetrySnapshot>,
+        now: DateTime<Local>,
+    ) {
+        let s = rt.state.read().await;
+        if !s.running
+            || !matches!(&s.game_status,GameAttachStatus::Attached{game_id,..} if game_id=="elden_ring")
+        {
+            *self = Self::default();
+            return;
+        }
+        let Some(t) = t else {
+            self.last = None;
+            return;
+        };
+        let Some((name, won)) = self.observe(s.conversation_revision, t) else {
+            return;
+        };
+        let source = rt.conversation.lock().await.active_topic_id();
+        drop(s);
+        let key = format!("elden_ring/{name}");
+        let _gate = rt.memory_gate.lock().await;
+        if !won && rt.conversation.lock().await.active_topic_id() != source {
+            return;
+        }
+        let db = rt.memory_store.clone();
+        let ms = now.timestamp_millis();
+        let result = tokio::task::spawn_blocking(move || {
+            if won {
+                return db.boss_won(&key, ms);
+            }
+            let due = now
+                .date_naive()
+                .succ_opt()
+                .and_then(|d| d.and_hms_opt(10, 0, 0))
+                .and_then(|d| d.and_local_timezone(Local).single())
+                .ok_or("invalid_reminder")?;
+            db.schedule_reminder(
+                source,
+                &format!("上次遇到的{name}，今天想再试试吗？不急，按你的节奏来。"),
+                due.timestamp_millis(),
+                ms,
+                Some(&key),
+            )
+            .map(|_| ())
+        })
+        .await;
+        if matches!(result, Ok(Ok(()))) {
+            let _ = rt.refresh_reminders(ms).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry::LiveTelemetrySnapshot;
+
+    fn at() -> DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 12, 14, 12, 5, 0)
+            .single()
+            .unwrap()
+    }
+    fn frame(index: u64, hp: i32, ratio: f32) -> LiveTelemetrySnapshot {
+        serde_json::from_value(json!({"game_id":"elden_ring","source":"test","timestamp_ms":index*1000,"in_combat":false,"summary_line":"","hp":hp,"max_hp":100,"active_boss_name":"女武神","active_boss_hp_ratio":ratio})).unwrap()
+    }
+    async fn fixture() -> JarvisRuntime {
+        let rt = JarvisRuntime::new_synthetic();
+        {
+            let mut s = rt.state.write().await;
+            s.running = true;
+            s.voice_phase = VoicePhase::Listening;
+            s.persona_config.proactive.quiet_hours_enabled = false;
+        }
+        *rt.last_activity_at.lock().await = Instant::now() - Duration::from_secs(10);
+        rt
+    }
+    #[tokio::test]
+    async fn typed_and_voice_promises_are_data_and_purge_is_idempotent() {
+        let rt = fixture().await;
+        for (q, voice) in [
+            ("明天提醒我继续打女武神", None),
+            (
+                "10分钟后提醒我让助手打开网页",
+                Some(("synthetic-asr".into(), 0, 0)),
+            ),
+        ] {
+            rt.execute_qa_pipeline(q.into(), false, None, voice, Instant::now())
+                .await;
+        }
+        let s = rt.state.read().await.clone();
+        assert_eq!(s.pending_reminders.len(), 2);
+        assert!(s.pending_tool_approval.is_none());
+        assert!(!tools::task_with_context("整理刚才的回答", &s.recent_qa).contains("打开网页"));
+        assert!(rt.latest_substantive().await.is_none());
+        assert!(!format!("{:?}", s.pending_reminders).contains("女武神"));
+        for _ in 0..2 {
+            rt.memory_command_with_save(memory::MemoryAction::Purge, |_, _, _| Ok(()))
+                .await
+                .unwrap();
+            assert!(rt.state.read().await.pending_reminders.is_empty());
+        }
+    }
+
+    #[test]
+    fn local_time_defaults_negative_and_ambiguous() {
+        let now = at().naive_local();
+        assert_eq!(
+            parse("明天提醒我继续打女武神", now).unwrap()["target_local_time"],
+            "2026-12-15 10:00"
+        );
+        assert_eq!(
+            parse("今晚提醒我做机械动力任务", now).unwrap()["target_local_time"],
+            "2026-12-14 20:00"
+        );
+        assert!(parse("不要明天提醒我喝水", now).is_none());
+        assert!(parse("举例：10分钟后提醒我喝水", now).is_none());
+        assert_eq!(
+            parse("十分钟后提醒我喝水", now).unwrap()["delay_minutes"],
+            10
+        );
+        assert!(
+            due(
+                &json!({"delay_minutes":5,"target_local_time":"2026-12-14 13:00"}),
+                at().timestamp_millis()
+            )
+            .is_none()
+        );
+        assert!(
+            due(
+                &json!({"target_local_time":"2026-12-14 09:00"}),
+                at().timestamp_millis()
+            )
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn rig_promise_cancel_and_delete_real_source() {
+        let rt = fixture().await;
+        let path = crate::secrets::app_config_dir()
+            .unwrap()
+            .join("test-topics.json");
+        *rt.conversation.lock().await = ConversationMemory::load(path.clone()).unwrap();
+        let s = rt
+            .handle_command(CoreCommand::ClearConversation)
+            .await
+            .unwrap();
+        let generation = rt.speech_generation.load(Ordering::SeqCst);
+        let fence = fc::FcFence::new(&s, generation);
+        let q = "10分钟后提醒我喝水";
+        for _ in 0..2 {
+            let answer = rt.reminder_request(q, &fence, at()).await.unwrap();
+            assert!(
+                answer.contains("12点15分") && answer.contains("喝水"),
+                "{answer}"
+            );
+        }
+        let items = rt.state.read().await.pending_reminders.clone();
+        assert_eq!(items.len(), 1);
+        for _ in 0..2 {
+            let cmd: CoreCommand =
+                serde_json::from_value(json!({"cmd":"cancel_reminder","payload":items[0].id}))
+                    .unwrap();
+            assert!(
+                rt.handle_command(cmd)
+                    .await
+                    .unwrap()
+                    .pending_reminders
+                    .is_empty()
+            );
+        }
+        assert!(rt.handle_companion_input(q, None, &s, generation).await);
+        let switched = rt
+            .handle_command(CoreCommand::ClearConversation)
+            .await
+            .unwrap();
+        assert_eq!(switched.pending_reminders.len(), 1);
+        let id = switched.conversation_archives[0].id;
+        assert_ne!(id, 0);
+        assert_eq!(
+            ConversationMemory::load(path.clone()).unwrap().archives()[0].id,
+            id
+        );
+        assert!(!fs::read_to_string(&path).unwrap().contains("喝水"));
+        assert!(!switched.conversation_archives[0].title.contains("喝水"));
+        for _ in 0..2 {
+            let after = rt
+                .handle_command(CoreCommand::DeleteConversationArchive(id))
+                .await
+                .unwrap();
+            assert!(after.pending_reminders.is_empty() && after.conversation_archives.is_empty());
+        }
+        assert!(
+            ConversationMemory::load(path)
+                .unwrap()
+                .archives()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn boss_edges_win_and_restart() {
+        let rt = fixture().await;
+        rt.state.write().await.game_status = GameAttachStatus::Attached {
+            game_id: "elden_ring".into(),
+            display_name: "test".into(),
+            save_tier: "test".into(),
+        };
+        let mut tracker = BossAttempts::default();
+        for i in 0..3 {
+            tracker.tick(&rt, Some(&frame(i * 2, 100, 0.7)), at()).await;
+            for _ in 0..4 {
+                tracker
+                    .tick(&rt, Some(&frame(i * 2 + 1, 0, 0.7)), at())
+                    .await;
+            }
+            assert_eq!(
+                rt.state.read().await.pending_reminders.len(),
+                usize::from(i == 2)
+            );
+        }
+        let ms = at().timestamp_millis();
+        let key = Some("elden_ring/女武神");
+        let due = rt.state.read().await.pending_reminders[0].due_at_ms;
+        assert_eq!(due - ms, (21 * 60 + 55) * 60_000);
+        tracker.tick(&rt, Some(&frame(7, 100, 0.5)), at()).await;
+        tracker.tick(&rt, Some(&frame(8, 100, 0.)), at()).await;
+        assert!(rt.state.read().await.pending_reminders.is_empty());
+        let db = rt.memory_store.clone();
+        assert_eq!(
+            db.schedule_reminder(42, "再试试", due, ms, key),
+            Err("boss_duplicate")
+        );
+        assert!(
+            db.schedule_reminder(42, "再试试", due, ms, Some("other/女武神"))
+                .is_ok()
+        );
+        assert!(
+            db.schedule_reminder(42, "再试试", due + 604_800_000, ms + 604_800_000, key)
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_and_f9_rollback_then_fire_once() {
+        let rt = fixture().await;
+        let now = at().timestamp_millis();
+        rt.memory_store
+            .schedule_reminder(0, "喝水", now, now - 60_000, None)
+            .unwrap();
+        rt.refresh_reminders(now).await.unwrap();
+        let clock = || at().naive_local();
+        {
+            let mut s = rt.state.write().await;
+            let p = &mut s.persona_config.proactive;
+            p.quiet_hours_enabled = true;
+            p.quiet_start_hour = 11;
+            p.quiet_end_hour = 14;
+        }
+        rt.tick_companion(clock).await;
+        {
+            let mut s = rt.state.write().await;
+            s.persona_config.proactive.quiet_hours_enabled = false;
+            s.live_telemetry = Some(frame(1, 100, 0.6));
+        }
+        rt.tick_companion(clock).await;
+        rt.state.write().await.live_telemetry = None;
+        let calls = AtomicUsize::new(0);
+        rt.tick_companion(|| {
+            if calls.fetch_add(1, Ordering::Relaxed) == 3 {
+                rt.cancel_active_reply();
+            }
+            clock()
+        })
+        .await;
+        assert!(calls.load(Ordering::Relaxed) >= 4);
+        assert_eq!(rt.memory_store.reminders(now).unwrap().len(), 1);
+        for _ in 0..2 {
+            rt.tick_companion(clock).await;
+        }
+        let s = rt.state.read().await;
+        assert!(s.pending_reminders.is_empty());
+        assert_eq!(
+            s.recent_qa
+                .iter()
+                .filter(|r| r.id.starts_with("reminder-"))
+                .count(),
+            1
+        );
+        assert!(rt.memory_store.reminders(now).unwrap().is_empty());
+    }
+}

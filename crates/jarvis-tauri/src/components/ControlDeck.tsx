@@ -149,6 +149,7 @@ interface ControlDeckProps {
   onToggleSession: () => void;
   onInterruptSpeech: () => void;
   onClearConversation: () => Promise<boolean>;
+  onDeleteConversationArchive: (id: number) => Promise<boolean>;
   onOpenConversationArchive: (id: number) => Promise<boolean>;
   onLaunchEldenRingMod: () => Promise<boolean>;
   onCheckGameInstallation: () => Promise<boolean>;
@@ -290,6 +291,7 @@ export function ControlDeck({
   onToggleSession,
   onInterruptSpeech,
   onClearConversation,
+  onDeleteConversationArchive,
   onOpenConversationArchive,
   onLaunchEldenRingMod,
   onCheckGameInstallation,
@@ -350,6 +352,7 @@ export function ControlDeck({
   const [chatImage, setChatImage] = useState<{ file: File; preview: string } | null>(null);
   const [chatImageError, setChatImageError] = useState<string | null>(null);
   const [isSubmittingQuestion, setSubmittingQuestion] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [archivesOpen, setArchivesOpen] = useState(false);
   const [topicSwitchPending, setTopicSwitchPending] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -1094,7 +1097,7 @@ export function ControlDeck({
                           variant="ghost"
                           size="sm"
                           label="对话存档"
-                          onClick={() => setArchivesOpen(true)}
+                          onClick={() => { setConfirmDelete(null); setArchivesOpen(true); }}
                           isDisabled={topicSwitchPending}
                         />
                         <Button
@@ -1433,6 +1436,19 @@ export function ControlDeck({
                     <Text size="sm" weight="semibold" wordBreak="break-word">{archive.title}</Text>
                     <Text type="supporting" size="xsm">{new Date(archive.updated_at_ms).toLocaleString()}</Text>
                   </VStack>
+                  {confirmDelete === archive.id ? <VStack gap={1}>
+                    <Text size="sm">同时删除这段对话的待提醒事项，无法恢复。</Text>
+                    <HStack gap={2}>
+                      <Button label="取消" size="sm" variant="secondary" onClick={() => setConfirmDelete(null)} />
+                      <Button label="确认删除" size="sm" isDisabled={topicSwitchPending || isSubmittingQuestion}
+                        onClick={() => void (async () => {
+                          setTopicSwitchPending(true);
+                          try { if (await onDeleteConversationArchive(archive.id)) setConfirmDelete(null); }
+                          finally { setTopicSwitchPending(false); }
+                        })()} />
+                    </HStack>
+                  </VStack> : <Button label="删除存档" size="sm" variant="secondary"
+                    isDisabled={topicSwitchPending || isSubmittingQuestion} onClick={() => setConfirmDelete(archive.id)} />}
                   <Button
                     variant="secondary"
                     size="sm"

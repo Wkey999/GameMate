@@ -757,6 +757,8 @@ pub struct SnapshotStatus {
     pub memory_suggestion: Option<MemorySuggestion>,
     #[serde(default)]
     pub memories: Vec<MemoryItem>,
+    #[serde(default)]
+    pub pending_reminders: Vec<PendingReminder>,
     /// True only after a successful DB read; blocks duplicate legacy injection.
     #[serde(default)]
     pub memories_migrated: bool,
@@ -878,6 +880,8 @@ pub enum CoreCommand {
     UpdateMemory { id: String, text: String, kind: String },
     DeleteMemory { id: String },
     PurgeMemories,
+    CancelReminder(String),
+    DeleteConversationArchive(u64),
     ResolveMemorySuggestion { id: String, accept: bool },
     AskTextQuestion {
         question: String,
@@ -970,6 +974,7 @@ pub enum CoreEvent {
     ConversationStorageRecovered,
     MemorySuggestionChanged(Option<MemorySuggestion>),
     MemoriesChanged(Vec<MemoryItem>),
+    RemindersChanged(Vec<PendingReminder>),
     PlayerPreferencesUpdated(String),
     QaPlaybackStarted {
         id: String,
@@ -1050,5 +1055,19 @@ mod tests {
         let command: CoreCommand = serde_json::from_str(r#"{"cmd":"preview_local_song","payload":{"song_id":"365_miles"}}"#).unwrap();
         assert!(matches!(&command, CoreCommand::PreviewLocalSong { song_id } if song_id == "365_miles"));
         assert_eq!(serde_json::to_value(command).unwrap()["cmd"], "preview_local_song");
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingReminder {
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    pub due_at_ms: i64,
+}
+
+impl std::fmt::Debug for PendingReminder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingReminder").field("kind", &self.kind).finish_non_exhaustive()
     }
 }

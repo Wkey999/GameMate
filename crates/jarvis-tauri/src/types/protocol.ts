@@ -320,6 +320,13 @@ export interface MemoryItem {
   hits: number;
 }
 
+export interface PendingReminder {
+  id: string;
+  kind: 'user_promise' | 'boss_followup';
+  text: string;
+  due_at_ms: number;
+}
+
 export type MemoryCommand =
   | { cmd: 'list_memories' }
   | { cmd: 'add_memory'; payload: { text: string; kind: MemoryKind } }
@@ -421,6 +428,7 @@ export interface SnapshotStatus {
   conversation_archives: ConversationArchive[];
   memory_suggestion?: MemorySuggestion | null;
   memories?: MemoryItem[];
+  pending_reminders?: PendingReminder[];
   memories_migrated?: boolean;
   mimo_master_personas: string[];
   fish_voice_options?: Record<string, FishVoiceOption[]>;
@@ -465,6 +473,8 @@ export type CoreCommand =
   | { cmd: 'preview_local_song'; payload: { song_id: string } }
   | { cmd: 'clear_conversation' }
   | { cmd: 'open_conversation_archive'; payload: number }
+  | { cmd: 'delete_conversation_archive'; payload: number }
+  | { cmd: 'cancel_reminder'; payload: string }
   | { cmd: 'update_player_preferences'; payload: string }
   | MemoryCommand
   | { cmd: 'resolve_memory_suggestion'; payload: { id: string; accept: boolean } }
@@ -536,6 +546,7 @@ export type CoreEvent =
   | { event: 'conversation_storage_recovered' }
   | { event: 'memory_suggestion_changed'; payload: MemorySuggestion | null }
   | { event: 'memories_changed'; payload: MemoryItem[] }
+  | { event: 'reminders_changed'; payload: PendingReminder[] }
   | { event: 'player_preferences_updated'; payload: string }
   | { event: 'game_state_changed'; payload: GameAttachStatus }
   | {

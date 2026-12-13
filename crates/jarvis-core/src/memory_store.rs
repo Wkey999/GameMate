@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod reminders;
 type Result<T> = std::result::Result<T, &'static str>;
 const DB_ERROR: &str = "memory_storage_failed";
 
@@ -61,6 +62,7 @@ impl MemoryStore {
             CREATE INDEX IF NOT EXISTS memories_source_turn ON memories(source_turn_id);",
         )
         .map_err(|_| DB_ERROR)?;
+        reminders::init(&conn)?;
         Ok(conn)
     }
     fn migrated(conn: &Connection) -> Result<bool> {
@@ -248,6 +250,8 @@ impl MemoryStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| DB_ERROR)?;
+        tx.execute("DELETE FROM scheduled_reminders", [])
+            .map_err(|_| DB_ERROR)?;
         tx.execute("DELETE FROM memories", [])
             .map_err(|_| DB_ERROR)?;
         Self::fence(&tx)?;
@@ -386,6 +390,76 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn reminder_storage_claim_expiry_and_erasure() {
+        let f = Fixture::new();
+        let db = &f.store;
+        let start = 1_800_000_000_000;
+        for delta in [59_999, 604_800_001] {
+            assert!(
+                db.schedule_reminder(7, "喝水", start + delta, start, None)
+                    .is_err()
+            );
+        }
+        let due = start + 60_000;
+        assert!(
+            db.schedule_reminder(7, &"字".repeat(81), due, start, None)
+                .is_err()
+        );
+        assert!(
+            db.schedule_reminder(7, "密码123", due, start, None)
+                .is_err()
+        );
+        db.schedule_reminder(7, "喝\n水", due, start, None).unwrap();
+        assert_eq!(
+            db.schedule_reminder(7, "喝水", due + 500, start + 500, None),
+            Ok(due)
+        );
+        let items = db.reminders(start).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "喝水");
+        let id = &items[0].id;
+        assert!(db.claim_reminder(id, due - 1).unwrap().is_none());
+        drop(db.claim_reminder(id, due).unwrap().unwrap());
+        let (claim, source) = db.claim_reminder(id, due).unwrap().unwrap();
+        assert_eq!(source, 7);
+        claim.execute_batch("COMMIT").unwrap();
+        assert!(db.claim_reminder(id, due).unwrap().is_none());
+        db.schedule_reminder(7, "休息", due, start, None).unwrap();
+        db.schedule_reminder(8, "继续", due, start, None).unwrap();
+        for _ in 0..2 {
+            db.clear_source(7).unwrap();
+        }
+        assert_eq!(db.reminders(due + 172_800_000).unwrap().len(), 1);
+        assert!(db.reminders(due + 172_800_001).unwrap().is_empty());
+        for _ in 0..2 {
+            db.purge().unwrap();
+        }
+        assert_eq!(
+            db.connect()
+                .unwrap()
+                .query_row("SELECT count(*) FROM scheduled_reminders", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn reminder_capacity_serializes_writers() {
+        let f = Fixture::new();
+        let db = &f.store;
+        for n in 0..29 {
+            db.schedule_reminder(n, "喝水", 60_000, 0, None).unwrap();
+        }
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| db.schedule_reminder(30, "喝水", 60_000, 0, None));
+            let b = scope.spawn(|| db.schedule_reminder(31, "喝水", 60_000, 0, None));
+            assert_ne!(a.join().unwrap().is_ok(), b.join().unwrap().is_ok());
+        });
+        assert_eq!(db.reminders(0).unwrap().len(), 30);
     }
 
     #[test]

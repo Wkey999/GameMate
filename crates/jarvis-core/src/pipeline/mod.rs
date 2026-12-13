@@ -287,6 +287,7 @@ fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
 }
 
 mod proactive;
+mod reminders;
 mod background;
 mod companion;
 mod pbz;
@@ -394,6 +395,7 @@ impl JarvisRuntime {
             conversation_revision: conversation.revision(),
             conversation_archives: conversation.archives(),
             memory_suggestion: None,
+            pending_reminders: Vec::new(),
             memories: Vec::new(),
             memories_migrated: false,
             mimo_master_personas: if synthetic { Vec::new() } else { list_available_master_persona_ids() },
@@ -969,6 +971,14 @@ impl JarvisRuntime {
                 self.memory_command(memory::MemoryAction::Delete(id)).await?;
                 self.state.read().await.clone()
             }
+            CoreCommand::CancelReminder(id) => {
+                self.cancel_pending(id).await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::DeleteConversationArchive(id) => {
+                self.delete_conversation_archive(id).await?;
+                self.state.read().await.clone()
+            }
             CoreCommand::PurgeMemories => {
                 self.memory_command(memory::MemoryAction::Purge).await?;
                 self.state.read().await.clone()
@@ -1017,6 +1027,7 @@ impl JarvisRuntime {
                     _ => None,
                 };
                 let mut gate = self.agent_gate.lock().await;
+                let topic_gate = self.memory_gate.lock().await;
                 let mut guard = self.state.write().await;
                 let mut memory = self.conversation.lock().await;
                 self.clear_companion_context();
@@ -1049,6 +1060,7 @@ impl JarvisRuntime {
                 }
                 drop(memory);
                 drop(guard);
+                drop(topic_gate);
                 drop(gate);
                 self.publish_agent_state().await;
                 self.finish_speech_interrupt(speech_generation).await;

@@ -344,6 +344,9 @@ impl JarvisRuntime {
     }
 
     pub(super) async fn activate_speaking(&self, speech_gen: u64) -> bool {
+        if !self.activate_reminder(speech_gen, || chrono::Local::now().naive_local()).await {
+            return false;
+        }
         let (duck_enabled, duck_pct) = {
             let mut guard = self.state.write().await;
             if self.speech_generation.load(Ordering::SeqCst) != speech_gen {

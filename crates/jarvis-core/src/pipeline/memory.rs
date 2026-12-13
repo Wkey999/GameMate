@@ -59,7 +59,6 @@ impl JarvisRuntime {
             state.memories = items;
             state.memories_migrated = migrated;
         }
-        self.memory_loaded.store(true, Ordering::Release);
 
         // Cross-file clear ordering: config failure leaves DB intact; DB failure after config
         // success leaves DB intact and legacy cleared, reports failure, and permits safe retries.
@@ -93,8 +92,13 @@ impl JarvisRuntime {
             .advanced_settings
             .player_preferences
             .clone();
+        let purge = matches!(&action, MemoryAction::Purge);
+        if purge {
+            self.stop_reminder(None, None).await;
+        }
         let is_list = matches!(&action, MemoryAction::List);
-        let (changed, items, migrated) = tokio::task::spawn_blocking(move || {
+        let refresh = is_list || purge || !self.memory_loaded.load(Ordering::Acquire);
+        let (changed, items, migrated, reminders) = tokio::task::spawn_blocking(move || {
             let changed = match action {
                 MemoryAction::List => false,
                 MemoryAction::Add {
@@ -121,13 +125,18 @@ impl JarvisRuntime {
                 }
             };
             let (items, migrated) = store.load("")?;
-            Ok::<_, &'static str>((changed, items, migrated))
+            let reminders = refresh.then(|| store.reminders(chrono::Local::now().timestamp_millis())).transpose()?;
+            Ok::<_, &'static str>((changed, items, migrated, reminders))
         })
         .await
         .map_err(|_| "memory_storage_failed")??;
         let mut state = self.state.write().await;
         state.memories = items;
         state.memories_migrated = migrated;
+        if let Some(list) = reminders {
+            self.publish_reminders(&mut state, list);
+            self.memory_loaded.store(true, Ordering::Release);
+        }
         if changed || is_list {
             let _ = self
                 .events_tx

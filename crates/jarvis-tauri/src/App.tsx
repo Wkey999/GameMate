@@ -131,6 +131,8 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
       return prev;
     case 'memory_suggestion_changed':
       return { ...prev, memory_suggestion: ev.payload };
+    case 'reminders_changed':
+      return { ...prev, pending_reminders: ev.payload };
     case 'memories_changed':
       return { ...prev, memories: ev.payload };
     case 'player_preferences_updated':
@@ -741,6 +743,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       onInterruptSpeech={handleInterruptSpeech}
       onClearConversation={handleClearConversation}
       onOpenConversationArchive={handleOpenConversationArchive}
+      onDeleteConversationArchive={(id) => runCoreCommand({ cmd: 'delete_conversation_archive', payload: id }, '删除存档未完成，请重试。')}
       onLaunchEldenRingMod={handleLaunchEldenRingMod}
       onCheckGameInstallation={handleCheckGameInstallation}
       onTestDeathTease={handleTestDeathTease}

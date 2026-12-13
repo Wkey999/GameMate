@@ -81,7 +81,9 @@ struct TopicStore {
     turns: Vec<SavedTurn>,
 }
 
+#[derive(Clone, Copy)]
 enum TopicChange {
+    Delete(u64),
     Keep,
     New,
     Open(u64),
@@ -292,7 +294,9 @@ impl ConversationMemory {
             id: record.id.clone(),
             timestamp_ms: record.timestamp_ms,
             question: record.question.chars().take(STORED_TEXT_CHARS).collect(),
-            answer: record.answer.chars().take(STORED_TEXT_CHARS).collect(),
+            // Keep an archive anchor without turning private reminder text into agent context.
+            answer: if record.id.starts_with("reminder-") { "本地提醒请求已处理。".into() }
+                else { record.answer.chars().take(STORED_TEXT_CHARS).collect() },
             refused: record.refused,
             news_references: record.news_references.clone(),
             requires_live_context,
@@ -310,6 +314,10 @@ impl ConversationMemory {
         Ok(recovered)
     }
 
+    pub(crate) fn delete_conversation_archive(&mut self, id: u64) -> io::Result<()> {
+        self.commit(TopicChange::Delete(id))
+    }
+
     pub(crate) fn switch_topic(&mut self, archive: Option<u64>) -> io::Result<()> {
         self.commit(archive.map_or(TopicChange::New, TopicChange::Open))?;
         self.revision = self.revision.wrapping_add(1);
@@ -325,7 +333,9 @@ impl ConversationMemory {
 
     fn destination_topic(&self, turns: &[SavedTurn], change: TopicChange) -> io::Result<u64> {
         match change {
-            TopicChange::Keep => Ok(self.active_topic),
+            TopicChange::Delete(id) if id == self.active_topic =>
+                Err(io::Error::other("cannot delete the active topic")),
+            TopicChange::Delete(_) | TopicChange::Keep => Ok(self.active_topic),
             TopicChange::Open(id) if self.archives().iter().any(|archive| archive.id == id) => {
                 Ok(id)
             }
@@ -349,6 +359,10 @@ impl ConversationMemory {
         }
         let Some(path) = &self.path else {
             self.active_topic = self.destination_topic(&self.turns, change)?;
+            if let TopicChange::Delete(id) = change {
+                self.turns.retain(|t| t.topic != id);
+                self.pending.retain(|t| t.topic != id);
+            }
             return Ok(());
         };
         let _lock = write_lock(path)?;
@@ -375,6 +389,9 @@ impl ConversationMemory {
                 .filter(|turn| !ids.contains(&turn.id))
                 .cloned(),
         );
+        if let TopicChange::Delete(id) = change {
+            turns.retain(|t| t.topic != id);
+        }
         turns.sort_by_key(|turn| turn.timestamp_ms);
         trim_topic(&mut turns, active_topic);
         let active_topic = self.destination_topic(&turns, change)?;

@@ -7,7 +7,11 @@ const MAX_HTTP_REQ_BYTES: usize = 64 * 1024;
 
 fn command_response(result: Result<SnapshotStatus, &'static str>) -> (u16, &'static str, String) {
     let body = result
-        .and_then(|status| serde_json::to_string(&status).map_err(|_| "serialization_failed"));
+        .and_then(|mut status| {
+            status.pending_reminders.clear();
+            status.recent_qa.retain(|r| !r.id.starts_with("reminder-"));
+            serde_json::to_string(&status).map_err(|_| "serialization_failed")
+        });
     match body {
         Ok(json) => (200, "200 OK", json),
         Err(code) => (
@@ -244,6 +248,23 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reminder_data_is_local_to_the_desktop() {
+        let rt = JarvisRuntime::new_synthetic();
+        let mut snapshot = rt.handle_command(CoreCommand::GetSnapshotStatus).await.unwrap();
+        snapshot.pending_reminders.push(jarvis_core::protocol::PendingReminder {
+            id: "private-id".into(), kind: "user_promise".into(),
+            text: "private-text".into(), due_at_ms: 60_000,
+        });
+        snapshot.recent_qa.push(serde_json::from_value(serde_json::json!({
+            "id":"reminder-request-1","timestamp_ms":1,"question":"本地提醒请求",
+            "answer":"private-text","evidence_sources":[],"first_token_ms":0,"refused":false
+        })).unwrap());
+        let (code, _, body) = command_response(Ok(snapshot));
+        assert_eq!(code, 200);
+        assert!(!body.contains("private-text") && !body.contains("private-id"));
+    }
 
     #[tokio::test]
     async fn routes_health_and_command_requests() {

@@ -1,6 +1,6 @@
 import { Button, Card, Dialog, DialogHeader, Divider, Heading, HStack, Selector, Switch, Text, TextInput, Token, VStack } from '@astryxdesign/core';
 import { useEffect, useRef, useState } from 'react';
-import { manageMemories } from '../services/coreBridge';
+import { dispatchCoreCommand, manageMemories } from '../services/coreBridge';
 import type { MemoryCommand, MemoryItem, MemoryKind, SnapshotStatus } from '../types/protocol';
 
 const kinds = [
@@ -15,6 +15,8 @@ export function MemorySettingsCard({ status, onAutoChange }: {
   onAutoChange: (enabled: boolean) => Promise<boolean>;
 }) {
   const [items, setItems] = useState<MemoryItem[]>(status.memories ?? []);
+  const [reminders, setReminders] = useState(status.pending_reminders ?? []);
+  useEffect(() => { setReminders(status.pending_reminders ?? []); }, [status.pending_reminders]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -36,13 +38,16 @@ export function MemorySettingsCard({ status, onAutoChange }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function run(cmd: MemoryCommand): Promise<boolean> {
+  async function run(cmd: MemoryCommand | { cmd: 'cancel_reminder'; payload: string }): Promise<boolean> {
     if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true); setNotice('');
     try {
-      const next = await manageMemories(cmd);
-      if (mounted.current) { setItems(next.memories ?? []); setLoaded(true); }
+      const next = cmd.cmd === 'cancel_reminder' ? await dispatchCoreCommand(cmd) : await manageMemories(cmd);
+      if (mounted.current) {
+        setReminders(next.pending_reminders ?? []);
+        if (cmd.cmd !== 'cancel_reminder') { setItems(next.memories ?? []); setLoaded(true); }
+      }
       return true;
     } catch (error) {
       const code = String(error);
@@ -76,6 +81,18 @@ export function MemorySettingsCard({ status, onAutoChange }: {
         description="仅提取明确的记住请求和稳定个人偏好；可说「别记」或「忘了刚才那条」撤销最近一条自动记忆。"
         isDisabled={busy} onChange={(enabled) => void toggle(enabled)} />
       {notice && <Text color="accent" size="sm">{notice}</Text>}
+      {reminders.length > 0 && <VStack gap={2}>
+        <Heading level={6}>待提醒事项（本地时间）</Heading>
+        {reminders.map((item) => <HStack key={item.id} gap={2} justify="between" align="center" wrap="wrap">
+          <VStack gap={1}>
+            <Text type="supporting" size="sm">{new Date(item.due_at_ms).toLocaleString()}</Text>
+            <Text size="sm" wordBreak="break-word">{item.text}</Text>
+          </VStack>
+          <Button label="取消提醒" size="sm" variant="secondary" isDisabled={busy}
+            onClick={() => void run({ cmd: 'cancel_reminder', payload: item.id })} />
+        </HStack>)}
+        <Divider />
+      </VStack>}
       {!loaded && <Text type="supporting" size="sm">{busy ? '正在加载记忆…' : '记忆尚未加载，请刷新重试。'}</Text>}
       {loaded && items.length === 0 && <Text type="supporting" size="sm">还没有长期记忆。</Text>}
       {items.map((item) => <VStack key={item.id} gap={2}>
@@ -121,7 +138,7 @@ export function MemorySettingsCard({ status, onAutoChange }: {
       <Dialog isOpen={confirmPurge} onOpenChange={(open) => { if (!busy) setConfirmPurge(open); }} purpose="required">
         <VStack gap={3}>
           <DialogHeader title="清空全部记忆？" />
-          <Text>将删除全部长期记忆及其关联，并清除旧偏好。对话存档和其他设置会保留。</Text>
+          <Text>将删除所有提醒、长期记忆及其关联，并清除旧偏好。对话存档和其他设置会保留。</Text>
           {notice && <Text color="accent" size="sm">{notice}</Text>}
           <HStack gap={2} justify="end">
             <Button label="取消" variant="secondary" isDisabled={busy} onClick={() => setConfirmPurge(false)} />

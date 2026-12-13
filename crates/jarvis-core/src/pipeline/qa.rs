@@ -1863,6 +1863,13 @@ impl JarvisRuntime {
         if attached_image.is_none() {
             if let UtteranceDecision::Ask(question) = &decision {
                 let offer = self.take_companion_offer(question);
+                // Never interpret a quoted reminder body as a delegation or desktop command.
+                if question.contains("提醒我") {
+                    if !self.handle_companion_input(question, offer, &snapshot_before, initial_speech_gen).await {
+                        self.reset_to_listening().await;
+                    }
+                    return;
+                }
                 if self.handle_agent_utterance(question).await { return; }
                 if self.shader_utterance(question, &snapshot_before, initial_speech_gen).await { return; }
                 if self.handle_companion_input(question, offer, &snapshot_before, initial_speech_gen).await { return; }

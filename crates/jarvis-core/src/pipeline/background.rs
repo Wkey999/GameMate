@@ -59,6 +59,7 @@ impl JarvisRuntime {
         tokio::spawn(async move {
             let watcher = Arc::new(std::sync::Mutex::new(GameProcessWatcher::default()));
             let mut pending_launch: Option<(u32, String, Instant)> = None;
+            let mut attempts = reminders::BossAttempts::default();
             let mut mc_health=crate::minecraft::HealthEdge::default();
             loop {
                 let (pvp_enabled, save_cfg, current_game_id) = {
@@ -86,7 +87,11 @@ impl JarvisRuntime {
                 let mut active_gid_for_save = current_game_id;
                 let mut allow_save_probe = true;
                 if let Some(proc_snap) = snap {
-                    *runtime.attached_pid.write().await = proc_snap.attached_pid;
+                    {
+                        let mut pid = runtime.attached_pid.write().await;
+                        if *pid != proc_snap.attached_pid { attempts = reminders::BossAttempts::default(); }
+                        *pid = proc_snap.attached_pid;
+                    }
                     active_gid_for_save = match &proc_snap.game_status {
                         GameAttachStatus::Attached { game_id, .. } => Some(game_id.clone()),
                         _ => None,
@@ -254,6 +259,7 @@ impl JarvisRuntime {
                 } else {
                     None
                 };
+                attempts.tick(&runtime, fresh_tel.as_ref(), chrono::Local::now()).await;
                 let (radar_ctx, region_changed) = {
                     let mut guard = runtime.state.write().await;
                     let region_changed =

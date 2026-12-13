@@ -90,6 +90,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   conversation_turns: 0,
   conversation_revision: 0,
   conversation_archives: [],
+  pending_reminders: [],
   mimo_master_personas: [],
   fish_voice_options: {},
   bailian_voice_personas: [],
@@ -673,6 +674,15 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       break;
     case 'preview_local_song':
       browserPreviewState = { ...browserPreviewState, last_tts_notice: '浏览器预览无法播放本地歌曲，请在桌面端试听。' };
+      break;
+    case 'cancel_reminder':
+      browserPreviewState = { ...browserPreviewState,
+        pending_reminders: browserPreviewState.pending_reminders?.filter((item) => item.id !== cmd.payload) };
+      break;
+    case 'delete_conversation_archive':
+      previewArchives = previewArchives.filter((item) => item.id !== cmd.payload);
+      browserPreviewState = { ...browserPreviewState,
+        conversation_archives: browserPreviewState.conversation_archives.filter((item) => item.id !== cmd.payload) };
       break;
     case 'clear_conversation':
     case 'open_conversation_archive': {
