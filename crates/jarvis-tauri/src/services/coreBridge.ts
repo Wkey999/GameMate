@@ -99,6 +99,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   recent_qa: [],
   system_activities: [],
   agent_detections: [],
+  plugin_detections: [],
   agent_tasks: [],
   pending_tool_approval: null,
 };
@@ -468,6 +469,20 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
     }
     case 'detect_external_agents':
       browserPreviewState.agent_detections = (['codebuddy', 'doubao', 'antigravity', 'codex', 'orca', 'goose', 'opencode', 'openclaw'] as Agent[]).map((agent) => ({ agent, available: true }));
+      break;
+    case 'detect_desktop_plugins':
+      browserPreviewState.plugin_detections = [
+        { id: 'yt-dlp', name: 'yt-dlp', available: false, path: null },
+        { id: 'mpv', name: 'mpv', available: false, path: null },
+        { id: 'bbdown', name: 'BBDown', available: false, path: null },
+        { id: 'kazumi', name: 'Kazumi', available: false, path: null },
+        { id: 'everything', name: 'Everything (es)', available: false, path: null },
+        { id: 'sharex', name: 'ShareX', available: false, path: null },
+        { id: 'pot', name: 'Pot', available: false, path: null },
+      ];
+      break;
+    case 'open_desktop_plugin_url':
+      activityPreviewEffects.opened.push(cmd.payload.plugin_id);
       break;
     case 'dispatch_external_agent': {
       if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';

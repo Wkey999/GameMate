@@ -10,25 +10,38 @@ import {
   TextInput,
   VStack,
 } from '@astryxdesign/core';
-import type { AudioConfig, PersonaConfig } from '../types/protocol';
+import type { AdvancedSettings, AudioConfig, DesktopPluginsConfig, PersonaConfig } from '../types/protocol';
+import type { SaveSettingsHandler } from './SettingsPanels';
 
 interface PersonalizationDialogProps {
   audioConfig: AudioConfig;
   personaConfig: PersonaConfig;
+  advancedSettings: AdvancedSettings;
   onAudioChange: (next: AudioConfig) => void;
   onPersonaChange: (next: PersonaConfig) => void;
+  onSaveSettings: SaveSettingsHandler;
   onClose: () => void;
 }
+
+const DEFAULT_DESKTOP_PLUGINS: DesktopPluginsConfig = {
+  enabled: true,
+  weather_enabled: true,
+  weather_city: '',
+  pot_port: 60828,
+};
 
 export function PersonalizationDialog({
   audioConfig,
   personaConfig,
+  advancedSettings,
   onAudioChange,
   onPersonaChange,
+  onSaveSettings,
   onClose,
 }: PersonalizationDialogProps) {
   const preset = personaConfig.proactive_companion_preset ?? 'Natural';
   const quietEnabled = personaConfig.quiet_hours_enabled ?? true;
+  const pluginsCfg = advancedSettings.desktop_plugins ?? DEFAULT_DESKTOP_PLUGINS;
 
   return (
     <Dialog
@@ -110,6 +123,45 @@ export function PersonalizationDialog({
                   onPersonaChange({ ...personaConfig, idle_interval_mins: Math.round(v) });
                 }
               }}
+            />
+          )}
+
+          <Switch
+            label="天气播报"
+            labelPosition="start"
+            labelSpacing="spread"
+            width="100%"
+            value={pluginsCfg.weather_enabled}
+            onChange={(checked) =>
+              void onSaveSettings(
+                {
+                  ...advancedSettings,
+                  desktop_plugins: { ...pluginsCfg, weather_enabled: checked },
+                },
+                null,
+                null,
+                null,
+              )
+            }
+          />
+
+          {pluginsCfg.weather_enabled && (
+            <TextInput
+              label="天气城市（留空自动）"
+              value={pluginsCfg.weather_city}
+              placeholder="留空按 IP 自动定位，例如 上海"
+              width="100%"
+              onChange={(val) =>
+                void onSaveSettings(
+                  {
+                    ...advancedSettings,
+                    desktop_plugins: { ...pluginsCfg, weather_city: val },
+                  },
+                  null,
+                  null,
+                  null,
+                )
+              }
             />
           )}
 

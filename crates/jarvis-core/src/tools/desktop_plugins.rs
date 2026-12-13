@@ -1,0 +1,822 @@
+//! Desktop utility & entertainment plugin bridges (wttr.in, yt-dlp/mpv/BBDown/Kazumi, Everything/ShareX/Pot).
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fmt::Write as _,
+    net::{SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopPluginsConfig {
+    pub enabled: bool,
+    pub weather_enabled: bool,
+    pub weather_city: String,
+    pub pot_port: u16,
+}
+
+impl Default for DesktopPluginsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            weather_enabled: true,
+            weather_city: String::new(),
+            pot_port: 60828,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopPluginDetection {
+    pub id: String,
+    pub name: String,
+    pub available: bool,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopToolAction {
+    SharexRecord,
+    SharexGif,
+    SharexRegion,
+    OpenKazumi,
+}
+
+impl DesktopToolAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SharexRecord => "ShareX 录屏",
+            Self::SharexGif => "ShareX 录制 GIF",
+            Self::SharexRegion => "ShareX 区域截图",
+            Self::OpenKazumi => "打开 Kazumi 追番",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoPlatform {
+    Auto,
+    Bilibili,
+    Youtube,
+}
+
+impl Default for VideoPlatform {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoDownloadTool {
+    Auto,
+    Bbdown,
+    YtDlp,
+}
+
+impl Default for VideoDownloadTool {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+pub const PLUGIN_OFFICIAL_URLS: [(&str, &str); 7] = [
+    ("yt-dlp", "https://github.com/yt-dlp/yt-dlp/releases"),
+    ("mpv", "https://github.com/mpv-player/mpv/releases"),
+    ("bbdown", "https://github.com/nilaoda/BBDown/releases"),
+    ("kazumi", "https://github.com/Predidit/Kazumi/releases"),
+    ("everything", "https://www.voidtools.com/downloads/"),
+    ("sharex", "https://github.com/ShareX/ShareX/releases"),
+    ("pot", "https://github.com/pot-app/pot-desktop/releases"),
+];
+
+pub fn official_plugin_url(plugin_id: &str) -> Option<&'static str> {
+    PLUGIN_OFFICIAL_URLS
+        .iter()
+        .find(|(id, _)| *id == plugin_id)
+        .map(|(_, url)| *url)
+}
+
+fn find_exe_in_dirs(exe_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        if !dir.is_absolute() || !dir.is_dir() {
+            continue;
+        }
+        let candidate = dir.join(exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn collect_search_dirs(extra_patterns: &[&str]) -> Vec<PathBuf> {
+    let lookup = |k: &str| std::env::var(k).ok();
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for raw in std::env::split_paths(&path) {
+            let expanded = super::expand_env_path(&raw, &lookup);
+            if expanded.is_absolute() && expanded.is_dir() {
+                dirs.push(expanded);
+            }
+        }
+    }
+    for pattern in extra_patterns {
+        let expanded = super::expand_env_path(Path::new(pattern), &lookup);
+        if expanded.is_absolute() && expanded.is_dir() {
+            dirs.push(expanded);
+        }
+    }
+    dirs
+}
+
+fn probe_pot_loopback(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
+}
+
+pub fn detect_desktop_plugins(pot_port: u16) -> Vec<DesktopPluginDetection> {
+    let common_dirs = collect_search_dirs(&[
+        "%LOCALAPPDATA%\\Microsoft\\WinGet\\Links",
+        "%USERPROFILE%\\scoop\\shims",
+        "%LOCALAPPDATA%\\Programs\\yt-dlp",
+        "%LOCALAPPDATA%\\Programs\\mpv",
+        "%ProgramFiles%\\mpv",
+        "%LOCALAPPDATA%\\Programs\\BBDown",
+        "%LOCALAPPDATA%\\Programs\\Kazumi",
+        "%ProgramFiles%\\Kazumi",
+        "%ProgramFiles%\\Everything",
+        "%ProgramFiles(x86)%\\Everything",
+        "%ProgramFiles%\\ShareX",
+        "%ProgramFiles(x86)%\\ShareX",
+        "%LOCALAPPDATA%\\Programs\\ShareX",
+        "%LOCALAPPDATA%\\Programs\\pot",
+        "%ProgramFiles%\\Pot",
+    ]);
+
+    detect_desktop_plugins_in_dirs(&common_dirs, pot_port, probe_pot_loopback)
+}
+
+pub(crate) fn detect_desktop_plugins_in_dirs(
+    dirs: &[PathBuf],
+    pot_port: u16,
+    pot_probe: impl FnOnce(u16) -> bool,
+) -> Vec<DesktopPluginDetection> {
+    let specs = [
+        ("yt-dlp", "yt-dlp", "yt-dlp.exe"),
+        ("mpv", "mpv", "mpv.exe"),
+        ("bbdown", "BBDown", "BBDown.exe"),
+        ("kazumi", "Kazumi", "kazumi.exe"),
+        ("everything", "Everything (es)", "es.exe"),
+        ("sharex", "ShareX", "ShareX.exe"),
+    ];
+    let mut out: Vec<DesktopPluginDetection> = specs
+        .into_iter()
+        .map(|(id, name, exe)| {
+            let found = find_exe_in_dirs(exe, dirs);
+            DesktopPluginDetection {
+                id: id.into(),
+                name: name.into(),
+                available: found.is_some(),
+                path: found.map(|p| p.to_string_lossy().into_owned()),
+            }
+        })
+        .collect();
+
+    let pot_exe = find_exe_in_dirs("pot.exe", dirs);
+    let pot_running = pot_exe.is_some() || pot_probe(pot_port);
+    out.push(DesktopPluginDetection {
+        id: "pot".into(),
+        name: "Pot".into(),
+        available: pot_running,
+        path: pot_exe
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| pot_running.then(|| format!("http://127.0.0.1:{pot_port}"))),
+    });
+    out
+}
+
+pub fn percent_encode_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 3);
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+pub fn sanitize_city(city: &str) -> Result<String, &'static str> {
+    let trimmed = city.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().count() > 60
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || "/\\?#&=;<>|$\"'`".contains(c))
+    {
+        return Err("invalid_weather_city");
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeatherSummary {
+    pub city: String,
+    pub condition: String,
+    pub temp_c: String,
+    pub feels_like_c: String,
+    pub high_c: String,
+    pub low_c: String,
+    pub rain_chance: u8,
+}
+
+impl WeatherSummary {
+    pub fn format_zh(&self) -> String {
+        let rain = if self.rain_chance >= 40 {
+            format!("，降水概率 {}%（建议备伞）", self.rain_chance)
+        } else {
+            String::new()
+        };
+        format!(
+            "{}当前 {} {}°C（体感 {}°C），今日 {}~{}°C{}。",
+            self.city, self.condition, self.temp_c, self.feels_like_c, self.low_c, self.high_c, rain
+        )
+    }
+
+    pub fn short_chime_hint(&self) -> String {
+        if self.rain_chance >= 45 {
+            format!("{}现在 {} {}°C，降水概率 {}%，出门记得带伞。", self.city, self.condition, self.temp_c, self.rain_chance)
+        } else {
+            format!("{}现在 {} {}°C（{}~{}°C）。", self.city, self.condition, self.temp_c, self.low_c, self.high_c)
+        }
+    }
+}
+
+pub fn parse_wttr_json(body: &str, requested_city: &str) -> Result<WeatherSummary, &'static str> {
+    let v: Value = serde_json::from_str(body).map_err(|_| "weather_json_invalid")?;
+    let current = v["current_condition"]
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or("weather_missing_current")?;
+    let temp_c = current["temp_C"].as_str().unwrap_or("?").to_owned();
+    let feels_like_c = current["FeelsLikeC"].as_str().unwrap_or(&temp_c).to_owned();
+    let condition = current["lang_zh"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|o| o["value"].as_str())
+        .or_else(|| {
+            current["weatherDesc"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|o| o["value"].as_str())
+        })
+        .unwrap_or("晴")
+        .trim()
+        .to_owned();
+
+    let day = v["weather"].as_array().and_then(|a| a.first());
+    let high_c = day.and_then(|d| d["maxtempC"].as_str()).unwrap_or(&temp_c).to_owned();
+    let low_c = day.and_then(|d| d["mintempC"].as_str()).unwrap_or(&temp_c).to_owned();
+    let rain_chance = day
+        .and_then(|d| d["hourly"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h["chanceofrain"].as_str()?.parse::<u8>().ok())
+        .max()
+        .unwrap_or(0);
+
+    let area = v["nearest_area"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|a| a["areaName"].as_array())
+        .and_then(|a| a.first())
+        .and_then(|a| a["value"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let city = if !requested_city.trim().is_empty() {
+        requested_city.trim().to_owned()
+    } else {
+        area.unwrap_or("本地").to_owned()
+    };
+
+    Ok(WeatherSummary {
+        city,
+        condition,
+        temp_c,
+        feels_like_c,
+        high_c,
+        low_c,
+        rain_chance,
+    })
+}
+
+const WEATHER_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+
+fn weather_cache() -> &'static Mutex<Option<(String, Instant, WeatherSummary)>> {
+    static CACHE: OnceLock<Mutex<Option<(String, Instant, WeatherSummary)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn get_cached_weather(city: &str) -> Option<WeatherSummary> {
+    let key = city.trim().to_ascii_lowercase();
+    let guard = weather_cache().lock().ok()?;
+    let (cached_key, at, summary) = guard.as_ref()?;
+    if *cached_key == key && at.elapsed() < WEATHER_CACHE_TTL {
+        Some(summary.clone())
+    } else {
+        None
+    }
+}
+
+pub fn store_weather_cache(city: &str, summary: WeatherSummary) {
+    let key = city.trim().to_ascii_lowercase();
+    if let Ok(mut guard) = weather_cache().lock() {
+        *guard = Some((key, Instant::now(), summary));
+    }
+}
+
+pub async fn fetch_weather(city: &str) -> Result<WeatherSummary, String> {
+    let clean_city = sanitize_city(city).map_err(|_| "城市名称包含不支持的字符。".to_owned())?;
+    if let Some(hit) = get_cached_weather(&clean_city) {
+        return Ok(hit);
+    }
+    let url = if clean_city.is_empty() {
+        "https://wttr.in/?format=j1&lang=zh".to_owned()
+    } else {
+        format!(
+            "https://wttr.in/{}?format=j1&lang=zh",
+            percent_encode_component(&clean_city)
+        )
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .user_agent("GameMate/2.2")
+        .build()
+        .map_err(|_| "无法初始化天气查询客户端。".to_owned())?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|_| "天气服务连接超时，请稍后再试。".to_owned())?;
+    if !resp.status().is_success() {
+        return Err("天气服务暂时不可用。".to_owned());
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|_| "天气数据读取失败。".to_owned())?;
+    let summary = parse_wttr_json(&body, &clean_city)
+        .map_err(|_| "天气数据格式解析失败。".to_owned())?;
+    store_weather_cache(&clean_city, summary.clone());
+    Ok(summary)
+}
+
+pub fn validate_search_query(query: &str, limit: usize) -> Result<String, &'static str> {
+    let trimmed = query.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > limit
+        || trimmed.starts_with('-')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || ";|&<>`$".contains(c))
+    {
+        return Err("invalid_plugin_query");
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn build_video_fallback_url(query: &str, platform: VideoPlatform) -> Result<String, &'static str> {
+    let clean = validate_search_query(query, 120)?;
+    let use_bili = match platform {
+        VideoPlatform::Bilibili => true,
+        VideoPlatform::Youtube => false,
+        VideoPlatform::Auto => !clean.is_ascii(),
+    };
+    let encoded = percent_encode_component(&clean);
+    if use_bili {
+        Ok(format!("https://search.bilibili.com/all?keyword={encoded}"))
+    } else {
+        Ok(format!("https://www.youtube.com/results?search_query={encoded}"))
+    }
+}
+
+pub fn validate_video_download_target(target: &str) -> Result<String, &'static str> {
+    let trimmed = target.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 240
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || ";|&<>`$'\"".contains(c))
+    {
+        return Err("invalid_video_target");
+    }
+    if trimmed.starts_with("BV")
+        && trimmed.len() == 12
+        && trimmed[2..].bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Ok(format!("https://www.bilibili.com/video/{trimmed}"));
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return Err("invalid_video_target");
+    };
+    if parsed.scheme() != "https" {
+        return Err("invalid_video_target");
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("invalid_video_target");
+    };
+    let host_ok = matches!(
+        host,
+        "www.bilibili.com"
+            | "bilibili.com"
+            | "b23.tv"
+            | "www.youtube.com"
+            | "youtube.com"
+            | "youtu.be"
+    );
+    if !host_ok {
+        return Err("invalid_video_target");
+    }
+    Ok(parsed.to_string())
+}
+
+pub fn open_url_in_browser(url: &str) -> Result<(), &'static str> {
+    #[cfg(windows)]
+    {
+        use windows::{
+            Win32::{Foundation::HWND, UI::Shell::ShellExecuteW, UI::WindowsAndMessaging::SW_SHOWNORMAL},
+            core::{PCWSTR, w},
+        };
+        let wide: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                Some(HWND::default()),
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if res.0 as isize > 32 {
+            Ok(())
+        } else {
+            Err("open_browser_failed")
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err("unsupported_platform")
+    }
+}
+
+pub fn execute_video_search_play(
+    query: &str,
+    platform: VideoPlatform,
+    pot_port: u16,
+) -> Result<String, String> {
+    let clean = validate_search_query(query, 120)
+        .map_err(|_| "视频搜索词包含不支持的字符。".to_owned())?;
+    let detections = detect_desktop_plugins(pot_port);
+    let ytdlp = detections
+        .iter()
+        .find(|d| d.id == "yt-dlp" && d.available)
+        .and_then(|d| d.path.clone());
+    let mpv = detections
+        .iter()
+        .find(|d| d.id == "mpv" && d.available)
+        .and_then(|d| d.path.clone());
+
+    if let (Some(ytdlp_exe), Some(mpv_exe)) = (ytdlp, mpv) {
+        let target = if clean.starts_with("https://") {
+            clean.clone()
+        } else {
+            let prefix = match platform {
+                VideoPlatform::Youtube => "ytsearch1:",
+                VideoPlatform::Bilibili | VideoPlatform::Auto => "bilisearch1:",
+            };
+            format!("{prefix}{clean}")
+        };
+        if let Ok(stream_url) = resolve_ytdlp_stream_url(&ytdlp_exe, &target) {
+            if Command::new(&mpv_exe)
+                .args(["--force-window=yes", "--title=GameMate 视频", &stream_url])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(format!("已通过 mpv 播放视频：{clean}"));
+            }
+        }
+    }
+
+    let fallback_url = build_video_fallback_url(&clean, platform)
+        .map_err(|_| "无法构造安全的视频搜索链接。".to_owned())?;
+    open_url_in_browser(&fallback_url)
+        .map_err(|_| "无法打开浏览器播放视频。".to_owned())?;
+    Ok(format!("已为你打开浏览器搜索视频：{clean}"))
+}
+
+fn resolve_ytdlp_stream_url(ytdlp_exe: &str, target: &str) -> Result<String, &'static str> {
+    let mut child = Command::new(ytdlp_exe)
+        .args(["--get-url", "--no-playlist", "-f", "best[height<=1080]/best", target])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "ytdlp_spawn_failed")?;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Err("ytdlp_failed");
+                }
+                let out = child.wait_with_output().map_err(|_| "ytdlp_read_failed")?;
+                let text = String::from_utf8_lossy(&out.stdout);
+                let first = text
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| l.starts_with("https://") || l.starts_with("http://"))
+                    .ok_or("ytdlp_empty")?;
+                return Ok(first.to_owned());
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("ytdlp_timeout");
+            }
+        }
+    }
+}
+
+pub fn execute_video_download(
+    target: &str,
+    tool: VideoDownloadTool,
+    pot_port: u16,
+) -> Result<String, String> {
+    let url = validate_video_download_target(target)
+        .map_err(|_| "仅支持合法的 B 站/YouTube HTTPS 链接或 BV 号。".to_owned())?;
+    let downloads = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .ok_or_else(|| "无法定位用户下载目录。".to_owned())?;
+    let detections = detect_desktop_plugins(pot_port);
+    let bbdown = detections
+        .iter()
+        .find(|d| d.id == "bbdown" && d.available)
+        .and_then(|d| d.path.clone());
+    let ytdlp = detections
+        .iter()
+        .find(|d| d.id == "yt-dlp" && d.available)
+        .and_then(|d| d.path.clone());
+
+    let is_bili = url.contains("bilibili.com") || url.contains("b23.tv");
+    let chosen = match tool {
+        VideoDownloadTool::Bbdown => bbdown.map(|p| ("BBDown", p)),
+        VideoDownloadTool::YtDlp => ytdlp.map(|p| ("yt-dlp", p)),
+        VideoDownloadTool::Auto => {
+            if is_bili {
+                bbdown.map(|p| ("BBDown", p)).or_else(|| ytdlp.map(|p| ("yt-dlp", p)))
+            } else {
+                ytdlp.map(|p| ("yt-dlp", p)).or_else(|| bbdown.map(|p| ("BBDown", p)))
+            }
+        }
+    };
+    let Some((name, exe)) = chosen else {
+        return Err("本机尚未安装 BBDown 或 yt-dlp，可在「扩展与插件」查看官方下载链接。".to_owned());
+    };
+    let mut cmd = Command::new(&exe);
+    if name == "BBDown" {
+        cmd.args(["--work-dir", &downloads.to_string_lossy(), &url]);
+    } else {
+        cmd.args(["-P", &downloads.to_string_lossy(), "--no-playlist", &url]);
+    }
+    let status = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| format!("启动 {name} 下载失败。"))?;
+    if status.success() {
+        Ok(format!("已用 {name} 下载完成并保存到下载目录。"))
+    } else {
+        Err(format!("{name} 下载失败，请检查链接权限或登录态。"))
+    }
+}
+
+pub fn execute_search_local_files(query: &str, pot_port: u16) -> Result<String, String> {
+    let clean = validate_search_query(query, 120)
+        .map_err(|_| "文件搜索词不合法（不能以 - 开头或包含控制字符）。".to_owned())?;
+    let detections = detect_desktop_plugins(pot_port);
+    let Some(es_exe) = detections
+        .iter()
+        .find(|d| d.id == "everything" && d.available)
+        .and_then(|d| d.path.clone())
+    else {
+        return Ok("本机尚未安装 Everything 命令行 es.exe，可在扩展与插件里点官方链接安装。".to_owned());
+    };
+    let mut child = Command::new(&es_exe)
+        .args(["-n", "8", "--", &clean])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "无法启动 es.exe 搜索本机文件。".to_owned())?;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Ok("Everything 未能返回搜索结果，请确认 Everything 主程序已运行。".to_owned());
+                }
+                let out = child.wait_with_output().map_err(|_| "读取 es.exe 输出失败。".to_owned())?;
+                let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .take(8)
+                    .map(ToOwned::to_owned)
+                    .collect();
+                if lines.is_empty() {
+                    return Ok(format!("未找到匹配「{clean}」的本机文件。"));
+                }
+                return Ok(format!("找到以下文件：\n{}", lines.join("\n")));
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok("Everything 文件搜索超时。".to_owned());
+            }
+        }
+    }
+}
+
+pub fn execute_trigger_desktop_tool(action: DesktopToolAction, pot_port: u16) -> Result<String, String> {
+    let detections = detect_desktop_plugins(pot_port);
+    match action {
+        DesktopToolAction::SharexRecord
+        | DesktopToolAction::SharexGif
+        | DesktopToolAction::SharexRegion => {
+            let Some(exe) = detections
+                .iter()
+                .find(|d| d.id == "sharex" && d.available)
+                .and_then(|d| d.path.clone())
+            else {
+                return Err("本机尚未安装 ShareX，可在「扩展与插件」点官方链接安装。".to_owned());
+            };
+            let arg = match action {
+                DesktopToolAction::SharexRecord => "-ScreenRecorder",
+                DesktopToolAction::SharexGif => "-ScreenRecorderGIF",
+                DesktopToolAction::SharexRegion => "-RectangleRegion",
+                DesktopToolAction::OpenKazumi => unreachable!(),
+            };
+            Command::new(&exe)
+                .arg(arg)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| "无法拉起 ShareX。".to_owned())?;
+            Ok(format!("已触发 {}。", action.label()))
+        }
+        DesktopToolAction::OpenKazumi => {
+            let Some(exe) = detections
+                .iter()
+                .find(|d| d.id == "kazumi" && d.available)
+                .and_then(|d| d.path.clone())
+            else {
+                return Err("本机尚未安装 Kazumi，可在「扩展与插件」点官方链接安装。".to_owned());
+            };
+            Command::new(&exe)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| "无法启动 Kazumi。".to_owned())?;
+            Ok("已启动 Kazumi。".to_owned())
+        }
+    }
+}
+
+pub async fn execute_pot_translate(text: &str, pot_port: u16) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 1000 || trimmed.chars().any(char::is_control) {
+        return "翻译文本长度需在 1 到 1000 字之间，且不能包含控制字符。".into();
+    }
+    if pot_port == 0 {
+        return "Pot 本地端口配置无效。".into();
+    }
+    let url = format!("http://127.0.0.1:{pot_port}/");
+    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(3)).build() else {
+        return "无法初始化 Pot 翻译请求。".into();
+    };
+    let Ok(resp) = client.post(&url).body(trimmed.to_owned()).send().await else {
+        return "请先打开本机 Pot 划词翻译软件。".into();
+    };
+    if !resp.status().is_success() {
+        return "请先打开本机 Pot 划词翻译软件。".into();
+    }
+    match resp.text().await {
+        Ok(body) if !body.trim().is_empty() => body.trim().to_owned(),
+        _ => "Pot 已接收文本，请在 Pot 浮窗查看翻译结果。".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn wttr_json_parse_cache_and_city_validation() {
+        let sample = r#"{
+          "current_condition": [{
+            "temp_C": "18",
+            "FeelsLikeC": "17",
+            "lang_zh": [{"value": "多云"}],
+            "weatherDesc": [{"value": "Partly cloudy"}]
+          }],
+          "nearest_area": [{"areaName": [{"value": "Shanghai"}]}],
+          "weather": [{
+            "maxtempC": "22",
+            "mintempC": "12",
+            "hourly": [{"chanceofrain": "10"}, {"chanceofrain": "65"}]
+          }]
+        }"#;
+        let parsed = parse_wttr_json(sample, "").unwrap();
+        assert_eq!(parsed.city, "Shanghai");
+        assert_eq!(parsed.condition, "多云");
+        assert_eq!(parsed.rain_chance, 65);
+        assert!(parsed.format_zh().contains("建议备伞"));
+
+        store_weather_cache("上海测试", parsed.clone());
+        assert_eq!(get_cached_weather("上海测试"), Some(parsed));
+
+        assert_eq!(sanitize_city("  北京  ").unwrap(), "北京");
+        assert!(sanitize_city("北京;whoami").is_err());
+        assert!(sanitize_city("北京/../../etc").is_err());
+    }
+
+    #[test]
+    fn video_search_url_encoding_and_download_target_validation() {
+        let bili = build_video_fallback_url("艾尔登法环 攻略", VideoPlatform::Auto).unwrap();
+        assert!(bili.starts_with("https://search.bilibili.com/all?keyword="));
+        assert!(!bili.contains(' '));
+
+        let yt = build_video_fallback_url("Elden Ring boss", VideoPlatform::Youtube).unwrap();
+        assert_eq!(yt, "https://www.youtube.com/results?search_query=Elden%20Ring%20boss");
+
+        assert_eq!(
+            validate_video_download_target("BV1xx411c7mD").unwrap(),
+            "https://www.bilibili.com/video/BV1xx411c7mD"
+        );
+        assert!(validate_video_download_target("https://www.bilibili.com/video/BV1xx411c7mD").is_ok());
+        assert!(validate_video_download_target("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_video_download_target("https://example.com/evil").is_err());
+        assert!(validate_video_download_target("https://www.bilibili.com/video/BV1xx;calc").is_err());
+    }
+
+    #[test]
+    fn search_query_rejects_flag_injection_and_detects_plugins_in_dir() {
+        assert!(validate_search_query("-rf", 120).is_err());
+        assert!(validate_search_query("test\nwhoami", 120).is_err());
+        assert!(validate_search_query("hello|calc", 120).is_err());
+        assert_eq!(validate_search_query("法环 存档", 120).unwrap(), "法环 存档");
+
+        let dir = std::env::temp_dir().join(format!("gamemate-plugin-detect-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("es.exe"), b"").unwrap();
+        fs::write(dir.join("ShareX.exe"), b"").unwrap();
+
+        let det = detect_desktop_plugins_in_dirs(&[dir.clone()], 60828, |_| true);
+        assert!(det.iter().find(|d| d.id == "everything").unwrap().available);
+        assert!(det.iter().find(|d| d.id == "sharex").unwrap().available);
+        assert!(det.iter().find(|d| d.id == "pot").unwrap().available);
+        assert!(!det.iter().find(|d| d.id == "mpv").unwrap().available);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

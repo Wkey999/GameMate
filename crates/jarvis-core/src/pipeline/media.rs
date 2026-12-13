@@ -179,7 +179,8 @@ pub(super) fn media_intent(text: &str) -> Option<MediaRequest> {
     let mut platform = None;
     let mut slotted = text.to_string();
     for (name, selected) in [("网易云音乐", MediaPlatform::Netease), ("网易云", MediaPlatform::Netease),
-        ("qq音乐", MediaPlatform::QqMusic), ("spotify", MediaPlatform::Spotify)] {
+        ("qq音乐", MediaPlatform::QqMusic), ("spotify", MediaPlatform::Spotify),
+        ("洛雪音乐", MediaPlatform::LxMusic), ("洛雪", MediaPlatform::LxMusic), ("lxmusic", MediaPlatform::LxMusic)] {
         if let Some(at) = slotted.to_ascii_lowercase().find(name) {
             if platform.is_some() { return None; }
             slotted.replace_range(at..at + name.len(), "");

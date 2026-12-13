@@ -604,7 +604,29 @@ impl JarvisRuntime {
                 PersonaTone::TsundereTease => "了啦。",
                 _ => "啦。",
             };
-            format!("{period}{h}点{end}{hook}")
+            let weather_hint = if s.advanced_settings.desktop_plugins.enabled
+                && s.advanced_settings.desktop_plugins.weather_enabled
+            {
+                let city = s.advanced_settings.desktop_plugins.weather_city.clone();
+                if let Some(summary) = crate::tools::desktop_plugins::get_cached_weather(&city) {
+                    let h = now.hour();
+                    if (7..=9).contains(&h) || (20..=22).contains(&h) || summary.rain_chance >= 45 {
+                        summary.short_chime_hint()
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    if !self.synthetic {
+                        tokio::spawn(async move {
+                            let _ = crate::tools::desktop_plugins::fetch_weather(&city).await;
+                        });
+                    }
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            format!("{period}{h}点{end}{weather_hint}{hook}")
         } else {
             hook
         };

@@ -3,6 +3,7 @@ import type { AgentCommand } from '../types/agents';
 import type { MediaCommand } from '../types/media';
 import type { SnapshotStatus } from '../types/protocol';
 import { ExternalAgentsCard } from './ExternalAgentsCard';
+import { DesktopPluginsCard } from './DesktopPluginsCard';
 import { MediaControlCard } from './MediaControlCard';
 import { McpServersCard } from './McpServersCard';
 import type { SaveSettingsHandler } from './SettingsPanels';
@@ -18,6 +19,6 @@ export function ExtensionsPanel({ status, onSaveSettings, onMediaCommand, onAgen
     <MediaControlCard status={status} onSaveSettings={onSaveSettings} onCommand={onMediaCommand} />
     <McpServersCard status={status} onSaveSettings={onSaveSettings} onCommand={onMcpCommand} />
     <ExternalAgentsCard status={status} onSaveSettings={onSaveSettings} onCommand={onAgentCommand} />
-    <Text type="supporting">语音社交扩展在规划中，敬请期待。</Text>
+    <DesktopPluginsCard status={status} onSaveSettings={onSaveSettings} />
   </VStack>;
 }

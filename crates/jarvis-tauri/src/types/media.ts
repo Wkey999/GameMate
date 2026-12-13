@@ -1,4 +1,4 @@
-export type MediaPlatform = 'auto' | 'netease' | 'qq_music' | 'spotify';
+export type MediaPlatform = 'auto' | 'netease' | 'qq_music' | 'spotify' | 'lx_music';
 export type MediaAction = 'play' | 'pause' | 'stop' | 'toggle_play_pause' | 'next' | 'previous' | 'now_playing';
 export interface MediaControlConfig {
   enabled: boolean;
@@ -33,5 +33,5 @@ export const EMPTY_MEDIA_STATUS: MediaStatus = {
   available: false, playing: false, title: '', artist: '', source_app: '', detected_players: [], musicdl_installed: false, musicdl_auto_available: false,
 };
 export const MEDIA_PLATFORM_NAMES: Record<MediaPlatform, string> = {
-  auto: '自动（网易云 → Spotify → QQ 网页）', netease: '网易云音乐', qq_music: 'QQ 音乐（网页）', spotify: 'Spotify',
+  auto: '自动（网易云 → Spotify → QQ 网页）', netease: '网易云音乐', qq_music: 'QQ 音乐（网页）', spotify: 'Spotify', lx_music: '洛雪音乐（LX Music）',
 };

@@ -1389,8 +1389,10 @@ export function ControlDeck({
         <PersonalizationDialog
           audioConfig={status.audio_config}
           personaConfig={status.persona_config}
+          advancedSettings={status.advanced_settings}
           onAudioChange={onAudioChange}
           onPersonaChange={onPersonaChange}
+          onSaveSettings={onSaveSettings}
           onClose={() => setPersonalizationOpen(false)}
         />
       )}

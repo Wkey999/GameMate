@@ -2,6 +2,7 @@
 mod process;
 mod output;
 pub(crate) use output::{redact_output, validate_saved_output};
+pub mod desktop_plugins;
 pub mod fc;
 pub mod mcp;
 pub(crate) mod intent;
@@ -678,6 +679,7 @@ pub struct ActionGate {
     pub(crate) mcp_pending: Option<(PendingToolApproval, mcp::McpCandidate, String)>,
     entries: Vec<Entry>,
     musicdl_pending: Option<PendingToolApproval>,
+    desktop_plugin_pending: Option<(PendingToolApproval, DesktopPluginPendingAction)>,
     desktop_pending: Option<DesktopPending>,
     // Successful direct desktop saves, registered only after the write completes.
     desktop_saved: HashMap<String, PathBuf>,
@@ -688,6 +690,16 @@ struct DesktopPending {
     approval: PendingToolApproval,
     scope: String,
     output: Vec<u8>,
+}
+#[derive(Debug, Clone)]
+pub(crate) enum DesktopPluginPendingAction {
+    VideoDownload {
+        target: String,
+        tool: desktop_plugins::VideoDownloadTool,
+    },
+    TriggerTool {
+        action: desktop_plugins::DesktopToolAction,
+    },
 }
 impl ActionGate {
     /// Private result channel for the desktop host; never serialized into status/events.
@@ -769,6 +781,47 @@ impl ActionGate {
         let pending = self.musicdl_pending.take().unwrap();
         if now >= pending.expires_at_ms { return Err("musicdl_approval_expired"); }
         Ok(accept.then_some(pending.task_preview))
+    }
+    pub(crate) fn register_desktop_plugin(
+        &mut self,
+        action: DesktopPluginPendingAction,
+        preview: String,
+        kind: &str,
+        now: u64,
+    ) -> Result<String, &'static str> {
+        self.expire(now);
+        if self.pending().is_some() { return Err("agent_approval_pending"); }
+        static NEXT_PLUGIN: AtomicU64 = AtomicU64::new(1);
+        let id = format!("plugin-{now}-{}", NEXT_PLUGIN.fetch_add(1, Ordering::Relaxed));
+        self.desktop_plugin_pending = Some((
+            PendingToolApproval {
+                kind: Some(kind.into()),
+                markdown_preview: None,
+                export_to_desktop: false,
+                task_preview: preview,
+                target: None,
+                task_id: id.clone(),
+                agent: Agent::Orca,
+                expires_at_ms: now.saturating_add(TIMEOUT.as_millis() as u64),
+            },
+            action,
+        ));
+        Ok(id)
+    }
+    pub(crate) fn resolve_desktop_plugin(
+        &mut self,
+        id: &str,
+        accept: bool,
+        now: u64,
+    ) -> Result<Option<DesktopPluginPendingAction>, &'static str> {
+        if !self.desktop_plugin_pending.as_ref().is_some_and(|(p, _)| p.task_id == id) {
+            return Err("plugin_approval_expired");
+        }
+        let (pending, action) = self.desktop_plugin_pending.take().unwrap();
+        if now >= pending.expires_at_ms {
+            return Err("plugin_approval_expired");
+        }
+        Ok(accept.then_some(action))
     }
     pub fn register(
         &mut self,
@@ -862,6 +915,7 @@ impl ActionGate {
         if let Some((p,_,_)) = &self.mcp_pending { return Some(p.clone()); }
         if let Some(pending) = &self.desktop_pending { return Some(pending.approval.clone()); }
         if let Some(pending) = &self.musicdl_pending { return Some(pending.clone()); }
+        if let Some((pending, _)) = &self.desktop_plugin_pending { return Some(pending.clone()); }
         self.entries
             .iter()
             .find(|e| e.task.state == TaskState::PendingApproval)
@@ -906,6 +960,10 @@ impl ActionGate {
         }
         if self.musicdl_pending.as_ref().is_some_and(|p| now >= p.expires_at_ms) {
             self.musicdl_pending = None;
+            changed = true;
+        }
+        if self.desktop_plugin_pending.as_ref().is_some_and(|(p, _)| now >= p.expires_at_ms) {
+            self.desktop_plugin_pending = None;
             changed = true;
         }
         for e in &mut self.entries {

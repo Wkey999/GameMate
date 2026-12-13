@@ -151,6 +151,15 @@ fn search_platform_fallback_uses_only_registered_protocols() {
         search_uri("a", MediaPlatform::QqMusic, &players(true, true)).unwrap(),
         format!("{}a", PREFIXES[4])
     );
+    assert_eq!(
+        search_uri("a", MediaPlatform::LxMusic, &players(true, true)).unwrap(),
+        format!("{}a", PREFIXES[5])
+    );
+    assert_eq!(
+        serde_json::from_str::<MediaPlatform>(r#""lx_music""#).unwrap(),
+        MediaPlatform::LxMusic
+    );
+    assert!(valid_media_uri("lxmusic://music/search?keywords=Numb"));
 }
 #[test]
 fn old_config_media_defaults_and_protocol_roundtrips() {

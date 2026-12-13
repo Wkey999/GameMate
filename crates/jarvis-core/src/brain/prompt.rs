@@ -826,7 +826,7 @@ mod tests {
         SnapshotStatus {
             mcp_statuses: vec![], mcp_revision: 0,
             media_status: Default::default(),
-            agent_revision: 0, agent_detections: Vec::new(), agent_tasks: Vec::new(), pending_tool_approval: None,
+            agent_revision: 0, agent_detections: Vec::new(), plugin_detections: Vec::new(), agent_tasks: Vec::new(), pending_tool_approval: None,
             running: false,
             game_status: GameAttachStatus::Attached {
                 game_id: "elden_ring".to_string(),

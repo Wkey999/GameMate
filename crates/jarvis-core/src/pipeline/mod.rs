@@ -368,6 +368,7 @@ impl JarvisRuntime {
             media_status: Default::default(),
             agent_revision: 0,
             agent_detections: Vec::new(),
+            plugin_detections: Vec::new(),
             agent_tasks: Vec::new(),
             pending_tool_approval: None,
             running: false,
@@ -609,6 +610,25 @@ impl JarvisRuntime {
                 let registry = tokio::task::spawn_blocking(crate::tools::ToolRegistry::detect).await.map_err(|_| "agent_detection_failed")?;
                 *self.agent_registry.write().await = registry;
                 self.publish_agent_state().await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::DetectDesktopPlugins => {
+                let pot_port = self.state.read().await.advanced_settings.desktop_plugins.pot_port;
+                let detections = tokio::task::spawn_blocking(move || {
+                    crate::tools::desktop_plugins::detect_desktop_plugins(pot_port)
+                })
+                .await
+                .map_err(|_| "plugin_detection_failed")?;
+                let mut s = self.state.write().await;
+                s.plugin_detections = detections;
+                s.clone()
+            }
+            CoreCommand::OpenDesktopPluginUrl { plugin_id } => {
+                let url = crate::tools::desktop_plugins::official_plugin_url(&plugin_id)
+                    .ok_or("unknown_desktop_plugin")?;
+                tokio::task::spawn_blocking(move || crate::tools::desktop_plugins::open_url_in_browser(url))
+                    .await
+                    .map_err(|_| "open_url_failed")??;
                 self.state.read().await.clone()
             }
             CoreCommand::DispatchExternalAgent(request) => {

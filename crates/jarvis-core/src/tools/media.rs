@@ -13,6 +13,7 @@ pub enum MediaPlatform {
     Netease,
     QqMusic,
     Spotify,
+    LxMusic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,12 +328,13 @@ pub fn percent_encode(query: &str) -> String {
     }
     encoded
 }
-const PREFIXES: [&str; 5] = [
+const PREFIXES: [&str; 6] = [
     "orpheus://search?q=",
     "https://music.163.com/#/search/m/?s=",
     "spotify:search:",
     "https://open.spotify.com/search/",
     "https://y.qq.com/n/ryqq/search?w=",
+    "lxmusic://music/search?keywords=",
 ];
 
 /// Accept exactly a constructed search URI; no user-supplied authority/path/query structure.
@@ -387,6 +389,8 @@ pub fn search_uri(
             MediaPlatform::Netease
         } else if installed(MediaPlatform::Spotify) {
             MediaPlatform::Spotify
+        } else if installed(MediaPlatform::LxMusic) {
+            MediaPlatform::LxMusic
         } else {
             MediaPlatform::QqMusic
         }
@@ -398,6 +402,7 @@ pub fn search_uri(
         MediaPlatform::Netease => PREFIXES[1],
         MediaPlatform::Spotify if installed(platform) => PREFIXES[2],
         MediaPlatform::Spotify => PREFIXES[3],
+        MediaPlatform::LxMusic => PREFIXES[5],
         _ => PREFIXES[4],
     };
     let uri = format!("{prefix}{encoded}");
@@ -607,6 +612,10 @@ mod native {
                 MediaPlayerDetection {
                     platform: MediaPlatform::QqMusic,
                     installed: false,
+                },
+                MediaPlayerDetection {
+                    platform: MediaPlatform::LxMusic,
+                    installed: registered("lxmusic"),
                 },
             ]
         }

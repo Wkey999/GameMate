@@ -351,6 +351,43 @@ impl JarvisRuntime {
             return Ok(());
         }
         if id.starts_with("mcp-tool-") { return self.resolve_mcp_approval(id, accept).await; }
+        if id.starts_with("plugin-") {
+            let pot_port = self.state.read().await.advanced_settings.desktop_plugins.pot_port;
+            let resolved = self.agent_gate.lock().await.resolve_desktop_plugin(id, accept, now_epoch_ms());
+            self.publish_agent_state().await;
+            match resolved {
+                Ok(Some(crate::tools::DesktopPluginPendingAction::VideoDownload { target, tool })) => {
+                    let runtime = self.clone();
+                    tokio::spawn(async move {
+                        let msg = tokio::task::spawn_blocking(move || {
+                            crate::tools::desktop_plugins::execute_video_download(&target, tool, pot_port)
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err("视频下载任务异常中断。".into()))
+                        .unwrap_or_else(|e| e);
+                        runtime.push_system_activity(SystemActivityKind::Extension, msg.clone(), None, None).await;
+                        runtime.queue_agent_notice(msg, None).await;
+                    });
+                }
+                Ok(Some(crate::tools::DesktopPluginPendingAction::TriggerTool { action })) => {
+                    let msg = tokio::task::spawn_blocking(move || {
+                        crate::tools::desktop_plugins::execute_trigger_desktop_tool(action, pot_port)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("桌面工具执行失败。".into()))
+                    .unwrap_or_else(|e| e);
+                    self.push_system_activity(SystemActivityKind::Extension, msg.clone(), None, None).await;
+                    self.queue_agent_notice(msg, None).await;
+                }
+                Ok(None) => {
+                    self.push_system_activity(SystemActivityKind::Extension, "已取消桌面插件操作。".into(), None, None).await;
+                }
+                Err(_) => {
+                    self.push_system_activity(SystemActivityKind::Extension, "插件确认已过期，请重新请求。".into(), None, None).await;
+                }
+            }
+            return Ok(());
+        }
         if id.starts_with("desktop-save-") {
             let was_pending = self.agent_gate.lock().await.pending().is_some_and(|p| p.task_id == id);
             let scope = self.desktop_scope().await;

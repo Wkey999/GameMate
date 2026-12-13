@@ -239,7 +239,13 @@ impl Round {
             .trim();
         let read = matches!(
             name,
-            "read_game_state" | "capture_game_screen" | "web_search" | "lookup_game_wiki"
+            "read_game_state"
+                | "capture_game_screen"
+                | "web_search"
+                | "lookup_game_wiki"
+                | "get_weather"
+                | "search_local_files"
+                | "pot_translate"
         ) && spec.source == ToolSource::Builtin;
         if !read {
             // Defer all side effects to resolve_fc_outcome, which rechecks the original
@@ -342,6 +348,39 @@ impl Round {
                 } else {
                     return "本地未命中，请换词或联网取证".into();
                 }
+            }
+            "get_weather" => {
+                if !state.advanced_settings.desktop_plugins.weather_enabled {
+                    return "天气播报功能已在设置中关闭。".into();
+                }
+                let city_arg = args.get("city").and_then(Value::as_str).unwrap_or("").trim();
+                let city = if city_arg.is_empty() {
+                    state.advanced_settings.desktop_plugins.weather_city.clone()
+                } else {
+                    city_arg.to_owned()
+                };
+                match crate::tools::desktop_plugins::fetch_weather(&city).await {
+                    Ok(summary) => summary.format_zh().into(),
+                    Err(err) => err.into(),
+                }
+            }
+            "search_local_files" => {
+                let pot_port = state.advanced_settings.desktop_plugins.pot_port;
+                let query = q.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    crate::tools::desktop_plugins::execute_search_local_files(&query, pot_port)
+                })
+                .await
+                .unwrap_or_else(|_| Err("本机文件搜索执行失败。".into()))
+                .unwrap_or_else(|e| e)
+                .into()
+            }
+            "pot_translate" => {
+                let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                let pot_port = state.advanced_settings.desktop_plugins.pot_port;
+                crate::tools::desktop_plugins::execute_pot_translate(text, pot_port)
+                    .await
+                    .into()
             }
             _ => {
                 let Some(a) = self.lookup(q).await else {

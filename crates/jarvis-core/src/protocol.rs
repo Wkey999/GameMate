@@ -552,6 +552,8 @@ pub struct AdvancedSettings {
     pub media_control: MediaControlConfig,
     #[serde(default)]
     pub external_agents: crate::tools::ExternalAgentsConfig,
+    #[serde(default)]
+    pub desktop_plugins: crate::tools::desktop_plugins::DesktopPluginsConfig,
     pub api: ApiProviderConfig,
     pub save: SaveIntegrationConfig,
     #[serde(default)]
@@ -571,6 +573,7 @@ impl Default for AdvancedSettings {
             api: ApiProviderConfig::default(),
             media_control: MediaControlConfig::default(),
             external_agents: crate::tools::ExternalAgentsConfig::default(),
+            desktop_plugins: crate::tools::desktop_plugins::DesktopPluginsConfig::default(),
             save: SaveIntegrationConfig::default(),
             player_preferences: String::new(),
             auto_memory_enabled: true,
@@ -713,6 +716,8 @@ pub struct SnapshotStatus {
     #[serde(default)]
     pub agent_detections: Vec<crate::tools::AgentDetection>,
     #[serde(default)]
+    pub plugin_detections: Vec<crate::tools::desktop_plugins::DesktopPluginDetection>,
+    #[serde(default)]
     pub agent_tasks: Vec<crate::tools::AgentTask>,
     #[serde(default)]
     pub pending_tool_approval: Option<crate::tools::PendingToolApproval>,
@@ -819,6 +824,8 @@ pub enum CoreCommand {
     LaunchMusicdlDownload { query: String },
     SyncDownloadedSongs,
     OpenRecommendedPluginUrl { plugin_id: String },
+    DetectDesktopPlugins,
+    OpenDesktopPluginUrl { plugin_id: String },
     DetectExternalAgents,
     DispatchExternalAgent(crate::tools::AgentRequest),
     ResolveToolApproval { task_id: String, accept: bool },

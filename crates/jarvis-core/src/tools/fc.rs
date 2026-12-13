@@ -1,6 +1,10 @@
 //! Host-owned tool metadata. Only the standard function projection crosses the model boundary.
 use super::{
     Agent, AgentRequest, ApprovalLevel,
+    desktop_plugins::{
+        DesktopToolAction, VideoDownloadTool, VideoPlatform, validate_search_query,
+        validate_video_download_target,
+    },
     media::{MediaAction, MediaPlatform},
 };
 use crate::protocol::AdvancedSettings;
@@ -49,7 +53,7 @@ pub fn builtin_tool_specs(
         add(
             "media_play",
             "Play a specific song. For vague music, language or style requests (Japanese, Korean, anime etc.), first pick a real song and original artist; never send a genre or vague request as query. Put the title and performer in separate query and artist fields. For a request to retry or change versions, use the relevant previous track or ask which song, and set refetch to true. Game protection is checked locally.",
-            json!({"query":query,"artist":{"type":"string","minLength":1,"maxLength":80},"refetch":{"type":"boolean","default":false},"platform":{"type":"string","enum":["auto","netease","qq_music","spotify"]}}),
+            json!({"query":query,"artist":{"type":"string","minLength":1,"maxLength":80},"refetch":{"type":"boolean","default":false},"platform":{"type":"string","enum":["auto","netease","qq_music","spotify","lx_music"]}}),
             json!(["query"]),
             ApprovalLevel::L0,
         );
@@ -87,6 +91,50 @@ pub fn builtin_tool_specs(
             ApprovalLevel::L1,
         );
     }
+    if settings.desktop_plugins.enabled {
+        add(
+            "get_weather",
+            "Get concise current weather and temperature for a city (or IP location when omitted).",
+            json!({"city":{"type":"string","maxLength":60}}),
+            json!([]),
+            ApprovalLevel::L0,
+        );
+        add(
+            "video_search_play",
+            "Search or play a video via local yt-dlp + mpv, or safely fall back to browser search.",
+            json!({"query":query,"platform":{"type":"string","enum":["auto","bilibili","youtube"]}}),
+            json!(["query"]),
+            ApprovalLevel::L0,
+        );
+        add(
+            "video_download",
+            "Request L1 approval to download a Bilibili/YouTube video URL or BV ID to Downloads.",
+            json!({"target":{"type":"string","minLength":1,"maxLength":240},"tool":{"type":"string","enum":["auto","bbdown","yt-dlp"]}}),
+            json!(["target"]),
+            ApprovalLevel::L1,
+        );
+        add(
+            "search_local_files",
+            "Read-only local filename search via Everything (es.exe), returning up to 8 file paths.",
+            json!({"query":query}),
+            json!(["query"]),
+            ApprovalLevel::L0,
+        );
+        add(
+            "trigger_desktop_tool",
+            "Request L1 approval to trigger a fixed ShareX recording/screenshot action or open Kazumi.",
+            json!({"action":{"type":"string","enum":["sharex_record","sharex_gif","sharex_region","open_kazumi"]}}),
+            json!(["action"]),
+            ApprovalLevel::L1,
+        );
+        add(
+            "pot_translate",
+            "Send read-only text to local Pot translator HTTP endpoint on loopback.",
+            json!({"text":{"type":"string","minLength":1,"maxLength":1000}}),
+            json!(["text"]),
+            ApprovalLevel::L0,
+        );
+    }
     out
 }
 pub fn to_openai_tools(specs: &[ToolSpec]) -> Vec<Value> {
@@ -105,6 +153,15 @@ pub(crate) enum BuiltinCall {
     SaveLast,
     Delegate(AgentRequest),
     Download(String),
+    VideoPlay {
+        query: String,
+        platform: VideoPlatform,
+    },
+    VideoDownload {
+        target: String,
+        tool: VideoDownloadTool,
+    },
+    TriggerDesktopTool(DesktopToolAction),
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,6 +200,25 @@ struct DelegateArgs {
     task: String,
     #[serde(default)]
     export_to_desktop: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VideoPlayArgs {
+    query: String,
+    #[serde(default)]
+    platform: VideoPlatform,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VideoDownloadArgs {
+    target: String,
+    #[serde(default)]
+    tool: VideoDownloadTool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriggerToolArgs {
+    action: DesktopToolAction,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,6 +322,26 @@ pub(crate) fn parse_call(call: &ToolCall) -> Option<BuiltinCall> {
             }
             BuiltinCall::Download(a.query.trim().into())
         }
+        "video_search_play" => {
+            let a: VideoPlayArgs = serde_json::from_str(raw).ok()?;
+            let clean = validate_search_query(&a.query, 120).ok()?;
+            BuiltinCall::VideoPlay {
+                query: clean,
+                platform: a.platform,
+            }
+        }
+        "video_download" => {
+            let a: VideoDownloadArgs = serde_json::from_str(raw).ok()?;
+            let url = validate_video_download_target(&a.target).ok()?;
+            BuiltinCall::VideoDownload {
+                target: url,
+                tool: a.tool,
+            }
+        }
+        "trigger_desktop_tool" => {
+            let a: TriggerToolArgs = serde_json::from_str(raw).ok()?;
+            BuiltinCall::TriggerDesktopTool(a.action)
+        }
         _ => return None,
     })
 }
@@ -266,16 +362,24 @@ mod tests {
     #[test]
     fn fc_dynamic_closed_schemas_and_projection() {
         let mut s = AdvancedSettings::default();
-        assert_eq!(builtin_tool_specs(&s, false).len(), 3);
+        assert_eq!(builtin_tool_specs(&s, false).len(), 9);
         s.media_control.musicdl_bridge_enabled = true;
         let specs = builtin_tool_specs(&s, true);
-        assert_eq!(specs.len(), 5);
+        assert_eq!(specs.len(), 11);
         for (spec, wire) in specs.iter().zip(to_openai_tools(&specs)) {
             assert_eq!(spec.parameters["additionalProperties"], false);
             assert!(spec.parameters["required"].is_array());
             assert_eq!(wire.as_object().unwrap().len(), 2);
             assert_eq!(wire["function"].as_object().unwrap().len(), 3);
         }
+        assert_eq!(
+            specs.iter().find(|s| s.name == "video_download").unwrap().default_approval,
+            ApprovalLevel::L1
+        );
+        assert_eq!(
+            specs.iter().find(|s| s.name == "trigger_desktop_tool").unwrap().default_approval,
+            ApprovalLevel::L1
+        );
         assert_eq!(
             specs
                 .iter()
@@ -286,6 +390,7 @@ mod tests {
         );
         s.media_control.enabled = false;
         s.external_agents.enabled = false;
+        s.desktop_plugins.enabled = false;
         assert!(builtin_tool_specs(&s, false).is_empty());
     }
     #[test]
@@ -337,5 +442,15 @@ mod tests {
             ))
             .is_none()
         );
+        assert!(parse_call(&c("video_download", r#"{"target":"file:///C:/a"}"#)).is_none());
+        assert!(matches!(
+            parse_call(&c("video_download", r#"{"target":"BV1xx411c7mD"}"#)),
+            Some(BuiltinCall::VideoDownload { .. })
+        ));
+        assert!(parse_call(&c("trigger_desktop_tool", r#"{"action":"format_c"}"#)).is_none());
+        assert!(matches!(
+            parse_call(&c("trigger_desktop_tool", r#"{"action":"sharex_record"}"#)),
+            Some(BuiltinCall::TriggerDesktopTool(DesktopToolAction::SharexRecord))
+        ));
     }
 }

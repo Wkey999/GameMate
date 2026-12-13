@@ -148,10 +148,25 @@ export interface SaveIntegrationConfig {
   live_search_whitelist_enabled: boolean;
 }
 
+export interface DesktopPluginsConfig {
+  enabled: boolean;
+  weather_enabled: boolean;
+  weather_city: string;
+  pot_port: number;
+}
+
+export interface DesktopPluginDetection {
+  id: string;
+  name: string;
+  available: boolean;
+  path?: string | null;
+}
+
 export interface AdvancedSettings {
   mcp?: import('./mcp').McpConfig;
   media_control?: import('./media').MediaControlConfig;
   external_agents?: ExternalAgentsConfig;
+  desktop_plugins?: DesktopPluginsConfig;
   player_preferences?: string;
   auto_memory_enabled?: boolean;
   api: ApiProviderConfig;
@@ -367,6 +382,7 @@ export interface SnapshotStatus {
   media_status?: import('./media').MediaStatus;
   agent_revision?: number;
   agent_detections?: AgentDetection[];
+  plugin_detections?: DesktopPluginDetection[];
   agent_tasks?: AgentTask[];
   pending_tool_approval?: PendingToolApproval | null;
   running: boolean;
@@ -408,6 +424,8 @@ export type CoreCommand =
   | AgentCommand
   | import('./mcp').McpCommand
   | import('./media').MediaCommand
+  | { cmd: 'detect_desktop_plugins' }
+  | { cmd: 'open_desktop_plugin_url'; payload: { plugin_id: string } }
   | { cmd: 'configure_bailian_tts'; payload: { new_tts_api_key: string | null; voice_map_json: string | null; persona?: PersonaTone } }
   | { cmd: 'start_session' }
   | { cmd: 'stop_session' }

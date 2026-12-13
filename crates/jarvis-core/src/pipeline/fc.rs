@@ -606,6 +606,57 @@ mod tests {
         assert_eq!(pending.await.unwrap(), FcDispatch::Cancelled);
         assert!(rt.agent_gate.lock().await.tasks().is_empty());
     }
+    #[tokio::test]
+    async fn desktop_plugins_require_l1_approval_and_pvp_blocks_calls() {
+        let (rt, _, fence, specs) = fixture().await;
+        let out = rt
+            .handle_fc_calls(
+                &[call(
+                    "dl",
+                    "video_download",
+                    r#"{"target":"BV1xx411c7mD"}"#,
+                )],
+                &specs,
+                "帮我下载这个视频",
+                &fence,
+            )
+            .await;
+        assert!(matches!(out, FcDispatch::Handled(_)));
+        let pending = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending.kind.as_deref(), Some("desktop_plugin_download"));
+        rt.resolve_tool_approval(&pending.task_id, false).await.unwrap();
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+
+        let out2 = rt
+            .handle_fc_calls(
+                &[call(
+                    "sx",
+                    "trigger_desktop_tool",
+                    r#"{"action":"sharex_record"}"#,
+                )],
+                &specs,
+                "用ShareX录屏",
+                &fence,
+            )
+            .await;
+        assert!(matches!(out2, FcDispatch::Handled(_)));
+        let pending2 = rt.agent_gate.lock().await.pending().unwrap();
+        assert_eq!(pending2.kind.as_deref(), Some("desktop_plugin_tool"));
+        rt.resolve_tool_approval(&pending2.task_id, false).await.unwrap();
+
+        rt.state.write().await.game_status = GameAttachStatus::PausedForPvp {
+            process_name: "cs2.exe".into(),
+        };
+        let pvp_out = rt
+            .handle_fc_calls(
+                &[call("w", "video_search_play", r#"{"query":"法环攻略"}"#)],
+                &specs,
+                "搜法环攻略视频",
+                &fence,
+            )
+            .await;
+        assert_eq!(pvp_out, FcDispatch::Cancelled);
+    }
 }
 impl FcFence {
     pub(super) fn approval_identity(&self, interrupt: u64) -> String { serde_json::to_string(&(interrupt,self.revision,&self.game,&self.scope)).unwrap_or_default() }
@@ -776,6 +827,50 @@ impl JarvisRuntime {
                 self.run_conversational_media(media::MediaRequest::Download(query), original, Some(fence))
                     .await;
                 FcDispatch::MediaReceipt
+            }
+            BuiltinCall::VideoPlay { query, platform } => {
+                let pot_port = settings.desktop_plugins.pot_port;
+                let msg = tokio::task::spawn_blocking(move || {
+                    crate::tools::desktop_plugins::execute_video_search_play(&query, platform, pot_port)
+                })
+                .await
+                .unwrap_or_else(|_| Err("视频播放启动失败。".into()))
+                .unwrap_or_else(|e| e);
+                self.record_agent_reply(original, msg.clone()).await;
+                self.queue_agent_notice(msg, None).await;
+                FcDispatch::Handled("已处理视频搜索播放请求。")
+            }
+            BuiltinCall::VideoDownload { target, tool } => {
+                let preview = format!("下载视频：{target}（保存至 Downloads 目录）");
+                let res = self.agent_gate.lock().await.register_desktop_plugin(
+                    crate::tools::DesktopPluginPendingAction::VideoDownload { target, tool },
+                    preview,
+                    "desktop_plugin_download",
+                    now_epoch_ms(),
+                );
+                match res {
+                    Ok(_) => {
+                        self.publish_agent_state().await;
+                        FcDispatch::Handled("视频下载需要确认，请查看上方确认条。")
+                    }
+                    Err(_) => FcDispatch::Handled("当前已有待确认任务，请先处理后再发起视频下载。"),
+                }
+            }
+            BuiltinCall::TriggerDesktopTool(action) => {
+                let preview = format!("触发桌面工具：{}", action.label());
+                let res = self.agent_gate.lock().await.register_desktop_plugin(
+                    crate::tools::DesktopPluginPendingAction::TriggerTool { action },
+                    preview,
+                    "desktop_plugin_tool",
+                    now_epoch_ms(),
+                );
+                match res {
+                    Ok(_) => {
+                        self.publish_agent_state().await;
+                        FcDispatch::Handled("桌面工具操作需要确认，请查看上方确认条。")
+                    }
+                    Err(_) => FcDispatch::Handled("当前已有待确认任务，请先处理后再触发桌面工具。"),
+                }
             }
             BuiltinCall::SaveLast => {
                 match self.save_last_answer_fenced(original, fence.generation, Some(fence)).await {
