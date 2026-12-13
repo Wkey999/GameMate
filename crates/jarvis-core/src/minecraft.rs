@@ -1,4 +1,6 @@
 //! Read a single private-world sample for the Java window under consideration.
+pub(crate) mod modpack;
+pub(crate) mod shader;
 use std::io::Read;
 use std::time::SystemTime;
 

@@ -795,6 +795,14 @@ impl JarvisRuntime {
             return FcDispatch::Invalid;
         }
         let receipt = match call {
+            BuiltinCall::Shader(q) => {
+                if ["不要", "不用", "别装", "别下", "怎么", "如何", "比如", "上次", "能否", "他说", "她说", "do not", "don't"].iter().any(|k| lower.contains(k))
+                    || !(original.contains("光影") || lower.contains("shader"))
+                    || !["装","下载","install","download"].iter().any(|k| lower.contains(k))
+                    || !(lower.contains(&q.to_lowercase()) || (original.contains("轻量") && q == "lightweight"))
+                { return FcDispatch::Invalid; }
+                self.propose_shader(&q, fence).await
+            }
             BuiltinCall::Control(action) => {
                 self.run_conversational_media(
                     media::MediaRequest::Control(action),

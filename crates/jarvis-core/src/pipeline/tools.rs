@@ -350,6 +350,7 @@ impl JarvisRuntime {
             }
             return Ok(());
         }
+        if id.starts_with("shader-") { return self.resolve_shader(id, accept).await; }
         if id.starts_with("mcp-tool-") { return self.resolve_mcp_approval(id, accept).await; }
         if id.starts_with("plugin-") {
             let pot_port = self.state.read().await.advanced_settings.desktop_plugins.pot_port;

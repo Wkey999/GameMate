@@ -547,6 +547,8 @@ impl Default for SaveIntegrationConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdvancedSettings {
     #[serde(default)]
+    pub minecraft_instance_dir: Option<String>,
+    #[serde(default)]
     pub mcp: crate::tools::mcp::McpConfig,
     #[serde(default)]
     pub media_control: MediaControlConfig,
@@ -569,6 +571,7 @@ fn default_auto_memory_enabled() -> bool {
 impl Default for AdvancedSettings {
     fn default() -> Self {
         Self {
+            minecraft_instance_dir: None,
             mcp: crate::tools::mcp::McpConfig::default(),
             api: ApiProviderConfig::default(),
             media_control: MediaControlConfig::default(),
@@ -705,6 +708,10 @@ pub struct MemorySuggestion {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotStatus {
+    #[serde(default)]
+    pub minecraft_pack: Option<crate::minecraft::modpack::Overview>,
+    #[serde(skip)]
+    pub(crate) minecraft_cache: Option<std::sync::Arc<crate::minecraft::modpack::Pack>>,
     #[serde(default)]
     pub mcp_statuses: Vec<crate::tools::mcp::McpServerStatus>,
     #[serde(default)]
@@ -938,6 +945,7 @@ pub enum CoreEvent {
         device: String,
     },
     SystemActivityAdded(SystemActivityItem),
+    MinecraftPackChanged(crate::minecraft::modpack::Overview),
     McpStatusChanged { revision: u64, statuses: Vec<crate::tools::mcp::McpServerStatus> },
     MediaStatusChanged(MediaStatus),
     MusicLyricChanged(MusicLyricSnapshot),

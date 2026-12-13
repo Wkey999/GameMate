@@ -676,6 +676,7 @@ impl Entry {
 /// Callers hold one mutex across every decision. UI and voice use the same transition.
 #[derive(Default)]
 pub struct ActionGate {
+    pub(crate) shader_pending: Option<(PendingToolApproval, crate::minecraft::shader::Proposal, String)>,
     pub(crate) mcp_pending: Option<(PendingToolApproval, mcp::McpCandidate, String)>,
     entries: Vec<Entry>,
     musicdl_pending: Option<PendingToolApproval>,
@@ -724,6 +725,22 @@ impl ActionGate {
             let oldest = self.desktop_saved.keys().filter(|id| id.as_str() != task_id).min().cloned();
             if let Some(oldest) = oldest { self.desktop_saved.remove(&oldest); }
         }
+    }
+    pub(crate) fn register_shader(&mut self, proposal: crate::minecraft::shader::Proposal, identity: String, now: u64) -> Result<String, &'static str> {
+        self.expire(now);
+        if self.pending().is_some() { return Err("agent_approval_pending"); }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = format!("shader-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let pending = PendingToolApproval { kind: Some("minecraft_shader".into()), task_preview: proposal.preview(),
+            markdown_preview: None, export_to_desktop: false, target: None, task_id: id.clone(), agent: Agent::Orca, expires_at_ms: now.saturating_add(120_000) };
+        self.shader_pending = Some((pending, proposal, identity));
+        Ok(id)
+    }
+    pub(crate) fn take_shader(&mut self, id: &str, accept: bool, identity: &str, now: u64) -> Result<Option<crate::minecraft::shader::Proposal>, &'static str> {
+        if !self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Err("shader_expired"); }
+        let (p, proposal, expected) = self.shader_pending.take().unwrap();
+        if p.expires_at_ms <= now || expected != identity { return Err("shader_expired"); }
+        Ok(accept.then_some(proposal))
     }
     pub(crate) fn register_mcp(&mut self, candidate: mcp::McpCandidate, fence: String, preview: String, now: u64) -> Result<String, &'static str> {
         self.expire(now);
@@ -912,6 +929,7 @@ impl ActionGate {
         Ok(id)
     }
     pub fn pending(&self) -> Option<PendingToolApproval> {
+        if let Some((p,_,_)) = &self.shader_pending { return Some(p.clone()); }
         if let Some((p,_,_)) = &self.mcp_pending { return Some(p.clone()); }
         if let Some(pending) = &self.desktop_pending { return Some(pending.approval.clone()); }
         if let Some(pending) = &self.musicdl_pending { return Some(pending.clone()); }
@@ -942,6 +960,7 @@ impl ActionGate {
         }).collect()
     }
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {
+        if self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
             return Some(TaskState::PendingApproval);
@@ -953,6 +972,7 @@ impl ActionGate {
     }
     pub fn expire(&mut self, now: u64) -> bool {
         let mut changed = false;
+        if self.shader_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.shader_pending = None; changed = true; }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.mcp_pending = None; changed = true; }
         if self.desktop_pending.as_ref().is_some_and(|p| now >= p.approval.expires_at_ms) {
             self.desktop_pending = None;
@@ -1014,6 +1034,7 @@ impl ActionGate {
         Ok(accept)
     }
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
+        if self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.shader_pending = None; return Ok(()); }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.mcp_pending = None; return Ok(()); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
             self.desktop_pending = None;

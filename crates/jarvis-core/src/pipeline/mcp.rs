@@ -199,7 +199,10 @@ impl JarvisRuntime {
             .approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst));
         let changed = {
             let mut gate = self.agent_gate.lock().await;
-            if gate.mcp_pending.as_ref().is_some_and(|(p, c, f)| {
+            if gate.shader_pending.as_ref().is_some_and(|(p, _, f)| now_epoch_ms() >= p.expires_at_ms || *f != identity) {
+                gate.shader_pending = None;
+                true
+            } else if gate.mcp_pending.as_ref().is_some_and(|(p, c, f)| {
                 now_epoch_ms() >= p.expires_at_ms || *f != identity || !self.mcp.valid(c)
             }) {
                 gate.invalidate_mcp();

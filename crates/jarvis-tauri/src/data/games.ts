@@ -60,7 +60,7 @@ export const GAME_CATALOG: GameDefinition[] = [
     id: 'minecraft',
     matchGameId: 'minecraft_java',
     name: '我的世界',
-    tagline: '单人实况 · 建造陪伴',
+    tagline: '整合包任务书 · 光影 · 崩溃排查',
     icon: minecraftIcon,
     requiresMod: false,
     accent: '#58b368',

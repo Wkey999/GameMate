@@ -1863,6 +1863,7 @@ impl JarvisRuntime {
             if let UtteranceDecision::Ask(question) = &decision {
                 let offer = self.take_companion_offer(question);
                 if self.handle_agent_utterance(question).await { return; }
+                if self.shader_utterance(question, &snapshot_before, initial_speech_gen).await { return; }
                 if self.handle_companion_input(question, offer, &snapshot_before, initial_speech_gen).await { return; }
                 if self.handle_music_utterance(question).await { return; }
                 if self.handle_desktop_utterance(question).await { return; }

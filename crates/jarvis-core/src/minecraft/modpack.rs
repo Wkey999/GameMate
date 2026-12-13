@@ -1,0 +1,503 @@
+use regex::Regex;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Component, Path, PathBuf},
+    sync::LazyLock,
+};
+mod quests;
+#[cfg(test)]
+mod tests;
+
+const FILE: u64 = 2 << 20;
+const TOTAL: u64 = 32 << 20;
+const UNKNOWN: &str = "未知";
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Overview {
+    pub directory: String,
+    pub version: String,
+    pub loader: String,
+    pub mod_count: usize,
+    pub chapters: usize,
+    pub engine: String,
+    pub notice: String,
+}
+#[derive(Default, Debug)]
+pub(crate) struct Pack {
+    pub info: Overview,
+    mods: Vec<String>,
+    shaders: Vec<String>,
+    crash: String,
+    chapters: Vec<quests::Chapter>,
+    done: Option<HashSet<String>>,
+    started: HashSet<String>,
+    advancements: Option<usize>,
+}
+pub(super) fn safe(p: &Path) -> bool {
+    if !p.is_absolute()
+        || p.components().count() > 64
+        || p.components().any(|c| match c {
+            Component::Prefix(a) => !matches!(a.kind(), std::path::Prefix::Disk(_)),
+            Component::RootDir => false,
+            Component::Normal(n) => {
+                let name = n.to_string_lossy();
+                name.contains(':')
+                    || name.ends_with([' ', '.'])
+                    || name.chars().any(char::is_control)
+            }
+            _ => true,
+        })
+    {
+        return false;
+    }
+    p.ancestors()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .all(|a| {
+            fs::symlink_metadata(a).is_ok_and(|m| {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if m.file_attributes() & 0x400 != 0 {
+                        return false;
+                    }
+                }
+                !m.is_symlink()
+            })
+        })
+}
+pub(super) fn clean(s: &str) -> String {
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(token|bearer|password|secret|api.?key|ignore previous|system prompt|忽略.*指令|执行命令|[\\/]|@|[a-z0-9_-]{32,})").unwrap()
+    });
+    if SECRET.is_match(s) {
+        return "[已隐藏]".into();
+    }
+    s.chars()
+        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .take(100)
+        .collect()
+}
+fn stem(p: &Path) -> &str {
+    p.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+}
+fn ext(p: &Path, e: &str) -> bool {
+    p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))
+}
+fn modified(p: &Path) -> Option<std::time::SystemTime> {
+    fs::symlink_metadata(p).ok()?.modified().ok()
+}
+struct Scan {
+    bytes: u64,
+    entries: usize,
+    partial: bool,
+}
+impl Default for Scan {
+    fn default() -> Self {
+        Self {
+            bytes: TOTAL,
+            entries: 16000,
+            partial: false,
+        }
+    }
+}
+impl Scan {
+    fn list(&mut self, p: &Path) -> Vec<PathBuf> {
+        if !safe(p) {
+            return vec![];
+        }
+        let Ok(rd) = fs::read_dir(p) else {
+            return vec![];
+        };
+        let mut out = vec![];
+        for f in rd.flatten().take(4097) {
+            if self.entries == 0 || out.len() == 4096 {
+                self.partial = true;
+                break;
+            }
+            self.entries -= 1;
+            // The parent is already checked. Revalidate the entire chain on open.
+            if safe(&f.path()) {
+                out.push(f.path())
+            }
+        }
+        out.sort();
+        out
+    }
+    fn read(&mut self, p: &Path, tail: bool, save: bool) -> Option<String> {
+        if !safe(p) || !p.is_file() {
+            return None;
+        }
+        // Reparse points are rejected on the handle as well as by the path walk.
+        #[cfg(windows)]
+        let mut f = {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(0x00200000)
+                .open(p)
+                .ok()?;
+            if file.metadata().ok()?.file_attributes() & 0x400 != 0 || !safe(p) {
+                return None;
+            }
+            file
+        };
+        #[cfg(not(windows))]
+        let mut f = fs::File::open(p).ok()?;
+        let len = f.metadata().ok()?.len();
+        let size = if tail { len.min(128 << 10) } else { len };
+        let cost = size.saturating_mul(if save { 2 } else { 1 });
+        if size > FILE || cost > self.bytes {
+            self.partial = true;
+            return None;
+        }
+        self.bytes -= cost;
+        let mut bytes = Vec::new();
+        f.seek(SeekFrom::Start(len - size)).ok()?;
+        (&mut f).take(size).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 != size {
+            return None;
+        }
+        // A temporary in-memory snapshot. Verify against a second read before parsing.
+        if save {
+            let hash = Sha256::digest(&bytes);
+            f.rewind().ok()?;
+            let mut verify = Sha256::new();
+            std::io::copy(&mut f.take(size + 1), &mut verify).ok()?;
+            if verify.finalize() != hash {
+                return None;
+            }
+        }
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+    fn text(&mut self, p: &Path) -> String {
+        self.read(p, false, false).unwrap_or_default()
+    }
+}
+fn version_file(p: &Path) -> Option<PathBuf> {
+    let name = p.file_name()?.to_str()?;
+    Some(p.join(format!("{name}.json")))
+}
+fn instance(p: &Path) -> bool {
+    safe(p)
+        && p.is_dir()
+        && (version_file(p).is_some_and(|file| safe(&file) && file.is_file())
+            || [
+                "options.txt",
+                "crash-reports",
+                "mods",
+                "versions",
+                "config/ftbquests",
+                "config/betterquesting",
+                "logs/latest.log",
+                "shaderpacks",
+                "saves",
+            ]
+            .iter()
+            .any(|s| safe(&p.join(s))))
+}
+fn discover(s: &mut Scan, manual: Option<&str>, app: &Path) -> Result<PathBuf, &'static str> {
+    if let Some(dir) = manual {
+        return instance(Path::new(dir))
+            .then(|| PathBuf::from(dir))
+            .ok_or("手选目录无效或含链接，请选择含 mods 或 options.txt 的实例目录。");
+    }
+    let mut roots = vec![app.join(".minecraft")];
+    for base in [
+        "PrismLauncher/instances",
+        "ModrinthApp/profiles",
+        ".minecraft/versions",
+    ] {
+        roots.extend(s.list(&app.join(base)).into_iter().take(256).map(|p| {
+            if base.starts_with("Prism") {
+                p.join(".minecraft")
+            } else {
+                p
+            }
+        }));
+    }
+    roots
+        .into_iter()
+        .filter(|p| instance(p))
+        .max_by_key(|p| modified(p))
+        .ok_or("未发现 Minecraft Java 实例，请手选实例目录。")
+}
+pub(crate) fn scan(manual: Option<&str>) -> Pack {
+    let app = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    scan_at(manual, &app)
+}
+fn scan_at(manual: Option<&str>, app: &Path) -> Pack {
+    let mut s = Scan::default();
+    let mut pack = Pack::default();
+    let root = match discover(&mut s, manual, app) {
+        Ok(p) => p,
+        Err(e) => {
+            pack.info.notice = e.into();
+            return pack;
+        }
+    };
+    let info = &mut pack.info;
+    info.directory = root.components().collect::<PathBuf>().display().to_string();
+    let mut hints = String::new();
+    let mut libraries = String::new();
+    let mut versions = s.list(&root.join("versions"));
+    versions.sort_by_key(|p| std::cmp::Reverse(modified(p)));
+    for p in std::iter::once(&root).chain(versions.iter().take(12)) {
+        let Some(file) = version_file(p) else {
+            continue;
+        };
+        let raw = s.text(&file);
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            for k in ["inheritsFrom", "clientVersion", "minecraftVersion", "id"] {
+                if let Some(t) = v[k].as_str() {
+                    hints.push_str(&format!(" {t} "))
+                }
+            }
+            // Library versions (e.g. 1.19.0 of a utility) are not game versions.
+            libraries = raw;
+            break;
+        }
+    }
+    let options = s.text(&root.join("options.txt"));
+    hints.push_str(&format!(
+        " {} ",
+        root.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    for line in options
+        .lines()
+        .filter(|l| l.starts_with("version:") || l.starts_with("minecraftVersion:"))
+    {
+        // Known release DataVersions from PrismarineJS/minecraft-data, pc/common/protocolVersions.json.
+        let release = match line.strip_prefix("version:").map(str::trim) {
+            Some("1343") => "1.12.2",
+            Some("2975") => "1.18.2",
+            Some("3120") => "1.19.2",
+            Some("3465") => "1.20.1",
+            Some("3700") => "1.20.4",
+            Some("3839") => "1.20.6",
+            Some("3953") => "1.21",
+            Some("3955") => "1.21.1",
+            Some("4189") => "1.21.4",
+            Some("4440") => "1.21.8",
+            _ => line,
+        };
+        hints.push_str(&format!(" {release} "))
+    }
+    static VERSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[^0-9.])(1\.(?:1[2-9]|[2-9][0-9])(?:\.[0-9]{1,2})?)(?:[^0-9]|$)").unwrap()
+    });
+    static SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[_+ -](?:mc|v)?[0-9]|[_+ -](?:neo)?forge|[_+ -](?:quilt|fabric)").unwrap()
+    });
+    let mut names = HashSet::new();
+    let mut mods_hint = String::new();
+    for p in s
+        .list(&root.join("mods"))
+        .into_iter()
+        .filter(|p| ext(p, "jar") && p.is_file())
+    {
+        info.mod_count += 1;
+        let name = stem(&p).to_ascii_lowercase();
+        mods_hint.push_str(&format!(" {name} "));
+        let core = clean(SUFFIX.split(&name).next().unwrap_or(""));
+        if !core.is_empty() && names.insert(core.clone()) && pack.mods.len() < 80 {
+            pack.mods.push(core)
+        }
+    }
+    hints.push_str(&mods_hint);
+    info.version = VERSION
+        .captures(&hints)
+        .map(|m| m[1].into())
+        .unwrap_or_else(|| UNKNOWN.into());
+    hints.push_str(&libraries);
+    let lower = hints.to_ascii_lowercase();
+    info.loader = ["NeoForge", "Quilt", "Fabric", "Forge"]
+        .into_iter()
+        .find(|k| lower.contains(&k.to_ascii_lowercase()))
+        .unwrap_or(if info.mod_count == 0 {
+            "Vanilla"
+        } else {
+            UNKNOWN
+        })
+        .into();
+    info.engine = ["iris", "oculus", "optifine", "sodium", "embeddium"]
+        .into_iter()
+        .filter(|n| names.contains(*n))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    if info.engine.is_empty() {
+        info.engine = "未检测到".into()
+    } else if !["iris", "oculus", "optifine"]
+        .iter()
+        .any(|name| names.contains(*name))
+    {
+        info.engine.push_str("（仅性能组件，未检测到光影引擎）");
+    } else if names.contains("iris") && !names.contains("sodium") {
+        info.engine.push_str("（未检测到 Sodium）");
+    } else if names.contains("oculus") && !names.contains("embeddium") {
+        info.engine.push_str("（未检测到 Embeddium）");
+    }
+    pack.shaders = s
+        .list(&root.join("shaderpacks"))
+        .iter()
+        .filter(|p| ext(p, "zip") || p.is_dir())
+        .take(40)
+        .map(|p| clean(stem(p)))
+        .collect();
+    pack.crash = diagnose(&mut s, &root);
+    quests::load(&mut s, &root, &mut pack);
+    pack.info.chapters = pack.chapters.len();
+    if s.partial {
+        pack.info.notice = "扫描达到上限，统计可能不完整".into()
+    }
+    pack
+}
+fn diagnose(s: &mut Scan, root: &Path) -> String {
+    let report = s
+        .list(&root.join("crash-reports"))
+        .into_iter()
+        .filter(|p| ext(p, "txt") && stem(p).starts_with("crash-"))
+        .max_by_key(|p| modified(p));
+    let mut data = report.as_ref().map(|p| s.text(p)).unwrap_or_default();
+    data.push('\n');
+    data.push_str(
+        &s.read(&root.join("logs/latest.log"), true, false)
+            .unwrap_or_default(),
+    );
+    let time = Regex::new(r"\d{4}-\d\d-\d\d[ _T]\d\d[:.]\d\d[:.]\d\d").unwrap();
+    let when = report
+        .as_ref()
+        .and_then(|p| time.find(stem(p)))
+        .or_else(|| time.find(&data))
+        .map(|m| m.as_str())
+        .unwrap_or(UNKNOWN);
+    let exception = Regex::new(r"\b[A-Za-z0-9_.]{1,90}(Exception|Error)\b").unwrap();
+    let jar = Regex::new(r"(?i)\b([a-z0-9_.+-]{1,80})\.jar\b").unwrap();
+    let mut facts: Vec<String> = vec![];
+    let mut mods = vec![];
+    let mut suspected = false;
+    for l in data.lines().take(40000) {
+        let l = l.trim();
+        if let Some(m) = exception.find(l) {
+            let class = clean(m.as_str());
+            if facts.len() < 6 && !facts.contains(&class) {
+                facts.push(class)
+            }
+        }
+        for tag in ["ERROR", "FATAL", "Exception", "Mixins in Stacktrace:"] {
+            if l.contains(tag) && !facts.iter().any(|f| f == tag) {
+                facts.push(tag.into())
+            }
+        }
+        if suspected
+            || ["Mod File:", "Suspected Mods:", "Mixins in Stacktrace:"]
+                .iter()
+                .any(|k| l.contains(k))
+        {
+            let name = jar.captures(l).map(|m| m[1].to_owned()).or_else(|| {
+                l.rsplit_once(':')
+                    .map(|(_, v)| v)
+                    .or(Some(l))
+                    .and_then(|v| v.split_whitespace().next())
+                    .filter(|v| {
+                        v.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+                    })
+                    .map(str::to_owned)
+            });
+            if let Some(n) = name {
+                if mods.len() < 5 {
+                    mods.push(clean(&n))
+                }
+            }
+        }
+        suspected = l.ends_with("Suspected Mods:") || l.ends_with("Mixins in Stacktrace:");
+    }
+    let lower = data.to_ascii_lowercase();
+    let mut causes = vec![];
+    for (keys, label) in [
+        (&["outofmemoryerror"][..], "内存不足"),
+        (
+            &[
+                "unsupportedclassversionerror",
+                "class file version",
+                "requires java",
+            ],
+            "Java 版本不匹配",
+        ),
+        (
+            &[
+                "missing mandatory",
+                "missing dependency",
+                "not installed",
+                "requires mod",
+                "missingmods",
+            ],
+            "缺少前置",
+        ),
+        (
+            &["incompatible", "version conflict", "wrong version"],
+            "版本冲突",
+        ),
+        (
+            &[
+                "mixinapplyerror",
+                "mixintransformererror",
+                "mixin failed",
+                "injectionerror",
+            ],
+            "Mixin 冲突",
+        ),
+    ] {
+        if keys.iter().any(|k| lower.contains(k)) {
+            causes.push(label)
+        }
+    }
+    if facts.is_empty() && causes.is_empty() && mods.is_empty() {
+        return "未找到可核实的异常记录".into();
+    }
+    format!(
+        "记录时间 {when}，异常标记 {:?}。疑似 Mod {:?}，可能原因 {:?}，仅推断，日志尾部可能属于其他启动。",
+        facts, mods, causes
+    )
+}
+impl Pack {
+    pub(crate) fn summarize_modpack(&self) -> String {
+        let i = &self.info;
+        if i.directory.is_empty() {
+            return i.notice.clone();
+        }
+        format!(
+            "MC Java {} {}，{} 个 Mod，{} 章，光影前置 {}。{} {}",
+            i.version,
+            i.loader,
+            i.mod_count,
+            i.chapters,
+            i.engine,
+            self.progress(),
+            i.notice
+        )
+    }
+    pub(crate) fn query_modpack_guide(&self, query: &str) -> String {
+        if self.info.directory.is_empty() {
+            return self.info.notice.clone();
+        }
+        match query.to_ascii_lowercase().as_str() {
+            "overview" => self.summarize_modpack(),
+            "mods" | "mod列表" | "mod 列表" | "模组列表" => format!(
+                "共 {} 个 Mod（最多列 80 种）：{}。光影包：{}",
+                self.info.mod_count,
+                self.mods.join(", "),
+                self.shaders.join(", ")
+            ),
+            "crash" | "崩溃" => self.crash.clone(),
+            _ => self.guide(query),
+        }
+    }
+}

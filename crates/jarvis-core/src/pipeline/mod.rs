@@ -133,6 +133,7 @@ pub struct JarvisRuntime {
     memory_loaded: Arc<AtomicBool>,
     agent_gate: Arc<Mutex<crate::tools::ActionGate>>,
     mcp: Arc<crate::tools::mcp::McpManager>,
+    modpack_scan: Arc<Mutex<()>>,
     mcp_interrupt_epoch: Arc<AtomicU64>,
     agent_registry: Arc<RwLock<crate::tools::ToolRegistry>>,
     agent_executor: Arc<dyn crate::tools::ToolExecutor>,
@@ -302,6 +303,7 @@ mod desktop;
 mod fc;
 mod rig;
 mod mcp;
+mod modpack;
 
 use qa::*;
 use speech::*;
@@ -362,6 +364,7 @@ impl JarvisRuntime {
             if synthetic { Arc::new(crate::tools::mcp::UnavailableMcpBackend) } else { Arc::new(crate::tools::mcp::OfficialMcpBackend) }));
         persisted.advanced_settings.mcp = persisted.advanced_settings.mcp.redacted();
         let mut initial = SnapshotStatus {
+            minecraft_pack: None, minecraft_cache: None,
             mcp_statuses: mcp.statuses(),
             mcp_revision: 0,
             media_status: Default::default(),
@@ -465,6 +468,7 @@ impl JarvisRuntime {
             memory_loaded: Arc::new(AtomicBool::new(false)),
             agent_gate: Arc::new(Mutex::new(crate::tools::ActionGate::default())),
             mcp,
+            modpack_scan: Arc::new(Mutex::new(())),
             mcp_interrupt_epoch: Arc::new(AtomicU64::new(0)),
             agent_registry: Arc::new(RwLock::new(crate::tools::ToolRegistry::default())),
             agent_executor: Arc::new(crate::tools::NativeExecutor),
@@ -883,6 +887,11 @@ impl JarvisRuntime {
                     if let Some(session) = session_slot.as_ref() {
                         session.set_mode(new_mode);
                     }
+                }
+                if guard.advanced_settings.minecraft_instance_dir != settings.minecraft_instance_dir {
+                    guard.minecraft_cache = None;
+                    guard.minecraft_pack = None;
+                    self.mcp_interrupt_epoch.fetch_add(1, Ordering::SeqCst);
                 }
                 guard.advanced_settings = settings;
                 if !guard.advanced_settings.media_control.enabled {

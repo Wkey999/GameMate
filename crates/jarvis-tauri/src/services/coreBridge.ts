@@ -19,6 +19,10 @@ import type {
   SystemActivityItem,
 } from '../types/protocol';
 
+export function pickMinecraftInstance(): Promise<string | null> {
+  return invoke<string | null>('pick_directory_dialog');
+}
+
 const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   mcp_statuses: [], mcp_revision: 0,
   media_status: structuredClone(EMPTY_MEDIA_STATUS),
@@ -49,6 +53,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
     death_tease_cooldown_secs: 300,
   },
   advanced_settings: {
+    minecraft_instance_dir: null,
     mcp: structuredClone(DEFAULT_MCP),
     media_control: { ...DEFAULT_MEDIA_CONFIG },
     external_agents: { ...DEFAULT_EXTERNAL_AGENTS },

@@ -8,6 +8,7 @@ impl JarvisRuntime {
         }
         *started = true;
         drop(started);
+        self.spawn_modpack_refresh();
         self.spawn_pbz_companion();
         self.spawn_proactive();
 

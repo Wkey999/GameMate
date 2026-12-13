@@ -165,7 +165,18 @@ export interface DesktopPluginDetection {
   path?: string | null;
 }
 
+export interface MinecraftPack {
+  directory: string;
+  version: string;
+  loader: string;
+  mod_count: number;
+  chapters: number;
+  engine: string;
+  notice: string;
+}
+
 export interface AdvancedSettings {
+  minecraft_instance_dir?: string | null;
   mcp?: import('./mcp').McpConfig;
   media_control?: import('./media').MediaControlConfig;
   external_agents?: ExternalAgentsConfig;
@@ -380,6 +391,7 @@ export interface ConversationArchive {
 }
 
 export interface SnapshotStatus {
+  minecraft_pack?: MinecraftPack | null;
   mcp_statuses?: import('./mcp').McpServerStatus[];
   mcp_revision?: number;
   media_status?: import('./media').MediaStatus;
@@ -514,6 +526,7 @@ export type CoreEvent =
   | { event: 'media_status_changed'; payload: import('./media').MediaStatus }
   | { event: 'music_lyric_changed'; payload: MusicLyricSnapshot }
   | { event: 'agent_tasks_changed'; payload: { revision: number; tasks: AgentTask[]; pending: PendingToolApproval | null; detections: AgentDetection[] } }
+  | { event: 'minecraft_pack_changed'; payload: MinecraftPack }
   | { event: 'mcp_status_changed'; payload: { revision: number; statuses: import('./mcp').McpServerStatus[] } }
   | { event: 'preparation_answered'; payload: { request_id: string; reply: { Ok: string } | { Err: string } } }
   | { event: 'conversation_turns_changed'; payload: number }

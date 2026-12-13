@@ -14,6 +14,7 @@ import {
 import { useEffect, useState } from 'react';
 import { GAME_CATALOG, IMPLEMENTED_GAME_COUNT, type GameDefinition } from '../data/games';
 import {
+  pickMinecraftInstance,
   installEldenRingCompanion,
   openEldenRingModPackage,
   openModEngineDownload,
@@ -21,13 +22,16 @@ import {
   subscribeCompanionInstall,
   type CompanionInstallProgress,
 } from '../services/coreBridge';
-import type { EnvironmentHealthReport } from '../types/protocol';
+import type { EnvironmentHealthReport, MinecraftPack } from '../types/protocol';
 
 interface GameLauncherDialogProps {
   isDesktop: boolean;
   isEldenRingRunning: boolean;
   activeGameId?: string | null;
   isPvpPaused: boolean;
+  pack?: MinecraftPack | null;
+  instance?: string | null;
+  onInstance: (path: string | null) => Promise<boolean>;
   launcherPath?: string;
   launcherNotice?: string | null;
   setup?: EnvironmentHealthReport;
@@ -45,6 +49,9 @@ export function GameLauncherDialog({
   isEldenRingRunning,
   activeGameId,
   isPvpPaused,
+  pack,
+  instance,
+  onInstance,
   launcherPath,
   launcherNotice,
   setup,
@@ -76,6 +83,21 @@ export function GameLauncherDialog({
       unlisten?.();
     };
   }, [isDesktop]);
+
+  const [choosing, setChoosing] = useState(false);
+  async function changeInstance(clear: boolean) {
+    setChoosing(true);
+    try {
+      const path = clear ? null : await pickMinecraftInstance();
+      if (!clear && !path) return;
+      const saved = await onInstance(path);
+      setNotice(saved ? null : { error: true, text: '实例目录保存失败。' });
+    } catch {
+      setNotice({ error: true, text: '无法选择实例目录。' });
+    } finally {
+      setChoosing(false);
+    }
+  }
 
   async function runOneClick() {
     setNotice(null);
@@ -156,6 +178,20 @@ export function GameLauncherDialog({
           <GameLaunchCard
             key={game.id}
             game={game}
+            details={game.id === 'minecraft' && (
+              <VStack gap={1} paddingBlockStart={2}>
+                <Text size="sm" wordBreak="break-all">
+                  {instance ? '手选' : '自动识别'} · {instance || pack?.directory || (isDesktop ? '尚未识别实例' : '桌面端可选择实例')}
+                </Text>
+                {pack?.directory && <Text size="sm">{pack.version} · {pack.loader} · {pack.mod_count} 个 Mod · {pack.chapters} 章 · 光影前置 {pack.engine}</Text>}
+                {pack?.notice && <Text size="sm">{pack.notice}</Text>}
+                <HStack gap={2} wrap="wrap">
+                  <Button label="选择实例目录" size="sm" isDisabled={!isDesktop || choosing || isPvpPaused} clickAction={() => changeInstance(false)} />
+                  <Button label="恢复自动识别" size="sm" variant="ghost" isDisabled={!instance || !isDesktop || choosing || isPvpPaused} clickAction={() => changeInstance(true)} />
+                </HStack>
+                <Text size="xsm" color="secondary">这包下一步干嘛 · 帮我看下 MC 怎么崩了 · 帮我装个轻量光影</Text>
+              </VStack>
+            )}
             isActive={activeGameId === game.matchGameId}
             filesReady={filesReady}
             preventLaunch={preventLaunch}
@@ -260,6 +296,7 @@ export function GameLauncherDialog({
 }
 
 interface GameLaunchCardProps {
+  details?: React.ReactNode;
   game: GameDefinition;
   isActive: boolean;
   filesReady: boolean;
@@ -270,6 +307,7 @@ interface GameLaunchCardProps {
 }
 
 function GameLaunchCard({
+  details,
   game,
   isActive,
   filesReady,
@@ -318,6 +356,7 @@ function GameLaunchCard({
           )}
         </HStack>
       </HStack>
+      {details}
     </Card>
   );
 }

@@ -107,6 +107,8 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
   switch (ev.event) {
     case 'system_activity_added':
       return { ...prev, system_activities: mergeSystemActivities([ev.payload], prev.system_activities) };
+    case 'minecraft_pack_changed':
+      return { ...prev, minecraft_pack: ev.payload };
     case 'mcp_status_changed':
       return ev.payload.revision < (prev.mcp_revision ?? 0) ? prev : { ...prev, mcp_revision: ev.payload.revision, mcp_statuses: ev.payload.statuses };
     case 'media_status_changed':
