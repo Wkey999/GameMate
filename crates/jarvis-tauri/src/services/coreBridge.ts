@@ -473,7 +473,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       if (!browserPreviewState.advanced_settings.external_agents?.enabled) throw 'agents_disabled';
       if (!cmd.payload.task.trim() || cmd.payload.task.trimStart().startsWith('-')) throw 'agent_invalid_task';
       const desktopExport = cmd.payload.export_to_desktop || /写到桌面|写入桌面|保存到桌面|存到桌面|放到桌面|导出到桌面|桌面上|在桌面给我写|在桌面写|桌面给我写|桌面写一份|存桌面|生成桌面文档|桌面文件/.test(cmd.payload.task.replace(/\s/g, ''));
-      const needsApproval = browserPreviewState.advanced_settings.external_agents.permission_mode === 'guided_write' || desktopExport || ['doubao', 'orca', 'goose', 'opencode', 'openclaw'].includes(cmd.payload.agent);
+      const needsApproval = browserPreviewState.advanced_settings.external_agents.permission_mode === 'guided_write' || desktopExport || ['doubao', 'orca', 'goose', 'opencode', 'openclaw', 'custom'].includes(cmd.payload.agent);
       if (needsApproval && browserPreviewState.pending_tool_approval) throw 'agent_approval_pending';
       const task: AgentTask = { id: `preview-agent-${now}-${tasks.length}`, agent: cmd.payload.agent,
         task_preview: cmd.payload.task.slice(0, 240), target: cmd.payload.agent === 'orca' ? cmd.payload.target ?? browserPreviewState.advanced_settings.external_agents.orca_default_target : null,

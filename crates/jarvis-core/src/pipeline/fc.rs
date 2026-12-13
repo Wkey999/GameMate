@@ -784,7 +784,13 @@ impl JarvisRuntime {
                 }
             }
             BuiltinCall::Delegate(mut request) => {
-                if !explicitly_requests_delegation(original, request.agent) { return FcDispatch::Invalid; }
+                let custom=request.agent==crate::tools::Agent::Custom;
+                if custom {
+                    let Some(spec)=settings.external_agents.custom_agents.iter().find(|s|Some(&s.id)==request.target.as_ref()) else{return FcDispatch::Invalid};
+                    if !["请","用","让","叫","交给","派","ask ","delegate "].iter().any(|v|lower.contains(v))
+                        || !(lower.contains(&spec.display_name.to_ascii_lowercase()) || lower.contains(&spec.id))
+                        || ["如何","怎么","比如","为什么","上次"].iter().any(|v|lower.contains(v)) {return FcDispatch::Invalid}
+                } else if !explicitly_requests_delegation(original, request.agent) { return FcDispatch::Invalid; }
                 if (lower.contains("orca")
                     || ["龙娘", "奥卡", "欧卡"]
                         .iter()
@@ -795,7 +801,7 @@ impl JarvisRuntime {
                 }
                 let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
                 let explicitly_named = tools::AGENT_ALIASES.iter().any(|(alias, _)| compact.contains(alias));
-                if !explicitly_named && !self.agent_registry.read().await.is_available(request.agent) {
+                if !custom && !explicitly_named && !self.agent_registry.read().await.is_available(request.agent) {
                     let preferred = self.state.read().await.advanced_settings.external_agents.preferred_agent;
                     if let Some(resolved) = self.resolve_available_agent_with_detect(preferred).await {
                         request.agent = resolved;
@@ -808,8 +814,7 @@ impl JarvisRuntime {
                     || crate::tools::document_delivery_intent(original)
                     || crate::tools::document_delivery_intent(&request.task);
                 let preview = request.task.clone();
-                request.task =
-                    tools::task_with_context(&request.task, &self.state.read().await.recent_qa);
+                if !custom { request.task = tools::task_with_context(&request.task, &self.state.read().await.recent_qa); }
                 match self
                     .dispatch_agent_proposal_fenced(
                         request,

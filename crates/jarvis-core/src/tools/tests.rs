@@ -295,6 +295,7 @@ fn preset_argv_is_closed_and_task_is_exactly_one_value() {
             }
             Agent::Goose => assert_eq!(invocation.args,["run", "--no-session", "--text", task]),
             Agent::Opencode => assert_eq!(invocation.args,["run", task]),
+            Agent::Custom => unreachable!("builtins only"),
             Agent::Openclaw => assert_eq!(invocation.args,["agent", "--agent", "main", "--message", task]),
         }
         for bad in ["--help", " \n--dangerously-bypass", "\0"] {
@@ -1374,4 +1375,33 @@ fn from_path_with_env_expands_vars_uses_extra_dirs_and_ignores_unknown_vars() {
     assert!(!reg_missing.is_available(Agent::Antigravity));
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn custom_cli_l1_frozen_invocation_and_no_shell() {
+    let dir=fixture_dir();
+    let exe=dir.join("sample.exe");
+    std::fs::write(&exe, []).unwrap();
+    let mut cfg=ExternalAgentsConfig::default();
+    cfg.custom_agents.push(CustomAgentSpec{id:"sample".into(),display_name:"测试助手".into(),
+        executable:exe.display().to_string(),args_template:vec!["--prompt".into(),"{task}".into()]});
+    let mut gate=ActionGate::default();
+    let mut req=request(Agent::Custom);
+    req.target=Some("sample".into());
+    req.task="检查 abc & echo test | echo other".into();
+    let id=gate.register(req.clone(),&cfg,&registry(),1).unwrap();
+    assert!(gate.execution(&id).is_none());
+    assert!(gate.pending().unwrap().task_preview.contains("sample.exe"));
+    cfg.custom_agents[0].args_template[0]="--changed".into();
+    gate.resolve(&id,true,2).unwrap();
+    let (actual,_)=gate.execution(&id).unwrap();
+    assert_eq!(actual.args,["--prompt",req.task.as_str()]);
+    assert_eq!(actual.executable,exe.canonicalize().unwrap());
+    assert!(gate.execution(&id).is_none());
+    for bad in ["cmd.exe","powershell.exe","bad.cmd","pwsh.exe"] {
+        let path=dir.join(bad);
+        std::fs::write(&path,[]).unwrap();
+        cfg.custom_agents[0].executable=path.display().to_string();
+        assert!(cfg.validate().is_err());
+    }
 }

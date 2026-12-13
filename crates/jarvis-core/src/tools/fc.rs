@@ -64,10 +64,16 @@ pub fn builtin_tool_specs(
         );
     }
     if settings.external_agents.enabled {
+        let mut names: Vec<String> = Agent::ALL.iter().map(|a|serde_json::to_value(a).unwrap().as_str().unwrap().to_owned()).collect();
+        let mut description=String::from("Custom agents always require L1 approval. ");
+        for spec in &settings.external_agents.custom_agents {
+            names.push(format!("custom:{}",spec.id));
+            description.push_str(&format!("custom:{} = {}. ",spec.id,spec.display_name));
+        }
         add(
             "delegate_external_agent",
-            "Call only when the current user explicitly asks an external helper to act or asks to export or write a file. Never delegate for casual chat, questions about capabilities, examples, or earlier-turn requests. Guided-write mode, Doubao, Orca, Goose, OpenCode, OpenClaw and desktop export require local L1 approval.",
-            json!({"agent":{"type":"string","enum":["codebuddy","doubao","antigravity","codex","orca","goose","opencode","openclaw"]},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
+            &(description + "Call only when the current user explicitly asks an external helper to act or asks to export or write a file. Never delegate for casual chat, questions about capabilities, examples, or earlier-turn requests. Guided-write mode, Doubao, Orca, Goose, OpenCode, OpenClaw and desktop export require local L1 approval."),
+            json!({"agent":{"type":"string","enum":names},"task":{"type":"string","minLength":1,"maxLength":1200},"export_to_desktop":{"type":"boolean"}}),
             json!(["agent", "task"]),
             if settings.external_agents.permission_mode == super::AgentPermissionMode::GuidedWrite { ApprovalLevel::L1 } else { ApprovalLevel::L0 },
         );
@@ -133,7 +139,7 @@ struct QueryArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DelegateArgs {
-    agent: Agent,
+    agent: String,
     task: String,
     #[serde(default)]
     export_to_desktop: bool,
@@ -217,12 +223,20 @@ pub(crate) fn parse_call(call: &ToolCall) -> Option<BuiltinCall> {
             if !safe_data(&a.task, 1200) {
                 return None;
             }
+            let (agent,target)=if let Some(id)=a.agent.strip_prefix("custom:"){
+                super::validate_atom(id).ok()?;
+                (Agent::Custom,Some(id.to_owned()))
+            }else{
+                let agent=serde_json::from_value(Value::String(a.agent)).ok()?;
+                if agent==Agent::Custom{return None}
+                (agent,None)
+            };
             BuiltinCall::Delegate(AgentRequest {
-                agent: a.agent,
+                agent,
                 task: a.task.trim().into(),
                 export_to_desktop: a.export_to_desktop,
                 model: None,
-                target: None,
+                target,
             })
         }
         "launch_musicdl_download" => {

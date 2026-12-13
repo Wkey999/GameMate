@@ -3728,8 +3728,7 @@ impl JarvisRuntime {
         // 锁定本次提问发起时的角色人设，避免抓帧/检索等待期间切人导致「新皮囊写进旧记忆桶」。
         snapshot_for_llm.persona_config = snapshot_before.persona_config.clone();
         snapshot_for_llm.game_status = snapshot_before.game_status.clone();
-        snapshot_for_llm.live_telemetry = live_tel.filter(|t| game_context_requested
-            && now_epoch_ms().saturating_sub(t.timestamp_ms) <= crate::telemetry::TELEMETRY_MAX_AGE_MS);
+        snapshot_for_llm.live_telemetry = live_tel.filter(|t| now_epoch_ms().saturating_sub(t.timestamp_ms) <= crate::telemetry::TELEMETRY_MAX_AGE_MS);
         if attached_image.is_some() {
             snapshot_for_llm.advanced_settings.api = snapshot_before.advanced_settings.api.clone();
         }
@@ -3834,6 +3833,7 @@ impl JarvisRuntime {
                 .iter().map(|item| item.id.clone()).collect::<Vec<_>>()
         };
         // General chat/tool QA only; image, game evidence and dedicated lookup paths retain their prompts.
+        self.refresh_game_context(&mut snapshot_for_llm).await;
         snapshot_for_llm.conversation_revision = conversation_revision;
         let mut fc_fence = fc::FcFence::new(&snapshot_for_llm,initial_speech_gen);
         if !self.fc_fence_valid(&fc_fence).await { return; }
@@ -3844,16 +3844,26 @@ impl JarvisRuntime {
         if resume.is_some() {
             sources.push("本话题 · 对话摘要".into());
         }
-        let fc_specs = if resume.is_none() && attached_image.is_none() && screenshot_bytes.is_none() && rag_clone.is_empty()
-            && web_clone.is_empty() && !game_context_requested && !wuthering_context
+        let mut fc_specs = if resume.is_none()
             && !matches!(snapshot_for_llm.game_status,GameAttachStatus::PausedForPvp {..}) {
             self.round_tool_specs(&snapshot_for_llm.advanced_settings,self.latest_substantive().await.is_some()).await
         } else { Vec::new() };
-        let llm_specs = fc_specs.clone();
+        if resume.is_none() {
+            rig::add_reads(&mut fc_specs,generic_allowed && !private_scene,&snapshot_for_llm.game_status);
+        }
         let generation_for_llm = self.speech_generation.clone();
         let turn_for_llm = speech_turn.clone();
-        let qa_res = tokio::task::spawn_blocking(move || {
-            let _ = memory_store.mark_used(&memory_ids);
+        let _ = tokio::task::spawn_blocking(move || memory_store.mark_used(&memory_ids)).await;
+        let agent_result = rig::run(self,&fc_fence,&speech_turn,&snapshot_for_llm,&api_key,&fc_specs,
+            &q_clone,&history_clone,attached_image.as_deref().or(screenshot_bytes.as_deref()),
+            in_boss_combat,&rag_clone,&web_clone,&mut sources,&mut news_references,|sentence| {
+                if turn_for_llm.claim(&generation_for_llm).is_some() && streaming_tx.send(sentence).is_ok() {
+                    sent_counter.fetch_add(1, Ordering::SeqCst);
+                }
+            }).await;
+        let qa_res = if let Some(result)=agent_result { drop(streaming_tx); result } else {
+            if !self.fc_fence_valid(&fc_fence).await {return}
+            tokio::task::spawn_blocking(move || {
             llm_trace.scope(|| run_qa_with_topic_context(
                 &q_clone,
                 resume.as_deref(),
@@ -3864,7 +3874,7 @@ impl JarvisRuntime {
                 &web_clone,
                 &snapshot_for_llm,
                 &api_key,
-                &llm_specs,
+                &[],
                 &|| turn_for_llm.current(&generation_for_llm).is_none(),
                 |sentence| {
                     if turn_for_llm.claim(&generation_for_llm).is_some() && streaming_tx.send(sentence).is_ok() {
@@ -3875,7 +3885,7 @@ impl JarvisRuntime {
         })
         .await
         .map_err(|_| QaRequestError::Transport)
-        .and_then(|r| r);
+        .and_then(|r| r) };
 
         // The sender claims synchronously before queuing text, so it cannot
         // change this generation after the model returns.

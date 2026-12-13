@@ -387,7 +387,10 @@ impl McpSession for OfficialSession {
                 .map_err(|_| "mcp_call_failed")?;
             match result {
                 rmcp::model::CallToolResponse::Complete(result) => {
-                    serde_json::to_string(&result).map_err(|_| "mcp_result_invalid")
+                    if result.is_error == Some(true) { return Err("mcp_call_failed"); }
+                    rig_rmcp::mcp_result_output(&result)
+                        .map(|output| output.render())
+                        .map_err(|_| "mcp_result_invalid")
                 }
                 _ => Err("mcp_interactive_result_unsupported"),
             }
@@ -507,7 +510,7 @@ fn resolve_stdio_invocation(command: &str, args: Vec<String>, search: &std::ffi:
     }
     Err("mcp_executable_missing")
 }
-fn trusted_file(path: &std::path::Path) -> bool {
+pub(super) fn trusted_file(path: &std::path::Path) -> bool {
     path.is_absolute() && !path.components().any(|c| c == std::path::Component::ParentDir)
         && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !super::media::is_reparse(&m))
         && path.ancestors().skip(1).all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !super::media::is_reparse(&m)))

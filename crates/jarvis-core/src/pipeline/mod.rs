@@ -299,6 +299,7 @@ mod tools;
 mod media;
 mod desktop;
 mod fc;
+mod rig;
 mod mcp;
 
 use qa::*;
@@ -381,6 +382,7 @@ impl JarvisRuntime {
             advanced_settings: persisted.advanced_settings,
             save_summary: None,
             live_telemetry: None,
+            live_game_context: None,
             wiki_entry_count,
             death_count: 0,
             conversation_turns,

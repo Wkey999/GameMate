@@ -7,6 +7,10 @@ license.workspace = true
 # Strict architecture invariant:
 # jarvis-core MUST NOT depend on tauri or any GUI framework.
 [dependencies]
+rig-core = { version = "=0.47.2", default-features = false, features = ["reqwest", "rustls"] }
+rig-agent = { version = "=0.47.2", default-features = false }
+rig-rmcp = "=0.47.2"
+futures = "0.3"
 aho-corasick = "1"
 base64 = "0.23"
 dirs = "7"
@@ -26,6 +30,7 @@ jsonschema = { version = "0.38", default-features = false }
 process-wrap = { version = "11", features = ["tokio1"] }
 
 [dev-dependencies]
+rig-agent = { version = "=0.47.2", default-features = false, features = ["test-utils"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]

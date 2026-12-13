@@ -1,3 +1,7 @@
+#[cfg(all(test, target_env = "msvc"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+unsafe extern "C" {}
+
 use jarvis_core::{CoreCommand, JarvisRuntime, SnapshotStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{

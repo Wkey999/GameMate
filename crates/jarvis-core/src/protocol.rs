@@ -682,6 +682,8 @@ pub struct SnapshotStatus {
     pub save_summary: Option<SaveProgressSummary>,
     #[serde(default)]
     pub live_telemetry: Option<LiveTelemetrySnapshot>,
+    #[serde(skip)]
+    pub live_game_context: Option<String>,
     pub wiki_entry_count: usize,
     pub death_count: u32,
     #[serde(default)]

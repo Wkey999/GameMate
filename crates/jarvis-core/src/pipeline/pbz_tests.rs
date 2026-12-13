@@ -133,6 +133,9 @@ fn pbz_live_fields_require_evidence() {
         main: Some("Weapon_Hun_PoJun".into()),
         shadow: Some("Weapon_ThunderSpear".into()),
     });
+    let chat=f.context(45);
+    assert!(chat.contains("破军") && chat.contains("雷霆枪") && chat.contains("菜单预览不能"));
+    assert!(!f.context(46).contains("破军"));
     assert!(f.slot_answer(45, "main").unwrap().contains("破军"));
     assert!(f.slot_answer(45, "shadow").unwrap().contains("雷霆枪"));
     assert!(f.slot_answer(44, "main").is_none());
@@ -202,4 +205,30 @@ async fn pbz_ocr_interop() {
         eprintln!("{id}: {ans:?} {:?}", start.elapsed());
         assert_eq!(ans.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), names);
     }
+}
+
+#[tokio::test]
+async fn ordinary_chat_has_selected_slots_without_menu_previews() {
+    let rt = JarvisRuntime::new_synthetic();
+    let mut s = rt.state.read().await.clone();
+    s.game_status = GameAttachStatus::Attached {
+        game_id: "phantom_blade_zero".into(),
+        display_name: "影之刃零".into(),
+        save_tier: String::new(),
+    };
+    let mut f = frame(1, 700, 480);
+    f.player.shield = Some([30, 40]);
+    f.gear = Some(Gear {
+        nonce: 42,
+        main: Some("Weapon_Hun_PoJun".into()),
+        shadow: Some("Weapon_ThunderSpear".into()),
+    });
+    s.live_game_context = Some(f.context(42));
+    let prompt = crate::brain::prompt::build_system_prompt(&s, &[], &[], false, "陪我聊聊吧");
+    for fact in ["700/1000", "35/120", "30/40", "48%", "破军", "雷霆枪", "菜单预览不能"] {
+        assert!(prompt.contains(fact), "{fact}");
+    }
+    s.live_game_context = Some(f.context(43));
+    let stale = crate::brain::prompt::build_system_prompt(&s, &[], &[], false, "陪我聊聊吧");
+    assert!(!stale.contains("雷霆枪"));
 }

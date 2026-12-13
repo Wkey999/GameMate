@@ -1,4 +1,10 @@
-export type Agent = 'codebuddy' | 'doubao' | 'antigravity' | 'codex' | 'orca' | 'goose' | 'opencode' | 'openclaw';
+export type Agent = 'codebuddy' | 'doubao' | 'antigravity' | 'codex' | 'orca' | 'goose' | 'opencode' | 'openclaw' | 'custom';
+export interface CustomAgentSpec {
+  id: string;
+  display_name: string;
+  executable: string;
+  args_template: string[];
+}
 export interface ExternalAgentsConfig {
   permission_mode: 'read_only' | 'guided_write';
   enabled: boolean;
@@ -6,14 +12,15 @@ export interface ExternalAgentsConfig {
   codebuddy_model: string;
   doubao_model?: string;
   orca_default_target: string;
+  custom_agents: CustomAgentSpec[];
 }
 export const DEFAULT_EXTERNAL_AGENTS: ExternalAgentsConfig = {
   enabled: true, permission_mode: 'read_only', preferred_agent: 'codebuddy', codebuddy_model: 'hy4flash-free', doubao_model: '',
-  orca_default_target: '龙娘的后端构建',
+  orca_default_target: '龙娘的后端构建', custom_agents: [],
 };
 export const AGENT_NAMES: Record<Agent, string> = {
   codebuddy: 'CodeBuddy / WorkBuddy', doubao: '豆包 CLI', antigravity: 'Antigravity / 反重力', codex: 'Codex', orca: 'Orca',
-  goose: 'Goose / 大鹅', opencode: 'OpenCode', openclaw: 'OpenClaw / 龙虾',
+  custom: '自定义 CLI', goose: 'Goose / 大鹅', opencode: 'OpenCode', openclaw: 'OpenClaw / 龙虾',
 };
 export interface AgentDetection { agent: Agent; available: boolean }
 export type AgentTaskState = 'pending_approval' | 'running' | 'awaiting_callback' | 'succeeded' | 'failed' | 'cancelled' | 'expired';

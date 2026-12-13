@@ -157,6 +157,10 @@ impl Sample {
             _ => "自定义维度",
         }
     }
+    pub(crate) fn context(&self) -> String {
+        format!("我的世界单人 维度 {} 坐标 ({},{},{}) 血量 {}/{} 饥饿值 {} 手持 {} ×{}",
+            self.dimension,self.x,self.y,self.z,self.hp,self.max,self.food,self.item,self.count)
+    }
     pub(crate) fn low(&self) -> bool {
         self.hp > 0.0 && self.hp / self.max <= 0.25
     }

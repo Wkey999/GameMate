@@ -37,6 +37,7 @@ pub enum Agent {
     Goose,
     Opencode,
     Openclaw,
+    Custom,
 }
 impl Agent {
     pub const ALL: [Self; 8] = [Self::Codebuddy, Self::Doubao, Self::Antigravity, Self::Codex, Self::Orca, Self::Goose, Self::Opencode, Self::Openclaw];
@@ -50,6 +51,7 @@ impl Agent {
             Self::Goose => "goose",
             Self::Opencode => "opencode",
             Self::Openclaw => "openclaw",
+            Self::Custom => "custom",
         }
     }
     pub fn display_name(self) -> &'static str {
@@ -62,10 +64,11 @@ impl Agent {
             Self::Goose => "Goose",
             Self::Opencode => "OpenCode",
             Self::Openclaw => "OpenClaw",
+            Self::Custom => "自定义 CLI",
         }
     }
     pub fn approval(self) -> ApprovalLevel {
-        if matches!(self, Self::Doubao | Self::Orca | Self::Goose | Self::Opencode | Self::Openclaw) {
+        if matches!(self, Self::Doubao | Self::Orca | Self::Goose | Self::Opencode | Self::Openclaw | Self::Custom) {
             ApprovalLevel::L1
         } else {
             ApprovalLevel::L0
@@ -80,8 +83,122 @@ pub enum ApprovalLevel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomAgentSpec {
+    pub id: String,
+    pub display_name: String,
+    pub executable: String,
+    pub args_template: Vec<String>,
+}
+impl CustomAgentSpec {
+    fn validate(&self) -> Result<(), &'static str> {
+        let path = Path::new(&self.executable);
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if self.id.is_empty()
+            || self.id.len() > 40
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+            || self.id == "custom"
+            || Agent::ALL.iter().any(|a| {
+                a.executable() == self.id || a.display_name().eq_ignore_ascii_case(&self.id)
+            })
+            || self.display_name.trim().is_empty()
+            || self.display_name.len() > 100
+            || self.display_name.chars().any(char::is_control)
+            || !path.is_absolute()
+            || self.executable.starts_with(['\\', '/'])
+            || self
+                .executable
+                .get(2..)
+                .is_none_or(|tail| tail.contains(':'))
+            || !mcp::trusted_file(path)
+            || self.executable.chars().any(char::is_control)
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            || matches!(
+                stem.as_str(),
+                "cmd"
+                    | "powershell"
+                    | "pwsh"
+                    | "powershell_ise"
+                    | "wscript"
+                    | "cscript"
+                    | "mshta"
+                    | "rundll32"
+                    | "bash"
+                    | "sh"
+                    | "wsl"
+                    | "python"
+                    | "python3"
+                    | "node"
+                    | "conhost"
+                    | "wt"
+                    | "explorer"
+            )
+            || stem.starts_with("python")
+            || stem.starts_with("powershell")
+            || stem.starts_with("pwsh")
+            || matches!(
+                stem.as_str(),
+                "cmdproxy"
+                    | "git-bash"
+                    | "busybox"
+                    | "zsh"
+                    | "dash"
+                    | "ruby"
+                    | "perl"
+                    | "php"
+                    | "deno"
+                    | "bun"
+                    | "msiexec"
+                    | "regsvr32"
+                    | "rundll32"
+                    | "cdb"
+                    | "cmdkey"
+                    | "start"
+            )
+            || self.args_template.len() > 24
+            || self.args_template.iter().filter(|s| *s == "{task}").count() != 1
+            || self.args_template.iter().any(|s| {
+                s != "{task}"
+                    && (matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "-c" | "/c"
+                            | "-e"
+                            | "--eval"
+                            | "-command"
+                            | "-encodedcommand"
+                            | "--command"
+                            | "-exec"
+                            | "--exec"
+                    ) || s.is_empty()
+                        || s.len() > 160
+                        || !s
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || "-_./:=".contains(c)))
+            })
+        {
+            return Err("invalid_custom_agent");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalAgentsConfig {
+    #[serde(default)]
+    pub custom_agents: Vec<CustomAgentSpec>,
     pub permission_mode: AgentPermissionMode,
     pub enabled: bool,
     pub preferred_agent: Agent,
@@ -93,6 +210,7 @@ pub struct ExternalAgentsConfig {
 impl Default for ExternalAgentsConfig {
     fn default() -> Self {
         Self {
+            custom_agents: vec![],
             permission_mode: AgentPermissionMode::ReadOnly,
             enabled: true,
             preferred_agent: Agent::Codebuddy,
@@ -107,6 +225,16 @@ impl Default for ExternalAgentsConfig {
 pub enum AgentPermissionMode { #[default] ReadOnly, GuidedWrite }
 impl ExternalAgentsConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.preferred_agent == Agent::Custom || self.custom_agents.len() > 16 {
+            return Err("invalid_custom_agent");
+        }
+        let mut ids = std::collections::HashSet::new();
+        for spec in &self.custom_agents {
+            spec.validate()?;
+            if !ids.insert(&spec.id) {
+                return Err("duplicate_custom_agent");
+            }
+        }
         validate_atom(&self.codebuddy_model)?;
         if !self.doubao_model.is_empty() {
             validate_atom(&self.doubao_model)?;
@@ -376,6 +504,13 @@ impl ToolRegistry {
             }
         }
         let args: Vec<String> = match request.agent {
+            Agent::Custom => {
+                let spec=cfg.custom_agents.iter().find(|s|Some(&s.id)==request.target.as_ref()).ok_or("unknown_custom_agent")?;
+                if request.model.is_some() || request.task.trim_start().starts_with('/') {return Err("agent_invalid_task")}
+                let executable=std::fs::canonicalize(&spec.executable).map_err(|_|"invalid_custom_agent")?;
+                if !executable.file_name().is_some_and(|n| Some(n)==Path::new(&spec.executable).file_name()) {return Err("invalid_custom_agent")}
+                return Ok(Invocation { executable, args:spec.args_template.iter().map(|a|if a=="{task}" {request.task.clone()} else {a.clone()}).collect() });
+            }
             Agent::Goose => vec!["run".into(), "--no-session".into(), "--text".into(), request.task.clone()],
             Agent::Opencode => vec!["run".into(), request.task.clone()],
             // The official CLI requires a session selector. Pin main explicitly; never deliver externally.
@@ -682,10 +817,12 @@ impl ActionGate {
             published_activity: None,
             permission_mode: cfg.permission_mode,
             task: AgentTask {
-                task_preview: preview.chars().take(240).collect(),
+                task_preview: if request.agent==Agent::Custom {
+                    format!("自定义 CLI · {} · argv {}",invocation.executable.display(),serde_json::to_string(&invocation.args).map_err(|_|"invalid_custom_agent")?)
+                } else {preview.chars().take(240).collect()},
                 export_to_desktop: request.export_to_desktop,
                 output_path: None,
-                target: (request.agent == Agent::Orca).then(|| {
+                target: matches!(request.agent,Agent::Orca|Agent::Custom).then(|| {
                     request
                         .target
                         .clone()

@@ -73,7 +73,22 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
     finally { setBusy(false); }
   };
   const detections = status.agent_detections;
-  const totalAgents = Object.keys(AGENT_NAMES).length;
+  const builtins = (Object.keys(AGENT_NAMES) as Agent[]).filter(agent => agent !== 'custom');
+  const totalAgents = builtins.length;
+  const [cliId, setCliId] = useState('');
+  const [cliName, setCliName] = useState('');
+  const [cliPath, setCliPath] = useState('');
+  const [cliArgs, setCliArgs] = useState('["{task}"]');
+  const addCli = () => {
+    try {
+      const args: unknown = JSON.parse(cliArgs);
+      if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string')
+        || args.filter(arg => arg === '{task}').length !== 1) throw new Error();
+      void save({ custom_agents: [...config.custom_agents, {
+        id: cliId.trim(), display_name: cliName.trim(), executable: cliPath.trim(), args_template: args,
+      }] });
+    } catch { setNotice('参数必须是字符串数组，且包含一个独立的 {task}。'); }
+  };
   const readyAgents = (detections ?? []).filter((d) => d.available);
   const summaryLine = !detections?.length
     ? '正在检测本机帮手…'
@@ -99,7 +114,7 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
       <Button label="重新检测" size="sm" isDisabled={busy} onClick={() => void act({ cmd: 'detect_external_agents' })} />
     </HStack>
     <Selector label="首选帮手" value={config.preferred_agent} isDisabled={busy}
-      options={(Object.keys(AGENT_NAMES) as Agent[]).map((agent) => {
+      options={builtins.map((agent) => {
         const found = detections?.find((item) => item.agent === agent)?.available;
         const suffix = found === undefined ? '' : found ? '（已找到）' : '（未安装）';
         return { value: agent, label: `${AGENT_NAMES[agent]}${suffix}` };
@@ -156,9 +171,25 @@ export function ExternalAgentsCard({ status, onSaveSettings, onCommand }: {
     ) : (
       <Text size="sm" type="supporting">当前模型：跟随 {AGENT_NAMES[config.preferred_agent]} 本机登录配置</Text>
     )}
+    <Collapsible trigger="自定义 CLI · 每次均需审批" defaultIsOpen={false}>
+      <VStack gap={2}>
+        <Text size="sm" type="supporting">仅添加可信的本地程序。任务作为一个参数传入，执行前请核对完整路径和参数。</Text>
+        {config.custom_agents.map(cli => <VStack key={cli.id} gap={1}>
+          <Text size="sm">{cli.display_name} · {cli.id}</Text>
+          <Text size="sm" type="supporting">{cli.executable} {JSON.stringify(cli.args_template)}</Text>
+          <Button label={'移除 ' + cli.display_name} size="sm" isDisabled={busy}
+            onClick={() => void save({ custom_agents: config.custom_agents.filter(c => c.id !== cli.id) })} />
+        </VStack>)}
+        <TextInput label="唯一 ID（小写字母、数字、横线或下划线）" value={cliId} onChange={setCliId} />
+        <TextInput label="调用名称" value={cliName} onChange={setCliName} />
+        <TextInput label="本地 EXE 完整路径" value={cliPath} onChange={setCliPath} />
+        <TextInput label="固定参数（JSON 数组）" value={cliArgs} onChange={setCliArgs} />
+        <Button label="添加 CLI" size="sm" isDisabled={busy || !cliName.trim() || !cliPath.trim() || !cliId.trim()} onClick={addCli} />
+      </VStack>
+    </Collapsible>
     <Collapsible trigger="全部工具状态与高级配置" defaultIsOpen={false}><VStack gap={2}>
       <VStack gap={1}>
-        {(Object.keys(AGENT_NAMES) as Agent[]).map((agent) => {
+        {builtins.map((agent) => {
           const detected = detections?.find((item) => item.agent === agent);
           return <HStack key={agent} justify="between" gap={2}>
             <Text size="sm">{AGENT_NAMES[agent]}</Text>

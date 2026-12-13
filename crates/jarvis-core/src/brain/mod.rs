@@ -132,7 +132,7 @@ pub fn should_use_low_reasoning_effort(base_url: &str, model: &str) -> bool {
 }
 
 #[derive(Default)]
-struct StreamSentenceEmitter {
+pub(crate) struct StreamSentenceEmitter {
     pending: String,
     emitted_count: usize,
     prefix_checked: bool,
@@ -159,6 +159,9 @@ fn consume_sse_lines(pending: &mut Vec<u8>, chunk: &[u8], mut on_line: impl FnMu
 }
 
 impl StreamSentenceEmitter {
+    pub(crate) fn for_status(status: &SnapshotStatus) -> Self {
+        Self { fast_first_sentence: fish_short_first_sentence(&status.advanced_settings.api,&status.persona_config), ..Default::default() }
+    }
     fn strip_refused_prefix_if_ready(&mut self) -> bool {
         const REFUSED_TAG: &str = "[REFUSED]";
         let ws_len = self.pending.len() - self.pending.trim_start().len();
@@ -186,7 +189,7 @@ impl StreamSentenceEmitter {
         true
     }
 
-    fn push_delta(&mut self, delta: &str, emit: &mut dyn FnMut(String)) {
+    pub(crate) fn push_delta(&mut self, delta: &str, emit: &mut dyn FnMut(String)) {
         if delta.is_empty() {
             return;
         }
@@ -231,7 +234,7 @@ impl StreamSentenceEmitter {
         }
     }
 
-    fn finish(&mut self, emit: &mut dyn FnMut(String)) {
+    pub(crate) fn finish(&mut self, emit: &mut dyn FnMut(String)) {
         if !self.prefix_checked {
             let trimmed = self.pending.trim_start();
             if let Some(rest) = trimmed.strip_prefix("[REFUSED]") {
@@ -749,7 +752,7 @@ pub(crate) fn answer_preparation_question(
     Ok(answer.chars().take(4000).collect())
 }
 
-fn resolve_combat_and_max_tokens(
+pub(crate) fn resolve_combat_and_max_tokens(
     model: &str,
     low_reasoning: bool,
     in_boss_combat: bool,

@@ -69,6 +69,22 @@ impl Frame {
             })
             .collect()
     }
+    fn context(&self, nonce: u64) -> String {
+        let p = &self.player;
+        let mut text = format!("影之刃零 区域 {} 血量 {}/{}。菜单预览不能作为当前装备证据。",
+            self.level.as_deref().and_then(names::area).unwrap_or("未知"),p.hp,p.max);
+        for (label, pair) in [("杀气",p.shachi),("护盾",p.shield)] {
+            if let Some([v,m])=pair { text.push_str(&format!("{label} {v}/{m}。")); }
+        }
+        for boss in &self.bosses {
+            let name = boss.label.as_deref().filter(|_| self.rows().is_some()).unwrap_or("未知");
+            text.push_str(&format!("可见首领 {name} {}%。",boss.pct()));
+        }
+        for slot in ["main","shadow"] {
+            if let Some(s)=self.slot_answer(nonce,slot) {text.push_str(&s);}
+        }
+        text
+    }
     fn slot_answer(&self, nonce: u64, slot: &str) -> Option<String> {
         let g = self.gear.as_ref().filter(|g| g.nonce == nonce)?;
         // A colloquial "这什么枪" may refer to a menu preview or another
@@ -569,6 +585,24 @@ fn exchange(session: &str, now: u64, send: bool, gear: Option<u64>) -> Option<Fr
 impl JarvisRuntime {
     // Piggyback a one-shot request on the existing foreground worker. No new
     // game thread timer, slot polling, or cached cross-question equipment.
+    pub(super) async fn pbz_context(&self, pid:u32) -> Option<String> {
+        let nonce=now_epoch_ms();
+        {
+            let mut tracker=self.pbz.lock().await;
+            let frame=tracker.current(pid,nonce)?;
+            if frame.bridge!=Some(2) || !foreground(pid) { return Some(frame.context(nonce)); }
+            tracker.gear_request=Some(nonce);
+        }
+        for i in 0..20 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let tracker=self.pbz.lock().await;
+            let frame=tracker.current(pid,now_epoch_ms())?;
+            if i==19 || frame.gear.as_ref().is_some_and(|g|g.nonce==nonce) {
+                return foreground(pid).then(||frame.context(nonce));
+            }
+        }
+        None
+    }
     pub(super) async fn pbz_slot(&self, pid: u32, q: &str) -> Option<String> {
         let slot = slot_query(q)?;
         let nonce = now_epoch_ms();
