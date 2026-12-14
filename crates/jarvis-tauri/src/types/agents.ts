@@ -30,7 +30,7 @@ export interface AgentTask {
   id: string; agent: Agent; approval: 'l0' | 'l1'; state: AgentTaskState;
   created_at_ms: number; deadline_ms: number; summary: string | null; error: string | null; announced: boolean;
 }
-export interface PendingToolApproval { kind?: 'musicdl_install' | 'musicdl' | 'desktop_save' | 'mcp_tool' | 'minecraft_shader' | null; markdown_preview?: string | null; export_to_desktop?: boolean; task_id: string; agent: Agent; expires_at_ms: number; task_preview: string; target: string | null }
+export interface PendingToolApproval { kind?: 'save_backup' | 'musicdl_install' | 'musicdl' | 'desktop_save' | 'mcp_tool' | 'minecraft_shader' | null; markdown_preview?: string | null; export_to_desktop?: boolean; task_id: string; agent: Agent; expires_at_ms: number; task_preview: string; target: string | null }
 export type AgentCommand =
   | { cmd: 'detect_external_agents' }
   | { cmd: 'dispatch_external_agent'; payload: { agent: Agent; task: string; export_to_desktop?: boolean; model?: string; target?: string } }

@@ -193,13 +193,14 @@ impl JarvisRuntime {
         self.push_system_activity(SystemActivityKind::Mcp, answer.lines().next().unwrap_or_default().chars().take(180).collect(), Some(crate::tools::truncate_utf8(&detail, MCP_ACTIVITY_DETAIL_LIMIT).to_owned()), None).await;
     }
     pub(super) async fn expire_mcp_approval(&self) {
-        let identity = self
-            .current_mcp_fence()
-            .await
-            .approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst));
+        let fence = self.current_mcp_fence().await;
+        let identity = fence.approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst));
         let changed = {
             let mut gate = self.agent_gate.lock().await;
-            if gate.shader_pending.as_ref().is_some_and(|(p, _, f)| now_epoch_ms() >= p.expires_at_ms || *f != identity) {
+            if gate.vault.as_ref().is_some_and(|(p, _, epoch, scope)| now_epoch_ms() >= p.expires_at_ms || *epoch != self.vault_epoch.load(Ordering::SeqCst) || *scope != fence.approval_identity(0)) {
+                gate.vault = None;
+                true
+            } else if gate.shader_pending.as_ref().is_some_and(|(p, _, f)| now_epoch_ms() >= p.expires_at_ms || *f != identity) {
                 gate.shader_pending = None;
                 true
             } else if gate.mcp_pending.as_ref().is_some_and(|(p, c, f)| {

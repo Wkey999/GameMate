@@ -350,6 +350,7 @@ impl JarvisRuntime {
             }
             return Ok(());
         }
+        if id.starts_with("vault-") { return self.resolve_backup(id, accept).await; }
         if id.starts_with("shader-") { return self.resolve_shader(id, accept).await; }
         if id.starts_with("mcp-tool-") { return self.resolve_mcp_approval(id, accept).await; }
         if id.starts_with("plugin-") {
@@ -521,8 +522,18 @@ impl JarvisRuntime {
         reg.resolve_available_agent(preferred)
     }
     pub(super) async fn handle_agent_utterance(&self, text: &str) -> bool {
+        if self.backup_utterance(text).await { return true; }
         let pending = self.agent_gate.lock().await.pending();
         let reply: String = if let (Some(pending), Some(accept)) = (pending, approval_answer(text)) {
+            if pending.kind.as_deref() == Some("save_backup") {
+                if accept && !matches!(text.trim().trim_end_matches(['。','！','!']), "确认执行"|"同意执行") {
+                    self.queue_desktop_notice("尚未备份，请明确说确认执行或取消。".into(), Some(pending.task_id));
+                } else {
+                    let _ = self.resolve_tool_approval(&pending.task_id, accept).await;
+                }
+                self.reset_to_listening().await;
+                return true;
+            }
             if pending.kind.as_deref()==Some("minecraft_shader") && accept
                 && !matches!(text.trim().trim_end_matches(['。','！','!', '，', ',']),"确认执行"|"同意执行") {
                 self.queue_agent_notice("光影包尚未下载，请明确说「确认执行」或「取消」。".into(),None).await;

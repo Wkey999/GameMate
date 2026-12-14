@@ -777,8 +777,8 @@ export function ControlDeck({
         ) : null}
 
         {status.pending_tool_approval && (
-          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'minecraft_shader' ? '安装 Minecraft 光影包' : status.pending_tool_approval.kind === 'mcp_tool' ? 'MCP 工具等待确认' : status.pending_tool_approval.kind === 'musicdl_install' ? '安装 musicdl' : status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认' : 'Agent 委派等待确认'}
-            description={!remaining ? '本次授权已过期，若仍需执行，请重新发起请求。' : status.pending_tool_approval.kind === 'minecraft_shader' ? `${status.pending_tool_approval.task_preview}。确认后下载一次，不覆盖已有文件。` : status.pending_tool_approval.kind === 'mcp_tool' ? `${status.pending_tool_approval.task_preview}。确认后调用一次；可以说「确认执行」或「取消」。` : status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl_install' ? '允许后会在后台运行 Python pip 安装。完成后可在系统动态查看结果。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件，不覆盖已有文件；' : ''}可以说「确认执行」或「取消」。`}
+          <Banner status="warning" container="section" title={status.pending_tool_approval.kind === 'save_backup' ? '确认本地存档备份' : status.pending_tool_approval.kind === 'minecraft_shader' ? '安装 Minecraft 光影包' : status.pending_tool_approval.kind === 'mcp_tool' ? 'MCP 工具等待确认' : status.pending_tool_approval.kind === 'musicdl_install' ? '安装 musicdl' : status.pending_tool_approval.kind === 'musicdl' ? 'musicdl 终端等待确认' : status.pending_tool_approval.export_to_desktop ? '桌面 Markdown 导出等待确认' : 'Agent 委派等待确认'}
+            description={!remaining ? '本次授权已过期，若仍需执行，请重新发起请求。' : status.pending_tool_approval.kind === 'save_backup' ? status.pending_tool_approval.task_preview : status.pending_tool_approval.kind === 'minecraft_shader' ? `${status.pending_tool_approval.task_preview}。确认后下载一次，不覆盖已有文件。` : status.pending_tool_approval.kind === 'mcp_tool' ? `${status.pending_tool_approval.task_preview}。确认后调用一次；可以说「确认执行」或「取消」。` : status.pending_tool_approval.kind === 'desktop_save' ? '保存以下已有回答为桌面 Markdown，不生成新内容；确认后创建新文件，不覆盖。可以说「确认执行」或「取消」。' : status.pending_tool_approval.kind === 'musicdl_install' ? '允许后会在后台运行 Python pip 安装。完成后可在系统动态查看结果。' : status.pending_tool_approval.kind === 'musicdl' ? `下载关键词：${status.pending_tool_approval.task_preview}。确认后打开本机终端，由你自行选曲，仅使用有权内容。可以说「确认执行」或「取消」。` : `交给 ${status.pending_tool_approval.target ?? status.pending_tool_approval.agent}：${status.pending_tool_approval.task_preview}。${status.pending_tool_approval.export_to_desktop ? '成功后由 GameMate 在系统桌面创建新 Markdown 文件，不覆盖已有文件；' : ''}可以说「确认执行」或「取消」。`}
             collapsible={false}
             endContent={<HStack gap={2}>
               <Text size="sm">{expiry && new Date(expiry).toLocaleTimeString()} · {remaining ? `剩余 ${remaining} 秒` : '已过期'}</Text>
@@ -1472,6 +1472,8 @@ export function ControlDeck({
           activeGameId={attachedGame?.game_id ?? null}
           isPvpPaused={typeof status.game_status === 'object' && 'paused_for_pvp' in status.game_status}
           pack={status.minecraft_pack}
+          backupSource={status.advanced_settings.save_backup_source}
+          onBackupSource={(path) => onSaveSettings({ ...status.advanced_settings, save_backup_source: path }, null, null, null)}
           instance={status.advanced_settings.minecraft_instance_dir}
           onInstance={(path) => onSaveSettings({ ...status.advanced_settings, minecraft_instance_dir: path }, null, null, null)}
           launcherPath={status.advanced_settings.save.elden_ring_mod_launcher_path}

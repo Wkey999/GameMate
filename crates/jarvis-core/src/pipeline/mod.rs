@@ -134,6 +134,10 @@ pub struct JarvisRuntime {
     mcp: Arc<crate::tools::mcp::McpManager>,
     modpack_scan: Arc<Mutex<()>>,
     shader_topic: Arc<std::sync::Mutex<Option<modpack::ShaderTopic>>>,
+    vault_epoch: Arc<AtomicU64>,
+    #[cfg(test)]
+    vault_fixture: Option<std::path::PathBuf>,
+    vault_busy: Arc<AtomicBool>,
     mcp_interrupt_epoch: Arc<AtomicU64>,
     agent_registry: Arc<RwLock<crate::tools::ToolRegistry>>,
     agent_executor: Arc<dyn crate::tools::ToolExecutor>,
@@ -304,6 +308,7 @@ mod desktop;
 mod fc;
 mod rig;
 mod mcp;
+mod save_vault;
 mod modpack;
 
 use qa::*;
@@ -474,6 +479,10 @@ impl JarvisRuntime {
             mcp,
             modpack_scan: Arc::new(Mutex::new(())),
             shader_topic: Default::default(),
+            vault_epoch: Default::default(),
+            #[cfg(test)]
+            vault_fixture: None,
+            vault_busy: Default::default(),
             mcp_interrupt_epoch: Arc::new(AtomicU64::new(0)),
             agent_registry: Arc::new(RwLock::new(crate::tools::ToolRegistry::default())),
             agent_executor: Arc::new(crate::tools::NativeExecutor),
@@ -681,6 +690,14 @@ impl JarvisRuntime {
                 self.dispatch_external_agent(request).await?;
                 self.state.read().await.clone()
             }
+            CoreCommand::RequestSaveBackup => {
+                self.request_backup().await?;
+                self.state.read().await.clone()
+            }
+            CoreCommand::OpenSaveBackups => {
+                crate::tools::save_vault::open()?;
+                self.state.read().await.clone()
+            }
             CoreCommand::ResolveToolApproval { task_id, accept } => {
                 self.resolve_tool_approval(&task_id, accept).await?;
                 self.state.read().await.clone()
@@ -883,7 +900,14 @@ impl JarvisRuntime {
                 let mut guard = self.state.write().await;
                 settings.player_preferences = guard.advanced_settings.player_preferences.clone();
                 let keys = [new_api_key, new_deepseek_api_key, new_tts_api_key, new_asr_api_key];
+                let vault_changed = guard.advanced_settings.save_backup_source != settings.save_backup_source;
+                if vault_changed {
+                    if let Some(path) = &settings.save_backup_source {
+                        crate::tools::save_vault::validate(path.as_ref(), &crate::tools::save_vault::root()?)?;
+                    }
+                }
                 commit_settings(&guard, &mut settings, keys.each_ref().map(|k| k.as_deref().filter(|v| !v.trim().is_empty())), None)?;
+                if vault_changed { self.vault_epoch.fetch_add(1, Ordering::SeqCst); }
                 let mcp_changed = self.mcp.configure(settings.mcp.clone());
                 settings.mcp = settings.mcp.redacted();
                 let old_mode = &guard.advanced_settings.api.asr_mode;
@@ -918,6 +942,11 @@ impl JarvisRuntime {
                 guard.prewarm_total_count = total;
                 guard.env_health = compute_environment_health(&guard);
                 self.emit_diagnostics(&guard);
+                if vault_changed {
+                    drop(guard);
+                    self.expire_mcp_approval().await;
+                    guard = self.state.write().await;
+                }
                 if mcp_changed {
                     drop(guard);
                     self.agent_gate.lock().await.invalidate_mcp();
@@ -1562,6 +1591,7 @@ impl JarvisRuntime {
     }
 
     async fn interrupt_from_hotkey(&self) {
+        self.vault_epoch.fetch_add(1, Ordering::SeqCst);
         let voice_owned = self.qa_in_flight.load(Ordering::Acquire)
             || self.mic_flags.suppress_auto_vad.load(Ordering::Acquire);
         // Cancel the model and speech before any asynchronous lock acquisition.

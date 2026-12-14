@@ -637,6 +637,8 @@ impl Default for SaveIntegrationConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdvancedSettings {
     #[serde(default)]
+    pub save_backup_source: Option<String>,
+    #[serde(default)]
     pub minecraft_instance_dir: Option<String>,
     #[serde(default)]
     pub mcp: crate::tools::mcp::McpConfig,
@@ -661,6 +663,7 @@ fn default_auto_memory_enabled() -> bool {
 impl Default for AdvancedSettings {
     fn default() -> Self {
         Self {
+            save_backup_source: None,
             minecraft_instance_dir: None,
             mcp: crate::tools::mcp::McpConfig::default(),
             api: ApiProviderConfig::default(),
@@ -933,6 +936,8 @@ pub enum CoreCommand {
     InstallDesktopPlugin { plugin_id: String },
     DetectExternalAgents,
     DispatchExternalAgent(crate::tools::AgentRequest),
+    RequestSaveBackup,
+    OpenSaveBackups,
     ResolveToolApproval { task_id: String, accept: bool },
     CancelAgentTask { task_id: String },
     ListAgentTasks,

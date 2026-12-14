@@ -179,6 +179,7 @@ export interface MinecraftPack {
 }
 
 export interface AdvancedSettings {
+  save_backup_source?: string | null;
   minecraft_instance_dir?: string | null;
   mcp?: import('./mcp').McpConfig;
   media_control?: import('./media').MediaControlConfig;
@@ -449,6 +450,7 @@ export interface SnapshotStatus {
 }
 
 export type CoreCommand =
+  | { cmd: 'request_save_backup' | 'open_save_backups' }
   | AgentCommand
   | import('./mcp').McpCommand
   | import('./media').MediaCommand

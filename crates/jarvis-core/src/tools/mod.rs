@@ -2,6 +2,7 @@
 mod process;
 mod output;
 pub(crate) use output::{redact_output, validate_saved_output};
+pub(crate) mod save_vault;
 pub mod desktop_plugins;
 pub mod fc;
 pub mod mcp;
@@ -676,6 +677,7 @@ impl Entry {
 /// Callers hold one mutex across every decision. UI and voice use the same transition.
 #[derive(Default)]
 pub struct ActionGate {
+    pub(crate) vault: Option<(PendingToolApproval, save_vault::Plan, u64, String)>,
     pub(crate) shader_pending: Option<(PendingToolApproval, crate::minecraft::shader::Proposal, String)>,
     pub(crate) mcp_pending: Option<(PendingToolApproval, mcp::McpCandidate, String)>,
     entries: Vec<Entry>,
@@ -929,6 +931,7 @@ impl ActionGate {
         Ok(id)
     }
     pub fn pending(&self) -> Option<PendingToolApproval> {
+        if let Some((p,..)) = &self.vault { return Some(p.clone()); }
         if let Some((p,_,_)) = &self.shader_pending { return Some(p.clone()); }
         if let Some((p,_,_)) = &self.mcp_pending { return Some(p.clone()); }
         if let Some(pending) = &self.desktop_pending { return Some(pending.approval.clone()); }
@@ -960,6 +963,7 @@ impl ActionGate {
         }).collect()
     }
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {
+        if self.vault.as_ref().is_some_and(|(p,..)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
@@ -972,6 +976,7 @@ impl ActionGate {
     }
     pub fn expire(&mut self, now: u64) -> bool {
         let mut changed = false;
+        if self.vault.as_ref().is_some_and(|(p,..)| now >= p.expires_at_ms) { self.vault = None; changed = true; }
         if self.shader_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.shader_pending = None; changed = true; }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.mcp_pending = None; changed = true; }
         if self.desktop_pending.as_ref().is_some_and(|p| now >= p.approval.expires_at_ms) {
@@ -1034,6 +1039,7 @@ impl ActionGate {
         Ok(accept)
     }
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
+        if self.vault.as_ref().is_some_and(|(p,..)| p.task_id == id) { self.vault = None; return Ok(()); }
         if self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.shader_pending = None; return Ok(()); }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.mcp_pending = None; return Ok(()); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
