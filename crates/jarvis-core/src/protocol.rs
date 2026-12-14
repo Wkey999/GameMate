@@ -1045,6 +1045,7 @@ pub enum CoreCommand {
     ProbeLocalAsr,
     StartMicCheck { request_id: String },
     CancelMicCheck { request_id: String },
+    ToggleMinecraftMod { file_name: String, enable: bool },
     GetSnapshotStatus,
 }
 

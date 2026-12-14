@@ -30,9 +30,30 @@ final class Bridge {
         return true;
     }
 
+    private static String clampStr(String s, int maxChars) {
+        if (s == null || s.isEmpty()) return "";
+        String cleaned = s.replaceAll("[\\p{Cntrl}]", "");
+        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars);
+    }
+
     static void sample(String version, double x, double y, double z, float hp, float max,
                        int food, String dimension, long time, String item, int count) {
-        final long at=System.currentTimeMillis();
+        sampleV2(version, x, y, z, hp, max, food, dimension, time, item, count,
+            "", "", "", null, null, null, "", "", null);
+    }
+
+    static void sampleV2(String version, double x, double y, double z, float hp, float max,
+                         int food, String dimension, long time, String item, int count,
+                         String biome, String targetKind, String targetName,
+                         Float targetHp, Float targetMaxHp, Integer xpLevel,
+                         String weather, String offhand, Integer armor) {
+        final long at = System.currentTimeMillis();
+        final String safeItem = clampStr(item, 48);
+        final String safeBiome = clampStr(biome, 128);
+        final String safeKind = ("block".equals(targetKind) || "entity".equals(targetKind)) ? targetKind : "";
+        final String safeTarget = clampStr(targetName, 64);
+        final String safeWeather = ("clear".equals(weather) || "rain".equals(weather) || "thunder".equals(weather)) ? weather : "";
+        final String safeOffhand = clampStr(offhand, 48);
         writer.execute(() -> {
             JsonObject o = new JsonObject();
             o.addProperty("version", version);
@@ -43,10 +64,19 @@ final class Bridge {
             o.addProperty("hp", hp);
             o.addProperty("max", max);
             o.addProperty("food", food);
-            o.addProperty("dimension", dimension);
-            o.addProperty("time", Math.floorMod(time,24000L));
-            o.addProperty("item", item.length() <= 48 ? item : "");
+            o.addProperty("dimension", clampStr(dimension, 128));
+            o.addProperty("time", Math.floorMod(time, 24000L));
+            o.addProperty("item", safeItem);
             o.addProperty("count", count);
+            if (!safeBiome.isEmpty()) o.addProperty("biome", safeBiome);
+            if (!safeKind.isEmpty()) o.addProperty("target_kind", safeKind);
+            if (!safeTarget.isEmpty()) o.addProperty("target_name", safeTarget);
+            if (targetHp != null) o.addProperty("target_hp", targetHp);
+            if (targetMaxHp != null) o.addProperty("target_max_hp", targetMaxHp);
+            if (xpLevel != null) o.addProperty("xp_level", xpLevel);
+            if (!safeWeather.isEmpty()) o.addProperty("weather", safeWeather);
+            if (!safeOffhand.isEmpty()) o.addProperty("offhand", safeOffhand);
+            if (armor != null) o.addProperty("armor", armor);
             publish(o);
         });
     }

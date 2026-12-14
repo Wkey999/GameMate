@@ -9,6 +9,7 @@ import {
   HStack,
   ProgressBar,
   Text,
+  TextInput,
   VStack,
 } from '@astryxdesign/core';
 import { OfflineGameBinding } from './OfflineGameBinding';
@@ -21,6 +22,7 @@ import {
   openModEngineDownload,
   selectEldenRingModLauncher,
   subscribeCompanionInstall,
+  toggleMinecraftMod,
   type CompanionInstallProgress,
 } from '../services/coreBridge';
 import type { EnvironmentHealthReport, MinecraftPack } from '../types/protocol';
@@ -91,6 +93,29 @@ export function GameLauncherDialog({
   }, [isDesktop]);
 
   const [choosing, setChoosing] = useState(false);
+  const [mcManageOpen, setMcManageOpen] = useState(false);
+  const [modFilter, setModFilter] = useState('');
+  const [showAllMods, setShowAllMods] = useState(false);
+  const [togglingMod, setTogglingMod] = useState<string | null>(null);
+
+  async function handleToggleMod(fileName: string, enable: boolean) {
+    setTogglingMod(fileName);
+    setNotice(null);
+    try {
+      await toggleMinecraftMod(fileName, enable);
+      setNotice({
+        error: false,
+        text: `${enable ? '已恢复启用' : '已停用'} ${fileName}（重启游戏生效）。`,
+      });
+    } catch (e) {
+      setNotice({
+        error: true,
+        text: typeof e === 'string' ? e : '切换 Mod 状态失败。',
+      });
+    } finally {
+      setTogglingMod(null);
+    }
+  }
   async function changeInstance(clear: boolean) {
     setChoosing(true);
     try {
@@ -197,8 +222,113 @@ export function GameLauncherDialog({
                 <HStack gap={2} wrap="wrap">
                   <Button label="选择实例目录" size="sm" isDisabled={!isDesktop || choosing || isPvpPaused} clickAction={() => changeInstance(false)} />
                   <Button label="恢复自动识别" size="sm" variant="ghost" isDisabled={!instance || !isDesktop || choosing || isPvpPaused} clickAction={() => changeInstance(true)} />
+                  {pack?.directory && (
+                    <button
+                      type="button"
+                      className="gm-manual-toggle"
+                      aria-expanded={mcManageOpen}
+                      onClick={() => setMcManageOpen((prev) => !prev)}
+                    >
+                      {mcManageOpen ? '收起 Mod 与实况管理' : 'Mod 与实况管理'}
+                    </button>
+                  )}
                 </HStack>
-                <Text size="xsm" color="secondary">这包下一步干嘛 · 帮我看下 MC 怎么崩了 · 帮我装个轻量光影</Text>
+                <Text size="xsm" color="secondary">这包下一步干嘛 · 帮我看下 MC 怎么崩了 · 帮我装个轻量光影 · 帮我装小地图</Text>
+                {mcManageOpen && pack?.directory && (() => {
+                  const entries = pack.mods_entries ?? [];
+                  const enabledCount = entries.filter((m) => m.enabled).length;
+                  const disabledCount = entries.filter((m) => !m.enabled).length;
+                  const bridgeReady = entries.some(
+                    (m) => m.enabled && m.file_name.toLowerCase().startsWith('gamemate-local-'),
+                  );
+                  const suspected = entries.filter((m) => m.suspected_crash);
+                  const missingEngine =
+                    pack.engine.includes('未检测到')
+                    || (!pack.engine.includes('iris')
+                      && !pack.engine.includes('oculus')
+                      && !pack.engine.includes('optifine'));
+                  const needle = modFilter.trim().toLowerCase();
+                  const filtered = needle
+                    ? entries.filter((m) => m.file_name.toLowerCase().includes(needle))
+                    : entries;
+                  const visible = showAllMods ? filtered : filtered.slice(0, 30);
+                  return (
+                    <VStack gap={1.5} paddingBlockStart={1}>
+                      <Divider />
+                      <HStack gap={2} wrap="wrap" align="center">
+                        <Badge label={`已启用 ${enabledCount}`} variant="success" />
+                        {disabledCount > 0 && <Badge label={`已停用 ${disabledCount}`} variant="neutral" />}
+                        <Badge
+                          label={bridgeReady ? '实况 Bridge 已就绪' : '未装实况 Bridge'}
+                          variant={bridgeReady ? 'info' : 'neutral'}
+                        />
+                      </HStack>
+                      {missingEngine && (
+                        <Text size="xsm" color="secondary">
+                          未检测到光影引擎：可语音说「帮我装 Oculus / Iris」自动下载对应版本。
+                        </Text>
+                      )}
+                      {suspected.map((s) => (
+                        <VStack key={`sus-${s.file_name}`} gap={1}>
+                          <Banner
+                            status="warning"
+                            title={`疑似崩溃关联 Mod：${s.file_name}`}
+                          />
+                          {s.enabled && (
+                            <HStack gap={2}>
+                              <Button
+                                label="停用 Mod"
+                                size="sm"
+                                isDisabled={!isDesktop || isPvpPaused || togglingMod === s.file_name}
+                                clickAction={() => handleToggleMod(s.file_name, false)}
+                              />
+                            </HStack>
+                          )}
+                        </VStack>
+                      ))}
+                      {entries.length > 0 && (
+                        <>
+                          <TextInput
+                            label="筛选 Mod"
+                            value={modFilter}
+                            placeholder="输入文件名关键字…"
+                            changeAction={(v) => setModFilter(v)}
+                          />
+                          <VStack gap={1}>
+                            {visible.map((m) => (
+                              <HStack key={m.file_name} justify="between" align="center" gap={2} wrap="wrap">
+                                <Text size="xsm" wordBreak="break-all" style={{ flex: 1, minWidth: 0 }}>
+                                  {m.file_name} · {Math.max(1, Math.round(m.size_bytes / 1024))} KB
+                                </Text>
+                                <HStack gap={1} align="center">
+                                  <Badge
+                                    label={m.enabled ? '启用' : '已停用'}
+                                    variant={m.suspected_crash ? 'warning' : m.enabled ? 'success' : 'neutral'}
+                                  />
+                                  <Button
+                                    label={m.enabled ? '停用' : '恢复启用'}
+                                    size="sm"
+                                    variant="ghost"
+                                    isDisabled={!isDesktop || isPvpPaused || togglingMod === m.file_name}
+                                    clickAction={() => handleToggleMod(m.file_name, !m.enabled)}
+                                  />
+                                </HStack>
+                              </HStack>
+                            ))}
+                            {filtered.length > 30 && (
+                              <Button
+                                label={showAllMods ? '收起列表' : `展开全部（共 ${filtered.length} 个）`}
+                                size="sm"
+                                variant="ghost"
+                                clickAction={() => setShowAllMods((prev) => !prev)}
+                              />
+                            )}
+                          </VStack>
+                        </>
+                      )}
+                    </VStack>
+                  );
+                })()}
               </VStack>
             )}
             isActive={activeGameId === game.matchGameId}

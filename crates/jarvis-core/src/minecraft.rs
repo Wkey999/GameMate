@@ -1,5 +1,6 @@
 //! Read a single private-world sample for the Java window under consideration.
 pub(crate) mod modpack;
+pub(crate) mod mods;
 mod running;
 pub(crate) mod shader;
 use std::io::Read;
@@ -20,6 +21,36 @@ pub(crate) struct Sample {
     time: u16,
     item: String,
     count: u32,
+    #[serde(default)]
+    biome: String,
+    #[serde(default)]
+    target_kind: String,
+    #[serde(default)]
+    target_name: String,
+    #[serde(default)]
+    target_hp: Option<f32>,
+    #[serde(default)]
+    target_max_hp: Option<f32>,
+    #[serde(default)]
+    xp_level: Option<u32>,
+    #[serde(default)]
+    weather: String,
+    #[serde(default)]
+    offhand: String,
+    #[serde(default)]
+    armor: Option<u8>,
+}
+
+const MAX_SAMPLE_BYTES: usize = 4096;
+
+fn valid_mc_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 16
+        && v.contains('.')
+        && !v.starts_with('.')
+        && !v.ends_with('.')
+        && !v.contains("..")
+        && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
 pub(crate) fn read(pid: u32) -> Option<Sample> {
@@ -28,7 +59,7 @@ pub(crate) fn read(pid: u32) -> Option<Sample> {
         .join(format!("{pid}.json"));
     let meta = std::fs::symlink_metadata(&path).ok()?;
     if !meta.is_file()
-        || meta.len() > 2048
+        || meta.len() > MAX_SAMPLE_BYTES as u64
         || meta.modified().ok()?.elapsed().ok()?.as_millis() > 3500
     {
         return None;
@@ -36,7 +67,7 @@ pub(crate) fn read(pid: u32) -> Option<Sample> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(2049)
+        .take((MAX_SAMPLE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
     let now = SystemTime::now()
@@ -47,15 +78,18 @@ pub(crate) fn read(pid: u32) -> Option<Sample> {
 }
 
 fn decode(bytes: &[u8], pid: u32, now: u64) -> Option<Sample> {
-    if bytes.len() > 2048 {
+    if bytes.len() > MAX_SAMPLE_BYTES {
         return None;
     }
     let s: Sample = serde_json::from_slice(bytes).ok()?;
+    let safe_str = |v: &str, max_chars: usize| {
+        v.chars().count() <= max_chars && !v.chars().any(char::is_control)
+    };
     (pid > 0
         && s.pid == pid
         && s.at <= now
         && now - s.at <= 3500
-        && matches!(s.version.as_str(), "1.15.2" | "1.20.1" | "1.21.10")
+        && valid_mc_version(&s.version)
         && s.food <= 20
         && s.time < 24000
         && (0.0..=s.max).contains(&s.hp)
@@ -66,8 +100,13 @@ fn decode(bytes: &[u8], pid: u32, now: u64) -> Option<Sample> {
             .iter()
             .all(|v| v.unsigned_abs() <= 30_000_000)
         && s.dimension.len() <= 128
-        && s.item.chars().count() <= 48
-        && !s.item.chars().any(char::is_control))
+        && safe_str(&s.item, 48)
+        && safe_str(&s.biome, 128)
+        && matches!(s.target_kind.as_str(), "" | "block" | "entity")
+        && safe_str(&s.target_name, 64)
+        && matches!(s.weather.as_str(), "" | "clear" | "rain" | "thunder")
+        && safe_str(&s.offhand, 48)
+        && s.armor.is_none_or(|a| a <= 100))
     .then_some(s)
 }
 
@@ -148,7 +187,50 @@ pub(crate) fn interested(q: &str) -> bool {
             | "主世界坐标"
             | "对应的主世界坐标"
             | "地狱坐标"
+            | "我在什么群系"
+            | "我在哪个群系"
+            | "当前群系"
+            | "什么生物群系"
+            | "群系"
+            | "我眼前这是什么方块"
+            | "我眼前这是什么怪"
+            | "我眼前这是什么"
+            | "眼前这是什么方块"
+            | "眼前这是什么怪"
+            | "眼前这是什么"
+            | "眼前是什么方块"
+            | "眼前是什么怪"
+            | "眼前是什么"
+            | "准星是什么"
+            | "天气怎么样"
+            | "什么天气"
+            | "在下雨吗"
+            | "打雷了吗"
+            | "我现在多少级经验"
+            | "我多少级经验"
+            | "我多少级"
+            | "经验等级"
+            | "我护甲多少"
+            | "我多少护甲"
+            | "护甲多少"
+            | "护甲值"
+            | "副手是什么"
+            | "我副手是什么"
+            | "我副手拿的是什么"
+            | "我副手拿着什么"
     )
+}
+
+fn safe_display_label(s: &str, max_chars: usize) -> Option<&str> {
+    if s.is_empty()
+        || s.chars().count() > max_chars
+        || !s.chars()
+            .all(|c| c.is_alphanumeric() || " ·_:-/".contains(c))
+    {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 impl Sample {
@@ -161,8 +243,37 @@ impl Sample {
         }
     }
     pub(crate) fn context(&self) -> String {
-        format!("我的世界单人 维度 {} 坐标 ({},{},{}) 血量 {}/{} 饥饿值 {} 手持 {} ×{}",
-            self.dimension,self.x,self.y,self.z,self.hp,self.max,self.food,self.item,self.count)
+        let mut out = format!(
+            "我的世界单人 维度 {} 坐标 ({},{},{}) 血量 {}/{} 饥饿值 {} 手持 {} ×{}",
+            self.dimension, self.x, self.y, self.z, self.hp, self.max, self.food, self.item, self.count
+        );
+        if let Some(b) = safe_display_label(&self.biome, 64) {
+            out.push_str(&format!(" 群系 {b}"));
+        }
+        if let Some(t) = safe_display_label(&self.target_name, 48) {
+            let kind = match self.target_kind.as_str() {
+                "entity" => "生物",
+                "block" => "方块",
+                _ => "目标",
+            };
+            out.push_str(&format!(" 准星{kind} {t}"));
+            if let (Some(thp), Some(tmax)) = (self.target_hp, self.target_max_hp) {
+                out.push_str(&format!("({thp}/{tmax})"));
+            }
+        }
+        if !self.weather.is_empty() {
+            out.push_str(&format!(" 天气 {}", self.weather));
+        }
+        if let Some(xp) = self.xp_level {
+            out.push_str(&format!(" 经验 {}级", xp));
+        }
+        if let Some(armor) = self.armor {
+            out.push_str(&format!(" 护甲 {armor}"));
+        }
+        if let Some(off) = safe_display_label(&self.offhand, 32) {
+            out.push_str(&format!(" 副手 {off}"));
+        }
+        out
     }
     pub(crate) fn low(&self) -> bool {
         self.hp > 0.0 && self.hp / self.max <= 0.25
@@ -171,6 +282,51 @@ impl Sample {
         let q = compact(q);
         if q.contains("版本") {
             return format!("你在玩 Java 版 {}。", self.version);
+        }
+        if q.contains("群系") {
+            return match safe_display_label(&self.biome, 64) {
+                Some(b) => format!("当前所在生物群系为「{b}」。"),
+                None => "当前未同步到生物群系信息。".into(),
+            };
+        }
+        if q.contains("眼前") || q.contains("准星") {
+            return match safe_display_label(&self.target_name, 48) {
+                Some(t) => match (self.target_kind.as_str(), self.target_hp, self.target_max_hp) {
+                    ("entity", Some(hp), Some(max)) => {
+                        format!("你眼前看着的生物是「{t}」，生命值 {hp}/{max}。")
+                    }
+                    ("entity", _, _) => format!("你眼前看着的生物是「{t}」。"),
+                    ("block", _, _) => format!("你眼前看着的方块是「{t}」。"),
+                    _ => format!("你眼前看着的是「{t}」。"),
+                },
+                None => "你当前准星没有指向可识别的方块或生物。".into(),
+            };
+        }
+        if q.contains("天气") || q.contains("下雨") || q.contains("打雷") {
+            return match self.weather.as_str() {
+                "clear" => "当前天气晴朗。".into(),
+                "rain" => "当前正在下雨。".into(),
+                "thunder" => "当前是雷暴天气。".into(),
+                _ => "当前未同步到天气信息。".into(),
+            };
+        }
+        if q.contains("经验") || q.contains("多少级") {
+            return match self.xp_level {
+                Some(xp) => format!("你当前经验等级为 {xp} 级。"),
+                None => "当前未同步到经验等级。".into(),
+            };
+        }
+        if q.contains("护甲") {
+            return match self.armor {
+                Some(armor) => format!("你当前护甲值为 {armor}。"),
+                None => "当前未同步到护甲值。".into(),
+            };
+        }
+        if q.contains("副手") {
+            return match safe_display_label(&self.offhand, 32) {
+                Some(off) => format!("你的副手物品是「{off}」。"),
+                None => "你的副手当前为空或未同步。".into(),
+            };
         }
         if q.contains("手") || q.contains('拿') {
             if self.count == 0 {
@@ -262,8 +418,45 @@ mod tests {
         assert!(decode(&b, 445, 1000).is_none());
         assert!(decode(&b, 444, 4501).is_none());
         assert!(decode(&b, 444, 999).is_none());
-        assert!(decode(&[0; 2100], 444, 1000).is_none());
+        assert!(decode(&[0; 4200], 444, 1000).is_none());
         assert!(decode(&b, 444, 4500).is_some());
+    }
+    #[test]
+    fn v2_telemetry_accepts_semver_and_answers_biome_target_weather_xp_armor() {
+        let v2 = serde_json::to_vec(&serde_json::json!({
+            "pid": 444, "at": 1000, "version": "1.21.4",
+            "x": 10, "y": 70, "z": -20, "hp": 18, "max": 20, "food": 20,
+            "dimension": "minecraft:overworld", "time": 6000, "item": "铁剑", "count": 1,
+            "biome": "minecraft:plains",
+            "target_kind": "entity",
+            "target_name": "苦力怕",
+            "target_hp": 14.0,
+            "target_max_hp": 20.0,
+            "xp_level": 27,
+            "weather": "rain",
+            "offhand": "盾牌",
+            "armor": 15
+        }))
+        .unwrap();
+        let s = decode(&v2, 444, 1200).unwrap();
+        for q in [
+            "我在什么群系",
+            "我眼前这是什么怪",
+            "天气怎么样",
+            "我现在多少级经验",
+            "我护甲多少",
+            "我副手是什么",
+        ] {
+            assert!(interested(q), "{q}");
+        }
+        assert!(s.answer("我在什么群系").contains("minecraft:plains"));
+        assert!(s.answer("我眼前这是什么怪").contains("苦力怕"));
+        assert!(s.answer("天气怎么样").contains("下雨"));
+        assert!(s.answer("我现在多少级经验").contains("27 级"));
+        assert!(s.answer("我护甲多少").contains("15"));
+        assert!(s.answer("我副手是什么").contains("盾牌"));
+        let ctx = s.context();
+        assert!(ctx.contains("minecraft:plains") && ctx.contains("苦力怕") && ctx.contains("rain"));
     }
     #[test]
     fn voice_queries_are_local_and_bounded() {

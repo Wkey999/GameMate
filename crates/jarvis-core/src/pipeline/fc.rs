@@ -819,6 +819,12 @@ impl JarvisRuntime {
                 }
                 self.propose_shader(user_query, fence).await
             }
+            BuiltinCall::InstallMod(q) => {
+                self.propose_mod_install(&q, fence).await
+            }
+            BuiltinCall::ToggleMod { name, enable } => {
+                self.propose_mod_toggle(&name, enable, fence).await
+            }
             BuiltinCall::Control(action) => {
                 self.run_conversational_media(
                     media::MediaRequest::Control(action),

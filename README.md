@@ -6,9 +6,17 @@ GameMate 是 Windows 离线优先的游戏语音伴随助手，支持日常聊�
 
 ## 下载
 
-当前版本为 **v2.2.2**。可用版本请以 [Releases](https://github.com/Wkey999/GameMate/releases) 为准。
+当前版本为 **v2.3.0**。可用版本请以 [Releases](https://github.com/Wkey999/GameMate/releases) 为准。
 
-发布后可使用 [Windows x64 安装包 GameMate-Setup-2.2.2.exe](https://github.com/Wkey999/GameMate/releases/download/v2.2.2/GameMate-Setup-2.2.2.exe) 和 [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.2.2/SHA256SUMS.txt)。安装前请核对来源和校验值。
+发布后可使用 [Windows x64 安装包 GameMate-Setup-2.3.0.exe](https://github.com/Wkey999/GameMate/releases/download/v2.3.0/GameMate-Setup-2.3.0.exe) 和 [SHA256 校验文件](https://github.com/Wkey999/GameMate/releases/download/v2.3.0/SHA256SUMS.txt)。安装前请核对来源和校验值。
+
+## 2.3.0 更新
+
+- **通用单机多平台识别与主动联网查证（2.2.3–2.2.9）**。新增 Steam / Epic / WeGame / Xbox 单机游戏安全识别与前台绑定，全游戏在允许联网时主动调用 `web_search` 核实未知剧情/攻略/评价并附带来源，不再轻易回答“不知道”。
+- **Minecraft 深度伴随升级**：
+  - **Modrinth 一键装 Mod 与依赖补齐**：支持中英文别名（小地图 / 苹果皮 / 合成表 / Jade / Oculus / Iris / 钠 / Embeddium 等），自动解析 1 层必需前置依赖并跳过已安装项，走 L1 审批与 SHA-512/SHA-1 校验原子写入 `mods/`；装光影缺光影引擎时支持一步提示补齐对应 Oculus/Iris。
+  - **冲突 Mod 安全停用与一键恢复**：启动台新增可折叠「Mod 与实况管理」，自动标红崩溃日志疑似冲突 Mod，支持 `.jar` ↔ `.jar.disabled` 原子重命名（绝不删除文件，PvP 保护期间拒绝）。
+  - **MC 实况遥测协议 v2**：放宽语义版本支持（1.12.2–1.21.x），新增群系、准星方块/生物与血量、天气、经验等级、护甲与副手实时采样及语音问答（同步升级 `mods/minecraft/` 源码并新增 NeoForge 1.21.1 模板）。
 
 ## 2.2.2 更新
 

@@ -6,11 +6,11 @@ use sha2::{Digest, Sha512};
 use std::{fs, io::Write, path::Path, time::Duration};
 use url::Url;
 type Result<T> = std::result::Result<T, &'static str>;
-const LIMIT: u64 = 100 * 1024 * 1024;
-const NETWORK: &str = "Modrinth 请求失败或响应异常，未安装。";
+pub(super) const LIMIT: u64 = 100 * 1024 * 1024;
+pub(super) const NETWORK: &str = "Modrinth 请求失败或响应异常，未安装。";
 const INVALID: &str = "光影包路径或校验信息无效。";
 const API: &str = "https://api.modrinth.com/v2/";
-const CDN: &str = "https://cdn.modrinth.com/data/";
+pub(super) const CDN: &str = "https://cdn.modrinth.com/data/";
 
 #[derive(Clone, Debug)]
 pub(crate) struct Proposal {
@@ -22,7 +22,7 @@ pub(crate) struct Proposal {
     sha512: Option<String>,
     sha1: Option<String>,
 }
-fn id(s: &str) -> bool {
+pub(super) fn id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
@@ -63,7 +63,7 @@ fn valid_url(url: &str, project: &str, version: &str, file: &str) -> bool {
         .replace("%5D", "]");
     decoded == file && Url::parse(url).is_ok()
 }
-fn client() -> Result<reqwest::Client> {
+pub(super) fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(concat!("GameMate/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
@@ -71,7 +71,7 @@ fn client() -> Result<reqwest::Client> {
         .build()
         .map_err(|_| NETWORK)
 }
-async fn fetch(client: &reqwest::Client, url: Url, max: u64) -> Result<Vec<u8>> {
+pub(super) async fn fetch(client: &reqwest::Client, url: Url, max: u64) -> Result<Vec<u8>> {
     let mut res = client.get(url).send().await.map_err(|e| {
         if e.is_timeout() { "连接 Modrinth 超时，请检查网络后再试。" }
         else if e.is_connect() { "无法连接 Modrinth，请检查网络后再试。" }
@@ -106,6 +106,26 @@ fn api_url(path: &str, params: &[(&str, String)]) -> Result<Url> {
     }
     url.query_pairs_mut().extend_pairs(params);
     Ok(url)
+}
+
+pub(crate) fn missing_engine_hint(info: &Overview) -> Option<String> {
+    if loaders(info).is_ok() {
+        return None;
+    }
+    let ver = if info.version != "未知" {
+        info.version.as_str()
+    } else {
+        return None;
+    };
+    let (engine, cmd) = match info.loader.as_str() {
+        "Forge" => ("Oculus", "帮我装 Oculus"),
+        "Fabric" | "Quilt" | "NeoForge" => ("Iris", "帮我装 Iris"),
+        _ => return None,
+    };
+    Some(format!(
+        "当前实例（{} {}）未检测到光影引擎。需要我先帮你装好 {} {} 的 {} 吗？直接说「{}」即可（装完需重启游戏再装光影）。",
+        info.loader, ver, info.loader, ver, engine, cmd
+    ))
 }
 
 pub(crate) fn loaders(info: &Overview) -> Result<Vec<&'static str>> {
@@ -344,7 +364,7 @@ impl Proposal {
     }
 }
 #[cfg(windows)]
-fn pin(p: &Path) -> Result<fs::File> {
+pub(super) fn pin(p: &Path) -> Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     let f = fs::OpenOptions::new()
         .read(true)

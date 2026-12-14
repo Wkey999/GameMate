@@ -720,6 +720,10 @@ impl JarvisRuntime {
                 self.resolve_tool_approval(&task_id, accept).await?;
                 self.state.read().await.clone()
             }
+            CoreCommand::ToggleMinecraftMod { file_name, enable } => {
+                self.toggle_minecraft_mod_direct(&file_name, enable).await?;
+                self.state.read().await.clone()
+            }
             CoreCommand::CancelAgentTask { task_id } => {
                 self.agent_gate.lock().await.cancel(&task_id)?;
                 self.publish_agent_state().await;

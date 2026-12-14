@@ -46,6 +46,10 @@ pub fn builtin_tool_specs(
         json!({"action":{"type":"string","enum":["overview","quests","next_step","mods","crash"]},"query":query}),json!(["action"]),ApprovalLevel::L0);
     add("install_minecraft_shader", "Explicit install request only. Search Modrinth for the user-specified shader name, 轻量 or 推荐 (unnamed) and request local approval.",
         json!({"query":query}),json!(["query"]),ApprovalLevel::L1);
+    add("install_minecraft_mod", "Explicit install request only. Search Modrinth for the user-specified Minecraft mod (and required dependencies, or shader engine Oculus/Iris) and request local approval.",
+        json!({"query":query}),json!(["query"]),ApprovalLevel::L1);
+    add("toggle_minecraft_mod", "Explicit disable/enable request only. Request local approval to rename an installed Minecraft mod between .jar and .jar.disabled without deleting files.",
+        json!({"name":query,"enable":{"type":"boolean"}}),json!(["name","enable"]),ApprovalLevel::L1);
     if settings.media_control.enabled {
         add(
             "media_control",
@@ -167,6 +171,11 @@ pub(crate) enum BuiltinCall {
         tool: VideoDownloadTool,
     },
     TriggerDesktopTool(DesktopToolAction),
+    InstallMod(String),
+    ToggleMod {
+        name: String,
+        enable: bool,
+    },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,6 +236,12 @@ struct TriggerToolArgs {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ToggleModArgs {
+    name: String,
+    enable: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EmptyArgs {}
 
 fn safe_data(text: &str, limit: usize) -> bool {
@@ -279,6 +294,16 @@ pub(crate) fn parse_call(call: &ToolCall) -> Option<BuiltinCall> {
             let q = serde_json::from_str::<ShaderArgs>(raw).ok()?.query;
             if q.trim().is_empty() || q.len() > 120 { return None; }
             BuiltinCall::Shader(q)
+        }
+        "install_minecraft_mod" => {
+            let q = serde_json::from_str::<QueryArgs>(raw).ok()?.query;
+            if !safe_data(q.trim(), 120) || q.trim().is_empty() { return None; }
+            BuiltinCall::InstallMod(q.trim().into())
+        }
+        "toggle_minecraft_mod" => {
+            let a = serde_json::from_str::<ToggleModArgs>(raw).ok()?;
+            if !safe_data(a.name.trim(), 120) || a.name.trim().is_empty() { return None; }
+            BuiltinCall::ToggleMod { name: a.name.trim().into(), enable: a.enable }
         }
         "media_control" => BuiltinCall::Control(
             match serde_json::from_str::<ControlArgs>(raw).ok()?.action {
@@ -375,10 +400,10 @@ mod tests {
     #[test]
     fn fc_dynamic_closed_schemas_and_projection() {
         let mut s = AdvancedSettings::default();
-        assert_eq!(builtin_tool_specs(&s, false).len(), 11);
+        assert_eq!(builtin_tool_specs(&s, false).len(), 13);
         s.media_control.musicdl_bridge_enabled = true;
         let specs = builtin_tool_specs(&s, true);
-        assert_eq!(specs.len(), 13);
+        assert_eq!(specs.len(), 15);
         for (spec, wire) in specs.iter().zip(to_openai_tools(&specs)) {
             assert_eq!(spec.parameters["additionalProperties"], false);
             assert!(spec.parameters["required"].is_array());
@@ -404,7 +429,7 @@ mod tests {
         s.media_control.enabled = false;
         s.external_agents.enabled = false;
         s.desktop_plugins.enabled = false;
-        assert_eq!(builtin_tool_specs(&s, false).len(), 2);
+        assert_eq!(builtin_tool_specs(&s, false).len(), 4);
     }
     #[test]
     fn fc_first_legal_closed_parameters() {

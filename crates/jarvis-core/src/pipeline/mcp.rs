@@ -203,6 +203,9 @@ impl JarvisRuntime {
             } else if gate.shader_pending.as_ref().is_some_and(|(p, _, f)| now_epoch_ms() >= p.expires_at_ms || *f != identity) {
                 gate.shader_pending = None;
                 true
+            } else if gate.mcmod_pending.as_ref().is_some_and(|(p, _, f)| now_epoch_ms() >= p.expires_at_ms || *f != identity) {
+                gate.mcmod_pending = None;
+                true
             } else if gate.mcp_pending.as_ref().is_some_and(|(p, c, f)| {
                 now_epoch_ms() >= p.expires_at_ms || *f != identity || !self.mcp.valid(c)
             }) {

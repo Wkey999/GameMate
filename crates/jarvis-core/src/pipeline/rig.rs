@@ -218,28 +218,7 @@ impl Round {
         }
         let state_guard = self.rt.state.read().await;
         let base = state_guard.advanced_settings.api.base_url.clone();
-        let game_context = match &state_guard.game_status {
-            GameAttachStatus::Attached {
-                game_id,
-                display_name,
-                ..
-            } => {
-                if crate::watcher::universal::applies(&state_guard.game_status) {
-                    crate::pipeline::universal::search_name(&self.question, display_name)
-                        .or_else(|| {
-                            (!display_name.trim().is_empty())
-                                .then(|| format!("《{}》", display_name.trim()))
-                        })
-                } else if !display_name.trim().is_empty() {
-                    Some(format!("《{}》", display_name.trim()))
-                } else if !game_id.trim().is_empty() {
-                    Some(game_id.trim().to_owned())
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
+        let game_context = lookup_game_context(&state_guard.game_status, &self.question);
         drop(state_guard);
         let call = SearchCall {
             question: q.into(),
@@ -690,6 +669,27 @@ pub(super) async fn run(
     refs.append(&mut r.refs);
     out
 }
+fn lookup_game_context(game_status: &GameAttachStatus, question: &str) -> Option<String> {
+    match game_status {
+        GameAttachStatus::Attached {
+            game_id,
+            display_name,
+            ..
+        } => {
+            if crate::watcher::universal::applies(game_status) {
+                crate::pipeline::universal::search_name(question, display_name)
+            } else if !display_name.trim().is_empty() {
+                Some(format!("《{}》", display_name.trim()))
+            } else if !game_id.trim().is_empty() {
+                Some(game_id.trim().to_owned())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1064,5 +1064,27 @@ mod tests {
         );
         assert!(specs.iter().any(|s| s.name == "web_search"));
         assert!(!specs.iter().any(|s| s.name == "capture_game_screen"));
+    }
+    #[test]
+    fn universal_lookup_does_not_leak_private_display_name() {
+        let manual = GameAttachStatus::Attached {
+            game_id: "manual:my_private_exe".into(),
+            display_name: "MyPrivateGame".into(),
+            save_tier: "manual".into(),
+        };
+        assert_eq!(lookup_game_context(&manual, "艾尔登法环大树守卫怎么打"), None);
+        assert_eq!(
+            lookup_game_context(&manual, "这关怎么过"),
+            Some("MyPrivateGame".into())
+        );
+        let steam = GameAttachStatus::Attached {
+            game_id: "steam:2358720".into(),
+            display_name: "黑神话：悟空".into(),
+            save_tier: "steam".into(),
+        };
+        assert_eq!(
+            lookup_game_context(&steam, "大圣残躯怎么打"),
+            Some("黑神话：悟空".into())
+        );
     }
 }

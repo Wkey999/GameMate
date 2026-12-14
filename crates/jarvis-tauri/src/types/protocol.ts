@@ -166,6 +166,13 @@ export interface DesktopPluginDetection {
   path?: string | null;
 }
 
+export interface ModEntry {
+  file_name: string;
+  enabled: boolean;
+  size_bytes: number;
+  suspected_crash?: boolean;
+}
+
 export interface MinecraftPack {
   name?: string;
   name_source?: string;
@@ -176,6 +183,7 @@ export interface MinecraftPack {
   chapters: number;
   engine: string;
   notice: string;
+  mods_entries?: ModEntry[];
 }
 
 export interface AdvancedSettings {
@@ -511,6 +519,7 @@ export type CoreCommand =
   | { cmd: 'launch_elden_ring_mod' }
   | { cmd: 'probe_local_asr' }
   | { cmd: 'start_mic_check' | 'cancel_mic_check'; payload: {request_id: string} }
+  | { cmd: 'toggle_minecraft_mod'; payload: { file_name: string; enable: boolean } }
   | { cmd: 'get_snapshot_status' };
 
 export type SystemActivityKind = 'media' | 'agent' | 'mcp' | 'desktop' | 'extension';

@@ -910,6 +910,17 @@ async fn dispatch_core_command(
     state.handle_command(cmd).await
 }
 
+#[tauri::command]
+async fn toggle_minecraft_mod(
+    state: tauri::State<'_, JarvisRuntime>,
+    file_name: String,
+    enable: bool,
+) -> Result<SnapshotStatus, &'static str> {
+    state
+        .handle_command(CoreCommand::ToggleMinecraftMod { file_name, enable })
+        .await
+}
+
 const PREPARATION_REPORT_WINDOW: &str = "preparation-report";
 
 #[tauri::command]
@@ -1226,6 +1237,7 @@ pub fn run() {
             check_app_update,
             open_release_page,
             dispatch_core_command,
+            toggle_minecraft_mod,
             manage_memories,
             open_preparation_report,
             show_main_model_settings,

@@ -24,6 +24,19 @@ export function pickDirectory(): Promise<string | null> {
   return invoke<string | null>('pick_directory_dialog');
 }
 
+export async function toggleMinecraftMod(
+  fileName: string,
+  enable: boolean,
+): Promise<SnapshotStatus> {
+  if (!isTauri()) {
+    return DEFAULT_FALLBACK_STATUS;
+  }
+  return invoke<SnapshotStatus>('toggle_minecraft_mod', {
+    fileName,
+    enable,
+  });
+}
+
 const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
   mcp_statuses: [], mcp_revision: 0,
   media_status: structuredClone(EMPTY_MEDIA_STATUS),

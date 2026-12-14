@@ -1,5 +1,5 @@
 use super::*;
-use crate::minecraft::{modpack, shader};
+use crate::minecraft::{modpack, mods, shader};
 
 #[cfg(test)]
 #[tokio::test]
@@ -408,7 +408,15 @@ impl JarvisRuntime {
             {
                 return Err("请求已失效。");
             }
-            shader::loaders(&p.info)?;
+            if let Err(err) = shader::loaders(&p.info) {
+                if let Some(hint) = shader::missing_engine_hint(&p.info) {
+                    self.push_system_activity(SystemActivityKind::Extension, hint.clone(), None, None)
+                        .await;
+                    self.queue_desktop_notice(hint, None);
+                    return Err("未检测到光影引擎。需要我先帮你装好对应的 Oculus/Iris 吗？直接说「帮我装 Oculus」或「帮我装 Iris」即可（装完重启游戏再装光影）。");
+                }
+                return Err(err);
+            }
             let proposal = if self.synthetic {
                 #[cfg(test)]
                 {
@@ -557,6 +565,259 @@ impl JarvisRuntime {
             }
         });
         Ok(())
+    }
+
+    pub(super) async fn toggle_minecraft_mod_direct(
+        &self,
+        file_name: &str,
+        enable: bool,
+    ) -> Result<(), &'static str> {
+        let dir = {
+            let state = self.state.read().await;
+            if matches!(state.game_status, GameAttachStatus::PausedForPvp { .. }) {
+                return Err("pvp_paused");
+            }
+            state
+                .minecraft_pack
+                .as_ref()
+                .map(|p| p.directory.clone())
+                .filter(|d| !d.is_empty())
+                .or_else(|| state.advanced_settings.minecraft_instance_dir.clone())
+                .ok_or("未绑定有效的 MC 实例目录。")?
+        };
+        let fname = file_name.to_owned();
+        let renamed = tokio::task::spawn_blocking(move || modpack::toggle_mod(&dir, &fname, enable))
+            .await
+            .map_err(|_| "切换 Mod 状态失败。")??;
+        let _ = self.refresh_pack().await;
+        let action = if enable { "已恢复启用" } else { "已停用" };
+        self.push_system_activity(
+            SystemActivityKind::Extension,
+            format!("{action} Mod：{renamed}（重启游戏生效）"),
+            None,
+            None,
+        )
+        .await;
+        Ok(())
+    }
+
+    pub(super) async fn propose_mod_install(&self, q: &str, fence: &fc::FcFence) -> fc::FcDispatch {
+        let identity = fence.approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst));
+        let result = async {
+            let before = {
+                let s = self.state.read().await;
+                if !self.fc_state_valid(&s, fence) {
+                    return Err("请求已取消。");
+                }
+                if !mc_context(&s) {
+                    return Err("仅在 Minecraft Java 实例上下文中可安装 Mod。");
+                }
+                s.minecraft_pack.as_ref().map(|i| i.directory.clone())
+            };
+            let pack = self.refresh_pack().await?;
+            if before
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .is_some_and(|d| d != pack.info.directory)
+            {
+                return Err("实例已变化，请核对后重新申请。");
+            }
+            if pack.info.directory.is_empty() {
+                return Err("未能唯一识别 MC 实例，请在游戏启动台手选具体版本目录。");
+            }
+            if identity != fence.approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst)) {
+                return Err("请求已失效。");
+            }
+            mods::modrinth_loader(&pack.info)?;
+            let proposal = if self.synthetic {
+                #[cfg(test)]
+                {
+                    if pack.info.version != "1.20.1" && pack.info.version != "1.21.1" {
+                        return Err("模拟环境禁止联网。");
+                    }
+                    mods::tests::fake_proposal(&pack.info)
+                }
+                #[cfg(not(test))]
+                return Err("模拟环境禁止联网。");
+            } else {
+                tokio::time::timeout(Duration::from_secs(20), mods::search(&pack.info, q))
+                    .await
+                    .map_err(|_| "Modrinth 检索超时。")??
+            };
+            proposal.check(&pack.info)?;
+            let mut gate = self.agent_gate.lock().await;
+            if !self.fc_fence_valid(fence).await
+                || identity != fence.approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst))
+            {
+                return Err("请求已失效。");
+            }
+            let summary = format!(
+                "候选 Mod「{}」（共 {} 个文件），请核对实例、依赖和文件名，120 秒内说确认执行或取消。确认前不会下载。",
+                proposal.primary_name,
+                proposal.files.len()
+            );
+            gate.register_mcmod(mods::McModAction::Install(proposal), identity, now_epoch_ms())
+                .map(|id| (id, summary))
+                .map_err(|_| "已有操作等待确认。")
+        }
+        .await;
+        if !self.fc_fence_valid(fence).await {
+            return fc::FcDispatch::Cancelled;
+        }
+        match result {
+            Ok((id, summary)) => {
+                self.publish_agent_state().await;
+                self.start_agent_ticks();
+                self.queue_desktop_notice(summary, Some(id));
+                fc::FcDispatch::Handled("候选 Mod 等待本机确认，尚未下载。")
+            }
+            Err(e) => {
+                self.push_system_activity(SystemActivityKind::Extension, e.into(), None, None)
+                    .await;
+                self.queue_desktop_notice(e.into(), None);
+                fc::FcDispatch::Handled(e)
+            }
+        }
+    }
+
+    pub(super) async fn propose_mod_toggle(
+        &self,
+        name: &str,
+        enable: bool,
+        fence: &fc::FcFence,
+    ) -> fc::FcDispatch {
+        let identity = fence.approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst));
+        let result = async {
+            {
+                let s = self.state.read().await;
+                if !self.fc_state_valid(&s, fence) {
+                    return Err("请求已取消。");
+                }
+                if !mc_context(&s) {
+                    return Err("仅在 Minecraft Java 实例上下文中可切换 Mod。");
+                }
+            }
+            let pack = self.refresh_pack().await?;
+            let file_name = mods::resolve_installed_mod_file(&pack.info, name, enable)?;
+            let proposal = mods::ModToggleProposal {
+                instance: pack.info.clone(),
+                file_name: file_name.clone(),
+                enable,
+            };
+            let mut gate = self.agent_gate.lock().await;
+            if !self.fc_fence_valid(fence).await
+                || identity != fence.approval_identity(self.mcp_interrupt_epoch.load(Ordering::SeqCst))
+            {
+                return Err("请求已失效。");
+            }
+            let verb = if enable { "恢复启用" } else { "停用" };
+            let summary = format!(
+                "准备{verb} mods/{file_name}（仅重命名不删除），120 秒内说确认执行或取消。"
+            );
+            gate.register_mcmod(mods::McModAction::Toggle(proposal), identity, now_epoch_ms())
+                .map(|id| (id, summary))
+                .map_err(|_| "已有操作等待确认。")
+        }
+        .await;
+        if !self.fc_fence_valid(fence).await {
+            return fc::FcDispatch::Cancelled;
+        }
+        match result {
+            Ok((id, summary)) => {
+                self.publish_agent_state().await;
+                self.start_agent_ticks();
+                self.queue_desktop_notice(summary, Some(id));
+                fc::FcDispatch::Handled("Mod 切换操作等待本机确认。")
+            }
+            Err(e) => {
+                self.push_system_activity(SystemActivityKind::Extension, e.into(), None, None)
+                    .await;
+                self.queue_desktop_notice(e.into(), None);
+                fc::FcDispatch::Handled(e)
+            }
+        }
+    }
+
+    pub(super) async fn resolve_mcmod(&self, id: &str, accept: bool) -> Result<(), &'static str> {
+        let mut gate = self.agent_gate.lock().await;
+        let state = self.state.read().await;
+        let fence = fc::FcFence::new(&state, self.speech_generation.load(Ordering::SeqCst));
+        let epoch = self.mcp_interrupt_epoch.load(Ordering::SeqCst);
+        let result = gate.take_mcmod(id, accept, &fence.approval_identity(epoch), now_epoch_ms());
+        drop(state);
+        drop(gate);
+        self.publish_agent_state().await;
+        let Some(action) = result? else {
+            self.queue_desktop_notice("已取消 Mod 操作。".into(), None);
+            return Ok(());
+        };
+        if self.synthetic || !self.fc_fence_valid(&fence).await {
+            return Err("mcmod_expired");
+        }
+        match action {
+            mods::McModAction::Toggle(proposal) => {
+                let pack = self.refresh_pack().await?;
+                let renamed = tokio::task::spawn_blocking(move || proposal.execute(&pack.info))
+                    .await
+                    .map_err(|_| "Mod 切换中断。")??;
+                let _ = self.refresh_pack().await;
+                let msg = format!("已完成 Mod 重命名：{renamed}（重启游戏生效）。");
+                self.push_system_activity(SystemActivityKind::Extension, msg.clone(), None, None)
+                    .await;
+                self.queue_desktop_notice(msg, None);
+                Ok(())
+            }
+            mods::McModAction::Install(proposal) => {
+                let rt = self.clone();
+                tokio::spawn(async move {
+                    let result = async {
+                        let pack = rt.refresh_pack().await?;
+                        proposal.check(&pack.info)?;
+                        if !rt.fc_fence_valid(&fence).await
+                            || rt.mcp_interrupt_epoch.load(Ordering::SeqCst) != epoch
+                        {
+                            return Err("会话变化，已取消下载。");
+                        }
+                        let downloaded = proposal.download().await?;
+                        let current = rt.refresh_pack().await?;
+                        let runtime = rt.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let state = runtime.state.blocking_read();
+                            if !runtime.fc_state_valid(&state, &fence)
+                                || runtime.mcp_interrupt_epoch.load(Ordering::SeqCst) != epoch
+                            {
+                                return Err("会话变化，已取消安装。");
+                            }
+                            drop(state);
+                            proposal.save(&current.info, &downloaded, || {
+                                let state = runtime.state.blocking_read();
+                                runtime.fc_state_valid(&state, &fence)
+                                    && runtime.mcp_interrupt_epoch.load(Ordering::SeqCst) == epoch
+                            })
+                        })
+                        .await
+                        .map_err(|_| "Mod 安装任务中断。")?
+                    }
+                    .await;
+                    if rt.mcp_interrupt_epoch.load(Ordering::SeqCst) != epoch {
+                        return;
+                    }
+                    let msg = match result {
+                        Ok(()) => {
+                            let _ = rt.refresh_pack().await;
+                            "Mod 及必需前置已保存到 mods/，请重启游戏生效。"
+                        }
+                        Err(e) => e,
+                    };
+                    rt.push_system_activity(SystemActivityKind::Extension, msg.into(), None, None)
+                        .await;
+                    if rt.mcp_interrupt_epoch.load(Ordering::SeqCst) == epoch {
+                        rt.queue_desktop_notice(msg.into(), None);
+                    }
+                });
+                Ok(())
+            }
+        }
     }
 }
 
@@ -735,4 +996,44 @@ async fn mc_dispatch_replay() {
     assert!(rt.shader_intent("帮我中光阴", &state).is_none());
     assert!(!dir.join("shaderpacks").exists());
     fs::remove_dir_all(temp).unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn toggle_minecraft_mod_direct_renames_and_blocks_pvp() {
+    let dir_path = std::env::temp_dir().join(format!("gamemate-toggle-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir_path);
+    let mods_dir = dir_path.join("mods");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("jei-1.20.1.jar"), b"PK\x03\x04").unwrap();
+    fs::write(dir_path.join("options.txt"), b"lang:zh_cn\n").unwrap();
+
+    let rt = JarvisRuntime::new_synthetic();
+    {
+        let mut s = rt.state.write().await;
+        s.advanced_settings.minecraft_instance_dir =
+            Some(dir_path.to_string_lossy().into_owned());
+        s.game_status = GameAttachStatus::Attached {
+            game_id: "minecraft_java".into(),
+            display_name: "Minecraft".into(),
+            save_tier: "live".into(),
+        };
+    }
+
+    rt.toggle_minecraft_mod_direct("jei-1.20.1.jar", false)
+        .await
+        .unwrap();
+    assert!(mods_dir.join("jei-1.20.1.jar.disabled").is_file());
+    assert!(!mods_dir.join("jei-1.20.1.jar").exists());
+
+    // PvP blocks toggle
+    rt.state.write().await.game_status = GameAttachStatus::PausedForPvp {
+        process_name: "valorant".into(),
+    };
+    assert_eq!(
+        rt.toggle_minecraft_mod_direct("jei-1.20.1.jar.disabled", true)
+            .await,
+        Err("pvp_paused")
+    );
+    let _ = fs::remove_dir_all(&dir_path);
 }

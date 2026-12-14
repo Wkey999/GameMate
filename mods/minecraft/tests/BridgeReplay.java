@@ -31,6 +31,19 @@ public final class BridgeReplay {
             if(!seen) throw new AssertionError("sample timeout");
         }
         Files.copy(file,base.resolve("sample-"+args[0]+".json"),StandardCopyOption.REPLACE_EXISTING);
+        Bridge.sampleV2(args[0],-8.1,64,80.9,16,20,18,"minecraft:overworld",24001,"泥土",4,
+            "minecraft:plains","entity","苦力怕",14.0f,20.0f,27,"rain","盾牌",15);
+        boolean seenV2=false;
+        for(int tries=0;tries<120 && !seenV2;tries++){
+            Thread.sleep(20);
+            if(!Files.exists(file)) continue;
+            JsonObject json=new JsonParser().parse(new String(Files.readAllBytes(file),StandardCharsets.UTF_8)).getAsJsonObject();
+            seenV2=json.has("biome") && "minecraft:plains".equals(json.get("biome").getAsString())
+                && "苦力怕".equals(json.get("target_name").getAsString())
+                && json.get("xp_level").getAsInt()==27
+                && "rain".equals(json.get("weather").getAsString());
+        }
+        if(!seenV2) throw new AssertionError("sampleV2 timeout");
         Bridge.due(false);
         for(int tries=0;tries<120 && Files.exists(file);tries++) Thread.sleep(20);
         if(Files.exists(file)) throw new AssertionError("world disconnect");

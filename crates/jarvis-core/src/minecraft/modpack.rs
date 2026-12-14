@@ -16,6 +16,15 @@ mod tests;
 const FILE: u64 = 2 << 20;
 const TOTAL: u64 = 32 << 20;
 const UNKNOWN: &str = "未知";
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModEntry {
+    pub file_name: String,
+    pub enabled: bool,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub suspected_crash: bool,
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Overview {
     pub directory: String,
@@ -29,6 +38,8 @@ pub struct Overview {
     pub chapters: usize,
     pub engine: String,
     pub notice: String,
+    #[serde(default)]
+    pub mods_entries: Vec<ModEntry>,
 }
 #[derive(Default, Debug)]
 pub(crate) struct Pack {
@@ -41,7 +52,7 @@ pub(crate) struct Pack {
     started: HashSet<String>,
     advancements: Option<usize>,
 }
-pub(super) fn safe(p: &Path) -> bool {
+pub(crate) fn safe(p: &Path) -> bool {
     if !p.is_absolute()
         || p.components().count() > 64
         || p.components().any(|c| match c {
@@ -735,17 +746,40 @@ fn populate(s: &mut Scan, root: &Path) -> Pack {
     });
     let mut names = HashSet::new();
     let mut mods_hint = String::new();
+    let mut mod_entries: Vec<ModEntry> = Vec::new();
     for p in s
         .list(&root.join("mods"))
         .into_iter()
-        .filter(|p| ext(p, "jar") && p.is_file())
+        .filter(|p| p.is_file())
     {
-        info.mod_count += 1;
-        let name = stem(&p).to_ascii_lowercase();
-        mods_hint.push_str(&format!(" {name} "));
-        let core = clean(SUFFIX.split(&name).next().unwrap_or(""));
-        if !core.is_empty() && names.insert(core.clone()) && pack.mods.len() < 80 {
-            pack.mods.push(core)
+        let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        let enabled = if lower.ends_with(".jar") {
+            true
+        } else if lower.ends_with(".jar.disabled") {
+            false
+        } else {
+            continue;
+        };
+        let size_bytes = fs::symlink_metadata(&p).map(|m| m.len()).unwrap_or(0);
+        if mod_entries.len() < 400 {
+            mod_entries.push(ModEntry {
+                file_name: fname.to_owned(),
+                enabled,
+                size_bytes,
+                suspected_crash: false,
+            });
+        }
+        if enabled {
+            info.mod_count += 1;
+            let name = stem(&p).to_ascii_lowercase();
+            mods_hint.push_str(&format!(" {name} "));
+            let core = clean(SUFFIX.split(&name).next().unwrap_or(""));
+            if !core.is_empty() && names.insert(core.clone()) && pack.mods.len() < 80 {
+                pack.mods.push(core)
+            }
         }
     }
     let metadata = hints.to_ascii_lowercase();
@@ -823,8 +857,27 @@ fn populate(s: &mut Scan, root: &Path) -> Pack {
             .take(40)
             .map(|p| clean(stem(p)))
             .collect();
-        pack.crash = diagnose(s, root);
+        let (crash_text, suspected_mods) = diagnose(s, root);
+        pack.crash = crash_text;
+        if !suspected_mods.is_empty() {
+            for entry in &mut mod_entries {
+                let lower = entry.file_name.to_ascii_lowercase();
+                entry.suspected_crash = suspected_mods.iter().any(|m| {
+                    let s = m.to_ascii_lowercase();
+                    let s = s.trim_end_matches(".jar").trim();
+                    s.len() >= 3 && lower.contains(s)
+                });
+            }
+        }
     }
+    mod_entries.sort_by(|a, b| {
+        b.suspected_crash
+            .cmp(&a.suspected_crash)
+            .then_with(|| b.enabled.cmp(&a.enabled))
+            .then_with(|| a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase()))
+    });
+    mod_entries.truncate(200);
+    pack.info.mods_entries = mod_entries;
     quests::load(s, root, &mut pack);
     pack.info.chapters = pack.chapters.len();
     if s.partial {
@@ -832,7 +885,7 @@ fn populate(s: &mut Scan, root: &Path) -> Pack {
     }
     pack
 }
-fn diagnose(s: &mut Scan, root: &Path) -> String {
+fn diagnose(s: &mut Scan, root: &Path) -> (String, Vec<String>) {
     let report = s
         .list(&root.join("crash-reports"))
         .into_iter()
@@ -934,12 +987,73 @@ fn diagnose(s: &mut Scan, root: &Path) -> String {
         }
     }
     if facts.is_empty() && causes.is_empty() && mods.is_empty() {
-        return "未找到可核实的异常记录".into();
+        return ("未找到可核实的异常记录".into(), Vec::new());
     }
-    format!(
-        "记录时间 {when}，异常标记 {:?}。疑似 Mod {:?}，可能原因 {:?}，仅推断，日志尾部可能属于其他启动。",
-        facts, mods, causes
+    (
+        format!(
+            "记录时间 {when}，异常标记 {:?}。疑似 Mod {:?}，可能原因 {:?}，仅推断，日志尾部可能属于其他启动。",
+            facts, mods, causes
+        ),
+        mods,
     )
+}
+
+pub(crate) fn is_valid_mod_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 180
+        && !name.starts_with(' ')
+        && !name.ends_with([' ', '.'])
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains(':')
+        && !name.chars().any(char::is_control)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._+-()[]".contains(&b))
+}
+
+pub(crate) fn toggle_mod(
+    instance_dir: &str,
+    file_name: &str,
+    enable: bool,
+) -> Result<String, &'static str> {
+    if instance_dir.is_empty() || !is_valid_mod_filename(file_name) {
+        return Err("Mod 文件名或实例路径无效。");
+    }
+    let root = Path::new(instance_dir);
+    if root.iter().any(|p| p.eq_ignore_ascii_case("saves")) || !safe(root) || !root.is_dir() {
+        return Err("MC 实例路径无效或含符号链接。");
+    }
+    let mods_dir = root.join("mods");
+    if !safe(&mods_dir) || !mods_dir.is_dir() {
+        return Err("未找到有效 mods 目录。");
+    }
+    let lower = file_name.to_ascii_lowercase();
+    let target_name = if enable {
+        if !lower.ends_with(".jar.disabled") {
+            return Err("只能恢复启用 .jar.disabled 文件。");
+        }
+        file_name[..file_name.len() - ".disabled".len()].to_owned()
+    } else {
+        if !lower.ends_with(".jar") {
+            return Err("只能停用 .jar 文件。");
+        }
+        format!("{file_name}.disabled")
+    };
+    if !is_valid_mod_filename(&target_name) {
+        return Err("目标文件名无效。");
+    }
+    let src = mods_dir.join(file_name);
+    let dst = mods_dir.join(&target_name);
+    if !safe(&src) || !src.is_file() {
+        return Err("未找到目标 Mod 文件或路径不安全。");
+    }
+    if fs::symlink_metadata(&dst).is_ok() {
+        return Err("mods 目录已存在目标同名文件，未覆盖。");
+    }
+    fs::rename(&src, &dst).map_err(|_| "重命名 Mod 文件失败（请确认游戏未占用该文件）。")?;
+    Ok(target_name)
 }
 impl Pack {
     pub(crate) fn summarize_modpack(&self) -> String {

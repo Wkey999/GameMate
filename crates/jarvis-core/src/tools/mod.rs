@@ -679,6 +679,7 @@ impl Entry {
 pub struct ActionGate {
     pub(crate) vault: Option<(PendingToolApproval, save_vault::Plan, u64, String)>,
     pub(crate) shader_pending: Option<(PendingToolApproval, crate::minecraft::shader::Proposal, String)>,
+    pub(crate) mcmod_pending: Option<(PendingToolApproval, crate::minecraft::mods::McModAction, String)>,
     pub(crate) mcp_pending: Option<(PendingToolApproval, mcp::McpCandidate, String)>,
     entries: Vec<Entry>,
     musicdl_pending: Option<PendingToolApproval>,
@@ -743,6 +744,34 @@ impl ActionGate {
         let (p, proposal, expected) = self.shader_pending.take().unwrap();
         if p.expires_at_ms <= now || expected != identity { return Err("shader_expired"); }
         Ok(accept.then_some(proposal))
+    }
+    pub(crate) fn register_mcmod(&mut self, action: crate::minecraft::mods::McModAction, identity: String, now: u64) -> Result<String, &'static str> {
+        self.expire(now);
+        if self.pending().is_some() { return Err("agent_approval_pending"); }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = format!("mcmod-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let kind = match &action {
+            crate::minecraft::mods::McModAction::Install(_) => "minecraft_mod_install",
+            crate::minecraft::mods::McModAction::Toggle(_) => "minecraft_mod_toggle",
+        };
+        let pending = PendingToolApproval {
+            kind: Some(kind.into()),
+            task_preview: action.preview(),
+            markdown_preview: None,
+            export_to_desktop: false,
+            target: None,
+            task_id: id.clone(),
+            agent: Agent::Orca,
+            expires_at_ms: now.saturating_add(120_000),
+        };
+        self.mcmod_pending = Some((pending, action, identity));
+        Ok(id)
+    }
+    pub(crate) fn take_mcmod(&mut self, id: &str, accept: bool, identity: &str, now: u64) -> Result<Option<crate::minecraft::mods::McModAction>, &'static str> {
+        if !self.mcmod_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Err("mcmod_expired"); }
+        let (p, action, expected) = self.mcmod_pending.take().unwrap();
+        if p.expires_at_ms <= now || expected != identity { return Err("mcmod_expired"); }
+        Ok(accept.then_some(action))
     }
     pub(crate) fn register_mcp(&mut self, candidate: mcp::McpCandidate, fence: String, preview: String, now: u64) -> Result<String, &'static str> {
         self.expire(now);
@@ -933,6 +962,7 @@ impl ActionGate {
     pub fn pending(&self) -> Option<PendingToolApproval> {
         if let Some((p,..)) = &self.vault { return Some(p.clone()); }
         if let Some((p,_,_)) = &self.shader_pending { return Some(p.clone()); }
+        if let Some((p,_,_)) = &self.mcmod_pending { return Some(p.clone()); }
         if let Some((p,_,_)) = &self.mcp_pending { return Some(p.clone()); }
         if let Some(pending) = &self.desktop_pending { return Some(pending.approval.clone()); }
         if let Some(pending) = &self.musicdl_pending { return Some(pending.clone()); }
@@ -965,6 +995,7 @@ impl ActionGate {
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {
         if self.vault.as_ref().is_some_and(|(p,..)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
+        if self.mcmod_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
             return Some(TaskState::PendingApproval);
@@ -978,6 +1009,7 @@ impl ActionGate {
         let mut changed = false;
         if self.vault.as_ref().is_some_and(|(p,..)| now >= p.expires_at_ms) { self.vault = None; changed = true; }
         if self.shader_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.shader_pending = None; changed = true; }
+        if self.mcmod_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.mcmod_pending = None; changed = true; }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| now >= p.expires_at_ms) { self.mcp_pending = None; changed = true; }
         if self.desktop_pending.as_ref().is_some_and(|p| now >= p.approval.expires_at_ms) {
             self.desktop_pending = None;
@@ -1041,6 +1073,7 @@ impl ActionGate {
     pub fn cancel(&mut self, id: &str) -> Result<(), &'static str> {
         if self.vault.as_ref().is_some_and(|(p,..)| p.task_id == id) { self.vault = None; return Ok(()); }
         if self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.shader_pending = None; return Ok(()); }
+        if self.mcmod_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.mcmod_pending = None; return Ok(()); }
         if self.mcp_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { self.mcp_pending = None; return Ok(()); }
         if self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) {
             self.desktop_pending = None;
