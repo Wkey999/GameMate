@@ -5,19 +5,42 @@ use std::collections::BTreeMap;
 mod native;
 
 // Match the entire addressed utterance before any screen, tool, or model enrichment.
-pub(super) fn requested(q: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Metric {
+    Overview,
+    Cpu,
+    Ram,
+    Gpu,
+    Vram,
+}
+
+pub(super) fn requested(q: &str) -> Option<Metric> {
     static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
     let q = q
         .trim()
         .trim_end_matches(['？', '?', '！', '!', '。', '啊', '呀', '呢'])
         .replace([' ', '，', ','], "");
-    PATTERN.get_or_init(|| regex::Regex::new(concat!(
+    let matched = PATTERN.get_or_init(|| regex::Regex::new(concat!(
         r"(?i)^(?:请|麻烦)?(?:帮我)?(?:查一下|看看|看一下|检查一下|诊断一下)?(?:现在|当前)?(?:我的)?",
         r"(?:(?:电脑|系统|整机|机器|游戏)(?:现在|当前)?(?:负载|负荷|性能)(?:怎么样|如何|高吗|高不高|是不是很高|情况)",
-        r"|(?:电脑|显卡|游戏)?(?:cpu|gpu|内存|显存|处理器|显卡)(?:现在)?(?:占用率?|使用率|负载)?(?:够吗|够用吗|够不够|满了吗|多少|怎么样|高吗|高不高|用了多少)",
+        r"|(?:电脑|游戏)?(?:的)?(?:(cpu|gpu|处理器|显卡)(?:现在|当前)?(?:的)?(?:占用率?|使用率|利用率|负载)?|(内存|显存)(?:现在|当前)?(?:的)?(?:占用率?|使用率|负载|容量|还剩下?|剩余|可用|还有)?)(?:够吗|够用吗|够不够|满了吗|是多少|多少|怎么样|高吗|高不高|用了多少)",
         r"|(?:电脑|游戏|画面)?(?:怎么|为什么)(?:突然|现在)?(?:这么卡|那么卡|卡顿了?|掉帧了?|很卡)",
         r"|(?:电脑|游戏|画面)(?:怎么|为什么)?(?:突然|一直|老是)?(?:卡顿|很卡|掉帧|帧数低|帧率低)(?:了|怎么办|怎么回事|是什么原因)?)$"
-    )).unwrap()).is_match(&q)
+    )).unwrap()).captures(&q)?;
+    Some(
+        match matched
+            .get(1)
+            .or_else(|| matched.get(2))
+            .map(|m| m.as_str().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("cpu" | "处理器") => Metric::Cpu,
+            Some("gpu" | "显卡") => Metric::Gpu,
+            Some("内存") => Metric::Ram,
+            Some("显存") => Metric::Vram,
+            _ => Metric::Overview,
+        },
+    )
 }
 
 #[derive(Default)]
@@ -45,7 +68,59 @@ fn gib(n: u64) -> String {
 }
 
 impl Sample {
-    fn report(&self, vram: bool) -> (String, String) {
+    fn card_speech(&self, metric: Metric) -> String {
+        let mut readings: Vec<_> = self.cards.values().enumerate().collect();
+        // Keep the snapshot numbering, but prefer measured cards over unavailable ones.
+        readings.sort_by_key(|(_, c)| {
+            if metric == Metric::Gpu {
+                u8::from(c.busy.is_none())
+            } else {
+                u8::from(c.used.is_none()) + u8::from(c.capacity.is_none())
+            }
+        });
+        if readings.is_empty() {
+            return if metric == Metric::Gpu {
+                "未读到 GPU 引擎利用率。"
+            } else {
+                "未读到专用显存用量和容量。"
+            }
+            .into();
+        }
+        let mut parts = Vec::new();
+        for (i, c) in readings.into_iter().take(2) {
+            let label = format!("本次显卡 {}", i + 1);
+            if metric == Metric::Gpu {
+                parts.push(format!("{label} GPU 最忙引擎 {}", pct(c.busy)));
+            } else {
+                let mut line = format!(
+                    "{label} 专用显存已用 {}，容量 {}",
+                    c.used.map_or("无数据".into(), gib),
+                    c.capacity.map_or("无数据".into(), gib)
+                );
+                if let Some((used, total)) =
+                    c.used.zip(c.capacity).filter(|&(u, t)| t > 0 && u <= t)
+                {
+                    line.push_str(&format!(
+                        "，约占 {}，按容量估算剩余 {}",
+                        pct(percent(used, total)),
+                        gib(total - used)
+                    ));
+                } else {
+                    line.push_str("，无法估算剩余量");
+                }
+                parts.push(line);
+            }
+        }
+        if self.cards.len() > 2 {
+            parts.push("其余见对话".into());
+        }
+        if self.cards.len() > 1 {
+            parts.push("未确认游戏用哪张卡".into());
+        }
+        format!("{}。", parts.join("。"))
+    }
+
+    fn report(&self, metric: Metric) -> (String, String) {
         let mut lines = vec![format!("整机 CPU {}", pct(self.cpu))];
         if let Some((pid, share)) = self.top {
             lines.push(format!(
@@ -92,17 +167,6 @@ impl Sample {
         }
         let advice = if let Some(msg) = pressure {
             msg
-        } else if vram {
-            if self.cards.values().any(|c| {
-                c.used
-                    .zip(c.capacity)
-                    .and_then(|(u, t)| percent(u, t))
-                    .is_some()
-            }) {
-                "有读数的显卡专用显存暂未接近满载，能否够用还要看游戏峰值。".into()
-            } else {
-                "专用显存用量或容量不足以判断，建议在任务管理器核对游戏所用显卡。".into()
-            }
         } else if ram.is_some_and(|p| p >= 90.) {
             "物理内存已用九成以上，建议检查后台内存占用。".into()
         } else if self.cpu.is_some_and(|p| p >= 85.) {
@@ -125,7 +189,29 @@ impl Sample {
             )
         };
         lines.push("仅本机瞬时采样，未测帧率，无法确认掉帧原因或游戏使用哪张卡。".into());
-        (advice.clone(), format!("{advice}\n{}", lines.join("\n")))
+        let spoken = match metric {
+            Metric::Overview => advice.clone(),
+            Metric::Cpu => self.cpu.map_or_else(
+                || "本次未取得有效的整机 CPU 时间差。".into(),
+                |n| format!("整机 CPU 占用约 {n:.0}%。"),
+            ),
+            Metric::Ram => self.memory.map_or_else(
+                || "本次未读到物理内存数据。".into(),
+                |(used, total)| {
+                    format!(
+                        "物理内存已用 {}，占 {}，可用 {}。",
+                        gib(used),
+                        pct(ram),
+                        gib(total - used)
+                    )
+                },
+            ),
+            Metric::Gpu | Metric::Vram => self.card_speech(metric),
+        };
+        if spoken != advice {
+            lines.push(advice);
+        }
+        (spoken.clone(), format!("{spoken}\n{}", lines.join("\n")))
     }
 }
 
@@ -133,6 +219,7 @@ impl JarvisRuntime {
     pub(super) async fn performance_reply(
         &self,
         q: &str,
+        metric: Metric,
         s: &SnapshotStatus,
         generation: u64,
         start: Instant,
@@ -142,9 +229,13 @@ impl JarvisRuntime {
         if !self.fc_fence_valid(&fence).await {
             return;
         }
+        self.clear_companion_context();
+        self.clear_shader_topic();
         let result = if let Ok(slot) = self.perf_slot.clone().try_acquire_owned() {
             let token = self.speech_generation.clone();
             let synthetic = self.synthetic;
+            #[cfg(test)]
+            let unavailable = self.perf_unavailable;
             // Keep the permit on the blocking thread even when interrupted or timed out.
             let start_sampling = Instant::now();
             let job = tokio::task::spawn_blocking(move || {
@@ -158,8 +249,17 @@ impl JarvisRuntime {
                 }
                 if synthetic {
                     #[cfg(test)]
-                    return Some(Sample {
+                    return (!unavailable).then(|| Sample {
                         cpu: Some(88.),
+                        memory: Some((15 << 30, 16 << 30)),
+                        cards: BTreeMap::from([(
+                            "fixture".into(),
+                            Card {
+                                busy: Some(23.),
+                                used: Some(4 << 30),
+                                capacity: Some(8 << 30),
+                            },
+                        )]),
                         ..Default::default()
                     });
                     #[cfg(not(test))]
@@ -178,7 +278,7 @@ impl JarvisRuntime {
             Err("上次本机采样尚未结束，请稍后再试。")
         };
         let (spoken, answer) = match result {
-            Ok(sample) => sample.report(q.contains("显存")),
+            Ok(sample) => sample.report(metric),
             Err(msg) => (msg.to_owned(), msg.to_owned()),
         };
         let timing = Arc::new(ReplyTiming::new(start, None));
@@ -202,12 +302,37 @@ impl JarvisRuntime {
         };
         Self::set_record_latency(&mut record, &timing);
         self.insert_qa_record(&mut state, record);
+        let turn = speech::StreamingSpeechTurn::new(generation);
+        #[cfg(test)]
+        let turn = {
+            let mut turn = turn;
+            turn.observed = self.perf_observer.clone();
+            turn
+        };
+        #[cfg(test)]
+        let silent = self.synthetic && turn.observed.is_none();
+        #[cfg(not(test))]
+        let silent = self.synthetic;
+        if silent {
+            state.voice_phase = if state.running {
+                VoicePhase::Listening
+            } else {
+                VoicePhase::Idle
+            };
+            let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+                phase: state.voice_phase.clone(),
+                mic_level: state.mic_level,
+            });
+            return;
+        }
         drop(state);
-        if !self.synthetic {
-            let req = self.build_tts_request("", false).await;
-            let _ = self
-                .spawn_streaming_tts_consumer(generation, req, timing)
-                .send(spoken);
+        let req = self.build_tts_request("", false).await;
+        if self
+            .spawn_owned_streaming_tts_consumer(turn, req, timing)
+            .send(spoken)
+            .is_err()
+        {
+            self.finish_speaking_if_current(generation).await;
         }
     }
 }
@@ -226,9 +351,16 @@ mod tests {
             "游戏怎么突然掉帧了",
             "内存够不够",
         ] {
-            assert!(requested(q), "{q}");
+            assert!(requested(q).is_some(), "{q}");
         }
         for q in [
+            "网络卡顿，GPU占用率是多少",
+            "网页显示显存还剩多少",
+            "游戏提示CPU占用多少",
+            "帮我搜索GPU占用率是多少",
+            "CPU还剩多少",
+            "显存还剩多少就关游戏",
+            "卡牌游戏掉帧特效",
             "游戏卡牌",
             "显卡是什么",
             "我卡关了",
@@ -242,7 +374,7 @@ mod tests {
             "帮我关掉游戏",
             "你在干嘛",
         ] {
-            assert!(!requested(q), "{q}");
+            assert!(requested(q).is_none(), "{q}");
         }
     }
     #[test]
@@ -255,8 +387,8 @@ mod tests {
     fn missing_usage_never_inferred_from_capacity() {
         let mut s = Sample::default();
         s.cards.entry("a".into()).or_default().capacity = Some(8 << 30);
-        let (spoken, report) = s.report(true);
-        assert!(spoken.contains("不足以判断"));
+        let (spoken, report) = s.report(Metric::Vram);
+        assert!(spoken.contains("无法估算剩余量"));
         assert!(report.contains("已用 无数据"));
         assert!(report.contains("容量 8.00 GiB"));
         assert!(report.contains("未测帧率"));
@@ -276,9 +408,109 @@ mod tests {
                 capacity: Some(16 << 30),
             },
         );
-        let (spoken, report) = s.report(true);
+        let (spoken, report) = s.report(Metric::Vram);
         assert!(spoken.contains("94%") && !spoken.contains("PID"));
         assert!(report.contains("PID 123 占整机 CPU 12.5%"));
+    }
+    #[test]
+    fn multiple_cards_and_unavailable_metrics() {
+        let mut s = Sample::default();
+        for (metric, word) in [
+            (Metric::Cpu, "CPU"),
+            (Metric::Ram, "物理内存"),
+            (Metric::Gpu, "GPU"),
+            (Metric::Vram, "专用显存"),
+        ] {
+            let (spoken, _) = s.report(metric);
+            assert!(spoken.contains(word) && spoken.contains("未"), "{spoken}");
+        }
+        for (id, n) in [("a", 12.), ("b", 99.)] {
+            s.cards.insert(
+                id.into(),
+                Card {
+                    busy: Some(n),
+                    ..Default::default()
+                },
+            );
+        }
+        let (spoken, _) = s.report(Metric::Gpu);
+        assert!(
+            spoken.contains("12%")
+                && spoken.contains("99%")
+                && spoken.contains("未确认游戏用哪张卡")
+        );
+    }
+
+    #[tokio::test]
+    async fn requested_metric_reaches_tts_even_when_other_metrics_are_high() {
+        for (q, expected) in [
+            ("GPU占用率是多少", "GPU 最忙引擎 23%"),
+            ("显卡利用率多少", "GPU 最忙引擎 23%"),
+            (
+                "显存还剩多少",
+                "已用 4.00 GiB，容量 8.00 GiB，约占 50%，按容量估算剩余 4.00 GiB",
+            ),
+            ("CPU占用多少", "整机 CPU 占用约 88%"),
+            ("内存使用率是多少", "物理内存已用 15.00 GiB，占 94%"),
+        ] {
+            let mut rt = JarvisRuntime::new_synthetic();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.perf_observer = Some(tx);
+            {
+                let mut s = rt.state.write().await;
+                s.running = true;
+                s.voice_phase = VoicePhase::Transcribing;
+            }
+            assert!(requested(q).is_some(), "{q}");
+            rt.execute_qa_pipeline(
+                q.into(),
+                true,
+                None,
+                Some(("synthetic-asr".into(), 0, 0)),
+                Instant::now(),
+            )
+            .await;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let spoken = rx.recv().await.unwrap();
+                assert!(
+                    spoken.contains(expected) && !spoken.contains("PID"),
+                    "{q}: {spoken}"
+                );
+                assert_eq!(
+                    rt.state.read().await.recent_qa[0].answer.lines().next(),
+                    Some(spoken.as_str())
+                );
+                while !matches!(rt.state.read().await.voice_phase, VoicePhase::Listening) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn silent_failure_releases_transcription_and_accepts_next_question() {
+        let mut rt = JarvisRuntime::new_synthetic();
+        rt.perf_unavailable = true;
+        {
+            let mut s = rt.state.write().await;
+            s.running = true;
+            s.voice_phase = VoicePhase::Transcribing;
+        }
+        voice(&rt).await;
+        {
+            let s = rt.state.read().await;
+            assert!(matches!(s.voice_phase, VoicePhase::Listening));
+            assert!(s.recent_qa[0].answer.contains("不可用"));
+        }
+        rt.perf_unavailable = false;
+        rt.state.write().await.running = false;
+        voice(&rt).await;
+        let s = rt.state.read().await;
+        assert!(matches!(s.voice_phase, VoicePhase::Idle));
+        assert_eq!(s.recent_qa.len(), 2);
+        assert!(s.recent_qa[0].answer.contains("88%"));
     }
     async fn voice(rt: &JarvisRuntime) {
         rt.execute_qa_pipeline(
