@@ -1098,6 +1098,33 @@ async fn short_line(api: &ApiProviderConfig, prompt: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn perf_check_consumes_offer_and_shader_followup() {
+        let rt = JarvisRuntime::new_synthetic();
+        let snapshot = {
+            let mut state = rt.state.write().await;
+            state.advanced_settings.minecraft_instance_dir = Some("fixture".into());
+            state.minecraft_pack = Some(crate::minecraft::modpack::Overview {
+                directory: "fixture".into(),
+                ..Default::default()
+            });
+            state.clone()
+        };
+        rt.shader_utterance("支持光影吗", &snapshot, 0).await;
+        assert!(rt.shader_intent("装个轻量的", &snapshot).is_some());
+        {
+            let mut plan = rt.schedule();
+            plan.pending = Some((Instant::now(), article(100)));
+            plan.context = Some((Instant::now(), "合成公告".into()));
+        }
+        rt.execute_qa_pipeline(
+            "CPU占用多少".into(), true, None, Some(("synthetic-asr".into(), 0, 0)), Instant::now(),
+        ).await;
+        assert!(rt.state.read().await.recent_qa[0].answer.starts_with("整机 CPU"));
+        assert!(rt.take_companion_offer("好").is_none());
+        assert!(rt.companion_turn().is_none());
+        assert!(rt.shader_intent("装个轻量的", &snapshot).is_none());
+    }
     fn at(h: u32, m: u32, s: u32) -> NaiveDateTime {
         chrono::NaiveDate::from_ymd_opt(2026, 12, 13)
             .unwrap()

@@ -96,6 +96,11 @@ pub struct JarvisRuntime {
     attached_pid: Arc<RwLock<Option<u32>>>,
     last_save_mtime: Arc<Mutex<Option<SystemTime>>>,
     speech_generation: Arc<AtomicU64>,
+    #[cfg(test)]
+    perf_unavailable: bool,
+    #[cfg(test)]
+    perf_observer: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    perf_slot: Arc<tokio::sync::Semaphore>,
     qa_in_flight: Arc<AtomicBool>,
     qa_idle: Arc<Notify>,
     qa_interrupts: watch::Sender<()>,
@@ -297,6 +302,7 @@ mod pbz_wiki;
 mod mic;
 mod mic_check;
 mod memory;
+mod perf_check;
 mod qa;
 mod elden_context;
 mod speech;
@@ -441,6 +447,11 @@ impl JarvisRuntime {
             attached_pid: Arc::new(RwLock::new(None)),
             last_save_mtime: Arc::new(Mutex::new(None)),
             speech_generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            perf_unavailable: false,
+            #[cfg(test)]
+            perf_observer: None,
+            perf_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             qa_in_flight: Arc::new(AtomicBool::new(false)),
             qa_idle: Arc::new(Notify::new()),
             qa_interrupts: watch::channel(()).0,

@@ -1868,6 +1868,10 @@ impl JarvisRuntime {
         }
         if attached_image.is_none() {
             if let UtteranceDecision::Ask(question) = &decision {
+                if let Some(metric) = perf_check::requested(question) {
+                    self.performance_reply(question, metric, &snapshot_before, initial_speech_gen, input_ended_at).await;
+                    return;
+                }
                 if universal::route(&snapshot_before.game_status,question)
                     && !(matches!(snapshot_before.game_status,GameAttachStatus::NoGame)
                         && !self.synthetic && foreground_wuthering_cloud_pid().is_some()) {
