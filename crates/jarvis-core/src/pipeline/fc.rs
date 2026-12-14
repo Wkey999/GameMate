@@ -880,6 +880,30 @@ impl JarvisRuntime {
                             "请明确说明要提醒的时间和事项，例如「30秒后提醒我喝水」。".into(),
                         );
                     }
+                    let clarifies_action = ["改成", "换成", "改期", "再加", "多加", "另外"]
+                        .iter()
+                        .any(|k| original.contains(k));
+                    if !clarifies_action && !self.state.read().await.pending_reminders.is_empty() {
+                        let when_label = if let Some(s) =
+                            args.get("delay_seconds").and_then(serde_json::Value::as_i64)
+                        {
+                            format!("{s}秒后")
+                        } else if let Some(m) =
+                            args.get("delay_minutes").and_then(serde_json::Value::as_i64)
+                        {
+                            format!("{m}分钟后")
+                        } else if let Some(t) = args
+                            .get("target_local_time")
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            t.to_string()
+                        } else {
+                            "这个时间".to_string()
+                        };
+                        return FcDispatch::Blocked(format!(
+                            "你刚才已经设了一条待提醒，是要改成{when_label}，还是再多加一条{when_label}的提醒？"
+                        ));
+                    }
                 }
                 let receipt = self
                     .execute_schedule_reminder(fence, &args, chrono::Local::now())

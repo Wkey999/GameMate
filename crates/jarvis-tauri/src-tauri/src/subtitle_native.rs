@@ -526,7 +526,7 @@ mod win32 {
                 height: 24,
                 bgra: [51u8, 108, 190, 255].repeat(74 * 24),
             };
-            assert!(present_layered(base, &backing, x, y, false, false));
+            assert!(present_layered(base, &backing, x, y, false, false).0);
             let cold = Instant::now();
             let (mut comp, _) = crate::subtitle_composition::Composition::new().unwrap();
             println!("device init {:?}", cold.elapsed());
@@ -792,9 +792,13 @@ mod win32 {
                 }
                 0
             }
-            WM_MOUSEACTIVATE if !ctx_ptr.is_null() => {
-                let unlocked = unsafe { (&*ctx_ptr).inner.state.lock().unwrap().unlocked };
-                if let Some(res) = locked_mouse_activate_result(unlocked) {
+            WM_MOUSEACTIVATE => {
+                let unlocked = if ctx_ptr.is_null() {
+                    false
+                } else {
+                    unsafe { (&*ctx_ptr).inner.state.lock().unwrap().unlocked }
+                };
+                if let Some(res) = mouse_activate_result(!ctx_ptr.is_null(), unlocked) {
                     res
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -845,6 +849,14 @@ mod win32 {
     // One bounded diagnostic entry per visible change, no spoken text, screenshots or audio.
     pub(super) fn locked_mouse_activate_result(unlocked: bool) -> Option<LRESULT> {
         (!unlocked).then_some(MA_NOACTIVATE as LRESULT)
+    }
+
+    pub(super) fn mouse_activate_result(has_ctx: bool, unlocked: bool) -> Option<LRESULT> {
+        if !has_ctx {
+            Some(MA_NOACTIVATE as LRESULT)
+        } else {
+            locked_mouse_activate_result(unlocked)
+        }
     }
 
     fn trace(event: &str, draw_us: u128, submit_us: u128, error: i32) {
@@ -1064,8 +1076,12 @@ mod win32 {
             if let Some(c) = self.composition.as_mut() {
                 c.hide();
             }
-            let ok = unsafe {
+            let (ok, fg_changed) = unsafe {
                 present_layered(hwnd, &surface, x, y, frame.unlocked, self.legacy_visible)
+            };
+            let timing = crate::subtitle_composition::PresentTiming {
+                fg_changed,
+                ..Default::default()
             };
             if ok {
                 self.legacy_visible = true;
@@ -1077,10 +1093,17 @@ mod win32 {
                     "win32"
                 };
                 self.last = Some(frame);
-                trace(mode, draw, submit.elapsed().as_micros(), error);
+                trace_detailed(mode, draw, submit.elapsed().as_micros(), error, 0, timing);
             } else {
                 self.reset(hwnd);
-                trace("win32_failed", draw, submit.elapsed().as_micros(), error);
+                trace_detailed(
+                    "win32_failed",
+                    draw,
+                    submit.elapsed().as_micros(),
+                    error,
+                    0,
+                    timing,
+                );
             }
         }
     }
@@ -1135,7 +1158,7 @@ mod win32 {
         dst_y: i32,
         unlocked: bool,
         visible: bool,
-    ) -> bool {
+    ) -> (bool, bool) {
         let (width, height) = (surface.width, surface.height);
         unsafe {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
@@ -1197,7 +1220,7 @@ mod win32 {
                     DeleteDC(mem_dc);
                 }
             }
-            return false;
+            return (false, false);
         }
         let old_bmp = unsafe { SelectObject(mem_dc, hbmp) };
         unsafe {
@@ -1247,8 +1270,8 @@ mod win32 {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     ) != 0);
-            let _fg_changed = fg_before != GetForegroundWindow();
-            shown
+            let fg_changed = fg_before != GetForegroundWindow();
+            (shown, fg_changed)
         }
     }
 }
@@ -1412,10 +1435,79 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn locked_mouse_activate_returns_ma_noactivate() {
-        assert_eq!(
-            win32::locked_mouse_activate_result(false),
-            Some(windows_sys::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize)
-        );
+        let ma = windows_sys::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize;
+        assert_eq!(win32::locked_mouse_activate_result(false), Some(ma));
         assert_eq!(win32::locked_mouse_activate_result(true), None);
+        assert_eq!(win32::mouse_activate_result(false, false), Some(ma));
+        assert_eq!(win32::mouse_activate_result(false, true), Some(ma));
+        assert_eq!(win32::mouse_activate_result(true, false), Some(ma));
+        assert_eq!(win32::mouse_activate_result(true, true), None);
+    }
+
+    #[test]
+    fn canvas_placement_avoids_swp_for_centered_subtitles_and_clamps_right_edge() {
+        use crate::subtitle_composition::CompositionLifecycle;
+        let mut lc = CompositionLifecycle::default();
+        let vs = (0, 0, 1920, 1080);
+
+        // First frame (400x80) centered at x=960-200=760, y=900
+        let (resized, _, cap) = lc.plan_present_canvas(400, 80, vs.2, vs.3);
+        assert!(resized);
+        assert_eq!(cap, (1024, 192));
+        let p1 = CompositionLifecycle::plan_canvas_placement(
+            false,
+            resized,
+            None,
+            (760, 900, 400, 80),
+            cap,
+            vs,
+        );
+        assert!(p1.needs_set_window_pos);
+        assert_eq!(p1.bounds, (448, 788, 1024, 192));
+        assert_eq!((p1.bounds.0 + p1.dst_x, p1.bounds.1 + p1.dst_y), (760, 900));
+
+        // Second frame (640x80) centered at x=960-320=640, y=900: inside same canvas -> ZERO SetWindowPos
+        let (resized2, _, cap2) = lc.plan_present_canvas(640, 80, vs.2, vs.3);
+        assert!(!resized2);
+        let p2 = CompositionLifecycle::plan_canvas_placement(
+            true,
+            resized2,
+            Some(p1.bounds),
+            (640, 900, 640, 80),
+            cap2,
+            vs,
+        );
+        assert!(!p2.needs_set_window_pos);
+        assert_eq!(p2.bounds, p1.bounds);
+        assert_eq!((p2.bounds.0 + p2.dst_x, p2.bounds.1 + p2.dst_y), (640, 900));
+
+        // Third frame (300x80) centered at x=960-150=810, y=900: still ZERO SetWindowPos
+        let (resized3, _, cap3) = lc.plan_present_canvas(300, 80, vs.2, vs.3);
+        assert!(!resized3);
+        let p3 = CompositionLifecycle::plan_canvas_placement(
+            true,
+            resized3,
+            Some(p2.bounds),
+            (810, 900, 300, 80),
+            cap3,
+            vs,
+        );
+        assert!(!p3.needs_set_window_pos);
+        assert_eq!((p3.bounds.0 + p3.dst_x, p3.bounds.1 + p3.dst_y), (810, 900));
+
+        // Near right edge: must clamp bounds within [0, 1920] and never overflow
+        let p_right = CompositionLifecycle::plan_canvas_placement(
+            false,
+            false,
+            None,
+            (1500, 900, 400, 80),
+            cap,
+            vs,
+        );
+        assert!(p_right.bounds.0 + p_right.bounds.2 <= vs.0 + vs.2);
+        assert_eq!(
+            (p_right.bounds.0 + p_right.dst_x, p_right.bounds.1 + p_right.dst_y),
+            (1500, 900)
+        );
     }
 }

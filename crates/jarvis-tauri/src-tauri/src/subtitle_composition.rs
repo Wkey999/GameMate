@@ -30,6 +30,14 @@ pub(super) struct PresentTiming {
     pub fg_changed: bool,
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CanvasPlacement {
+    pub needs_set_window_pos: bool,
+    pub bounds: (i32, i32, i32, i32),
+    pub dst_x: i32,
+    pub dst_y: i32,
+}
+
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompositionLifecycle {
     pub device_ready: bool,
@@ -66,6 +74,61 @@ impl CompositionLifecycle {
         self.content_attached = true;
         self.window_visible = true;
         (resized, rebind, self.surface_cap.unwrap())
+    }
+
+    pub(crate) fn plan_present_canvas(
+        &mut self,
+        w: i32,
+        h: i32,
+        max_w: i32,
+        max_h: i32,
+    ) -> (bool, bool, (i32, i32)) {
+        let min_w = 1024.min(max_w.max(1));
+        let min_h = 192.min(max_h.max(1));
+        self.plan_present(w.max(min_w), h.max(min_h), max_w, max_h)
+    }
+
+    pub(crate) fn plan_canvas_placement(
+        was_visible: bool,
+        resized: bool,
+        current_bounds: Option<(i32, i32, i32, i32)>,
+        frame_rect: (i32, i32, i32, i32),
+        cap: (i32, i32),
+        virtual_screen: (i32, i32, i32, i32),
+    ) -> CanvasPlacement {
+        let (x, y, w, h) = frame_rect;
+        let (cap_w, cap_h) = cap;
+        let (vx, vy, vw, vh) = virtual_screen;
+        if was_visible && !resized {
+            if let Some((bx, by, cw, ch)) = current_bounds {
+                if cw == cap_w
+                    && ch == cap_h
+                    && x >= bx
+                    && y >= by
+                    && x + w <= bx + cw
+                    && y + h <= by + ch
+                {
+                    return CanvasPlacement {
+                        needs_set_window_pos: false,
+                        bounds: (bx, by, cw, ch),
+                        dst_x: x - bx,
+                        dst_y: y - by,
+                    };
+                }
+            }
+        }
+        let max_bx = vx + (vw - cap_w).max(0);
+        let max_by = vy + (vh - cap_h).max(0);
+        let bx = (x + w / 2 - cap_w / 2).clamp(vx, max_bx);
+        let by = (y + h - cap_h).clamp(vy, max_by);
+        let dst_x = (x - bx).clamp(0, (cap_w - w).max(0));
+        let dst_y = (y - by).clamp(0, (cap_h - h).max(0));
+        CanvasPlacement {
+            needs_set_window_pos: true,
+            bounds: (bx, by, cap_w, cap_h),
+            dst_x,
+            dst_y,
+        }
     }
 
     pub(crate) fn on_short_idle(&mut self) {
@@ -225,11 +288,22 @@ impl Composition {
         }
         unsafe {
             let fg_before = GetForegroundWindow();
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let max_w = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1920);
             let max_h = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1080);
             let t_surf = Instant::now();
             let was_visible = self.lifecycle.window_visible;
-            let (resized, rebind, (cap_w, cap_h)) = self.lifecycle.plan_present(w, h, max_w, max_h);
+            let (resized, rebind, (cap_w, cap_h)) =
+                self.lifecycle.plan_present_canvas(w, h, max_w, max_h);
+            let placement = CompositionLifecycle::plan_canvas_placement(
+                was_visible,
+                resized,
+                self.bounds,
+                (x, y, w, h),
+                (cap_w, cap_h),
+                (vx, vy, max_w, max_h),
+            );
             if resized {
                 let surface = self.compositor.CreateSurface(
                     cap_w as u32,
@@ -263,7 +337,11 @@ impl Composition {
                     front: 0,
                     back: 1,
                 };
-                if w == cap_w && h == cap_h {
+                if w == cap_w
+                    && h == cap_h
+                    && placement.dst_x == 0
+                    && placement.dst_y == 0
+                {
                     self.context.UpdateSubresource(
                         &tex,
                         0,
@@ -279,13 +357,14 @@ impl Composition {
                     } else {
                         self.scratch.fill(0);
                     }
-                    let copy_w = w.min(cap_w) as usize * 4;
-                    let copy_h = h.min(cap_h) as usize;
+                    let copy_w = w.min(cap_w - placement.dst_x).max(0) as usize * 4;
+                    let copy_h = h.min(cap_h - placement.dst_y).max(0) as usize;
                     let src_stride = w as usize * 4;
                     let dst_stride = cap_w as usize * 4;
                     for row in 0..copy_h {
                         let s0 = row * src_stride;
-                        let d0 = row * dst_stride;
+                        let d0 = (placement.dst_y as usize + row) * dst_stride
+                            + placement.dst_x as usize * 4;
                         self.scratch[d0..d0 + copy_w]
                             .copy_from_slice(&frame.bgra[s0..s0 + copy_w]);
                     }
@@ -314,7 +393,8 @@ impl Composition {
             let commit_us = t_commit.elapsed().as_micros();
 
             let mut swp_us = 0;
-            if !was_visible || self.bounds != Some((x, y, cap_w, cap_h)) {
+            if placement.needs_set_window_pos {
+                let (bx, by, cw, ch) = placement.bounds;
                 let t_swp = Instant::now();
                 let flags = SWP_NOACTIVATE
                     | SWP_NOOWNERZORDER
@@ -323,10 +403,10 @@ impl Composition {
                     } else {
                         SWP_NOZORDER
                     };
-                if SetWindowPos(self.popup.0.0, HWND_TOPMOST, x, y, cap_w, cap_h, flags) == 0 {
+                if SetWindowPos(self.popup.0.0, HWND_TOPMOST, bx, by, cw, ch, flags) == 0 {
                     return Err(Error::from_thread());
                 }
-                self.bounds = Some((x, y, cap_w, cap_h));
+                self.bounds = Some(placement.bounds);
                 swp_us = t_swp.elapsed().as_micros();
             }
             let fg_after = GetForegroundWindow();

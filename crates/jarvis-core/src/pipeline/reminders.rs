@@ -138,9 +138,21 @@ fn parse(q: &str, now: NaiveDateTime) -> Option<Value> {
         }
     }
 
-    // 3. Direct "倒计时<duration>" / "计时<duration>"
+    // 3. Direct "倒计时<duration>" / "计时<duration>" / "(定个)<duration>(的)倒计时"
+    let countdown_q = ["定个", "设个", "来个", "开个", "定时"]
+        .iter()
+        .find_map(|p| q.strip_prefix(p))
+        .unwrap_or(q)
+        .trim();
     for prefix in ["倒计时", "计时"] {
-        if let Some(rest) = q.strip_prefix(prefix) {
+        if let Some(rest) = countdown_q.strip_prefix(prefix) {
+            if let Some((key, val)) = parse_duration_spec(rest.trim()) {
+                return Some(json!({"text": "倒计时结束", key: val}));
+            }
+        }
+    }
+    for suffix in ["的倒计时", "倒计时", "的计时", "计时"] {
+        if let Some(rest) = countdown_q.strip_suffix(suffix) {
             if let Some((key, val)) = parse_duration_spec(rest.trim()) {
                 return Some(json!({"text": "倒计时结束", key: val}));
             }
@@ -290,7 +302,7 @@ impl JarvisRuntime {
         now: DateTime<Local>,
     ) -> Option<String> {
         let Some(args) = parse(q, now.naive_local()) else {
-            let explicit_attempt = (q.contains("提醒我") || q.contains("倒计时") || q.contains("计时"))
+            let explicit_attempt = q.contains("提醒我")
                 && !["他说", "她说", "我说过", "比如", "例如", "举例", "别提醒", "不要提醒", "别计时", "不要定", "取消"]
                     .iter()
                     .any(|b| q.contains(b))
@@ -852,7 +864,19 @@ mod tests {
         assert!(r2.contains("提醒你"), "{r2}");
         assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 1);
 
-        // (3) Follow-up "那30秒之后呢" via FC schedule_reminder when prior turn was a timer
+        // (3) "帮我定个2分钟的倒计时" succeeds; non-command chat about countdown is NOT intercepted
+        let r_cd = rt
+            .reminder_request("帮我定个2分钟的倒计时", &fence, now_dt)
+            .await
+            .unwrap();
+        assert!(r_cd.contains("提醒你"), "{r_cd}");
+        assert!(rt.reminder_request("你刚才的倒计时修好了吗", &fence, now_dt).await.is_none());
+        assert!(rt.reminder_request("倒计时修好了", &fence, now_dt).await.is_none());
+        let count_after_cd = rt.memory_store.reminders(now_ms).unwrap().len();
+        assert_eq!(count_after_cd, 2);
+
+        // (4) Follow-up "那30秒之后呢" via FC schedule_reminder when prior turn was a timer:
+        // with pending_reminders active, clarify first instead of silently stacking!
         rt.state.write().await.recent_qa.insert(
             0,
             QaEvidenceRecord {
@@ -876,11 +900,42 @@ mod tests {
             name: "schedule_reminder".into(),
             arguments: serde_json::json!({ "text": "30秒到了", "delay_seconds": 30 }).to_string(),
         };
-        let res = rt
+        let clarify = rt
             .handle_fc_calls(&[fc_call.clone()], &specs, "那30秒之后呢", &fence)
             .await;
-        assert!(matches!(res, fc::FcDispatch::Handled(_)), "{res:?}");
+        match clarify {
+            fc::FcDispatch::Blocked(msg) => {
+                assert!(msg.contains("是要改成30秒后，还是再多加一条30秒后的提醒"), "{msg}");
+            }
+            other => panic!("expected clarification, got {other:?}"),
+        }
         assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 2);
+
+        // Explicit "再加" proceeds even when pending_reminders is non-empty
+        let add_res = rt
+            .handle_fc_calls(&[fc_call.clone()], &specs, "再加一条30秒后的", &fence)
+            .await;
+        assert!(matches!(add_res, fc::FcDispatch::Handled(_)), "{add_res:?}");
+        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 3);
+
+        // When no pending_reminders exist in state, "那30秒之后呢" in timer context writes directly
+        let pending_ids: Vec<String> = rt
+            .state
+            .read()
+            .await
+            .pending_reminders
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        for id in pending_ids {
+            rt.cancel_pending(id).await.unwrap();
+        }
+        assert!(rt.state.read().await.pending_reminders.is_empty());
+        let direct_res = rt
+            .handle_fc_calls(&[fc_call.clone()], &specs, "那30秒之后呢", &fence)
+            .await;
+        assert!(matches!(direct_res, fc::FcDispatch::Handled(_)), "{direct_res:?}");
+        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 1);
 
         // Quotes and vetoes must NEVER create reminders
         for blocked in ["举例两分钟后叫我", "他说“30秒后提醒我”", "别提醒我", "别计时"] {
@@ -888,6 +943,6 @@ mod tests {
             let b_res = rt.handle_fc_calls(&[fc_call.clone()], &specs, blocked, &fence).await;
             assert!(matches!(b_res, fc::FcDispatch::Blocked(_)), "{blocked}: {b_res:?}");
         }
-        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 2);
+        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 1);
     }
 }
