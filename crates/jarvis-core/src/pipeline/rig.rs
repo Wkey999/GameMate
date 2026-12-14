@@ -377,9 +377,12 @@ impl Round {
                 }
             }
             "inspect_minecraft_modpack" => {
+                if !self.fence.same_minecraft(&state) {return "实例已变化，请重新提问。".into()}
                 let action = args["action"].as_str().unwrap_or("overview");
                 let query = if action == "quests" && !q.is_empty() { q } else { action };
+                let query=if crate::minecraft::modpack::ordinal(&self.question).is_some() || crate::minecraft::modpack::asks_name(&self.question){&self.question}else{query};
                 let data = self.rt.inspect_pack(query).await;
+                if !self.fence.same_minecraft(&*self.rt.state.read().await){return "实例已变化，请重新提问。".into()}
                 ToolOutput::json(json!({"untrusted_read_only_data": data}))
             }
             "get_weather" => {
@@ -811,6 +814,23 @@ mod tests {
             .await,
             Some(Err(_))
         ));
+    }
+    #[tokio::test]
+    async fn rig_shader_cannot_supply_its_own_name() {
+        let (mut r, mut s, _) = fixture().await;
+        s.game_status=GameAttachStatus::Attached{game_id:"minecraft_java".into(),display_name:"MC".into(),save_tier:String::new()};
+        *r.rt.state.write().await=s.clone();
+        r.fence=fc::FcFence::new(&s,0);
+        let specs=r.rt.round_tool_specs(&s.advanced_settings,false).await;
+        let q="帮我装个光影";
+        let model=MockCompletionModel::from_stream_turns([vec![
+            E::tool_call("shader","install_minecraft_shader",json!({"query":"ModelChoice"})),
+            E::final_response_with_total_tokens(4),
+        ]]);
+        let mut out=r.drive(AgentBuilder::new(model),&specs,&[],Message::user(q),&s,|_|panic!()).await.unwrap().unwrap();
+        assert_eq!(r.rt.handle_fc_calls(&out.tool_calls,&specs,q,&r.fence).await,fc::FcDispatch::Invalid);
+        r.rt.resolve_fc_outcome(&mut out,&specs,q,&r.fence).await;
+        assert!(r.rt.agent_gate.lock().await.pending().is_none());
     }
     #[tokio::test]
     async fn rig_custom_action_waits_for_host_approval() {

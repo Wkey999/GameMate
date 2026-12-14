@@ -1863,6 +1863,7 @@ impl JarvisRuntime {
             )
         };
         if attached_image.is_some() {
+            self.clear_shader_topic();
             self.clear_companion_context();
         }
         if attached_image.is_none() {
@@ -1870,6 +1871,7 @@ impl JarvisRuntime {
                 let offer = self.take_companion_offer(question);
                 // Never interpret a quoted reminder body as a delegation or desktop command.
                 if question.contains("提醒我") {
+                    self.clear_shader_topic();
                     if !self.handle_companion_input(question, offer, &snapshot_before, initial_speech_gen).await {
                         self.reset_to_listening().await;
                     }
@@ -2752,6 +2754,13 @@ impl JarvisRuntime {
                         self.pbz_slot(pid,&cleaned_question).await
                     } else {live};
                     answer.inspect(|_|sources.push(pbz::SOURCE.into()))
+                }
+                _ if super::modpack::mc_context(&snapshot_before)
+                    && (crate::minecraft::modpack::asks_name(&cleaned_question)
+                        || crate::minecraft::modpack::ordinal(&cleaned_question).is_some()
+                        || cleaned_question.contains("任务书")) => {
+                    sources.push("我的世界 · 本地整合包".into());
+                    Some(self.inspect_pack(&cleaned_question).await)
                 }
                 super::companion::Adapter::Minecraft if crate::minecraft::interested(&cleaned_question) => {
                     let pid = *self.attached_pid.read().await;

@@ -156,6 +156,7 @@ fn ids(v: &Value) -> Vec<String> {
 #[derive(Debug)]
 pub(super) struct Chapter {
     order: (i64, i64),
+    group: String,
     title: String,
     quests: Vec<Quest>,
 }
@@ -213,6 +214,7 @@ fn better(data: &Value) -> Vec<Chapter> {
             }
         }
         lines.push(Chapter {
+            group: String::new(),
             order: (0, number(&c["order:3"])),
             title,
             quests,
@@ -220,13 +222,112 @@ fn better(data: &Value) -> Vec<Chapter> {
     }
     lines
 }
+
+type Translations = std::collections::HashMap<String, String>;
+fn merge_json(map: &mut Translations, raw: &[u8]) {
+    if let Ok(Value::Object(data)) = serde_json::from_slice(raw) {
+        for (k, v) in data {
+            if map.len() >= 50000 {
+                break;
+            }
+            if k.len() <= 256
+                && let Some(val) = v.as_str()
+            {
+                map.entry(k).or_insert_with(|| clean(val));
+            }
+        }
+    }
+}
+fn translations(s: &mut Scan, root: &Path) -> Translations {
+    let mut map = Translations::new();
+    let mut budget = Scan {
+        bytes: s.bytes.min(12 << 20),
+        entries: 4096,
+        ..Default::default()
+    };
+    let packs = budget.list(&root.join("resourcepacks"));
+    for assets in std::iter::once(root.join("kubejs/assets")).chain(
+        packs
+            .iter()
+            .filter(|p| p.is_dir())
+            .take(32)
+            .map(|p| p.join("assets")),
+    ) {
+        for namespace in budget.list(&assets).into_iter().take(512) {
+            if let Some(raw) = budget.bytes(&namespace.join("lang/zh_cn.json"), false, false) {
+                merge_json(&mut map, &raw)
+            }
+        }
+    }
+    // Never extract. Only read small archives and exact language members, with separate inflation limits.
+    static MEMBER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^assets/[a-z0-9_-]+/lang/zh_cn\.json$").unwrap());
+    for file in packs.iter().filter(|p| ext(p, "zip")).take(32) {
+        if !fs::symlink_metadata(file).is_ok_and(|m| m.len() <= FILE) {
+            continue;
+        }
+        let Some(raw) = budget.bytes(file, false, false) else {
+            continue;
+        };
+        let Ok(entries) = crate::archive::read_entries(&raw) else {
+            continue;
+        };
+        for e in entries
+            .iter()
+            .take(4096)
+            .filter(|e| MEMBER.is_match(&e.name))
+            .take(256)
+        {
+            if budget.bytes == 0 {
+                break;
+            }
+            let Ok(body) = crate::archive::entry_body(&raw, e) else {
+                continue;
+            };
+            let mut data = Vec::new();
+            let limit = FILE.min(budget.bytes);
+            let result = match e.method {
+                0 => body.take(limit + 1).read_to_end(&mut data),
+                8 => flate2::read::DeflateDecoder::new(body)
+                    .take(limit + 1)
+                    .read_to_end(&mut data),
+                _ => continue,
+            };
+            budget.bytes = budget.bytes.saturating_sub(data.len() as u64);
+            if result.is_ok() && data.len() as u64 <= limit {
+                merge_json(&mut map, &data)
+            }
+        }
+    }
+    s.bytes -= s.bytes.min(12 << 20) - budget.bytes;
+    map
+}
+fn translate(map: &Translations, raw: &str) -> String {
+    let key = raw.trim_matches(['{', '}']);
+    map.get(key).cloned().unwrap_or_else(|| clean(raw))
+}
+fn target(map: &Translations, id: &str) -> String {
+    let key = id.replace(':', ".");
+    let label = ["item", "block", "dimension"]
+        .iter()
+        .find_map(|prefix| map.get(&format!("{prefix}.{key}")).map(String::as_str))
+        .or(match id {
+            "minecraft:overworld" => Some("主世界"),
+            "minecraft:iron_ingot" => Some("铁锭"),
+            "minecraft:oak_log" => Some("橡木原木"),
+            _ => None,
+        });
+    label.map_or_else(|| id.into(), |v| format!("{v}（{id}）"))
+}
 pub(super) fn load(s: &mut Scan, root: &Path, pack: &mut Pack) {
     let base = root.join("config/ftbquests/quests");
     let lang = ["zh_cn", "en_us"]
         .map(|key| parse(&s.text(&base.join(format!("lang/{key}.snbt")))).unwrap_or_default());
     let groups = parse(&s.text(&base.join("chapter_groups.snbt"))).unwrap_or_default();
+    let mut group_names = std::collections::HashMap::new();
     let mut group = std::collections::HashMap::new();
     for (idx, g) in values(&groups["chapter_groups"]).iter().enumerate() {
+        group_names.insert(text(&g["id"]), text(&g["title"]));
         group.insert(
             text(&g["id"]),
             if g.get("order_index").is_some() {
@@ -236,19 +337,33 @@ pub(super) fn load(s: &mut Scan, root: &Path, pack: &mut Pack) {
             },
         );
     }
+    let map = if safe(&base) {
+        translations(s, root)
+    } else {
+        Translations::new()
+    };
     let localized = |v: &Value, kind: &str, id: &str, key: &str| {
         let k = format!("{kind}.{id}.{key}");
-        lang.iter()
-            .flat_map(|l| {
-                [
-                    text(&l[&k]),
-                    text(&l[k.to_lowercase()]),
-                    text(&l[format!("{kind}.{id}")][key]),
-                    text(&l[kind][id][key]),
-                ]
-            })
+        let lookup = |l: &Value| {
+            [
+                text(&l[&k]),
+                text(&l[k.to_lowercase()]),
+                text(&l[format!("{kind}.{id}")][key]),
+                text(&l[kind][id][key]),
+            ]
+            .into_iter()
             .find(|x| !x.is_empty())
-            .unwrap_or_else(|| text(&v[key]))
+        };
+        let raw = v[key]
+            .as_str()
+            .or_else(|| v[key]["translate"].as_str())
+            .filter(|s| !s.trim().is_empty());
+        lookup(&lang[0])
+            .or_else(|| map.get(&k).cloned())
+            .or_else(|| raw.map(|t| translate(&map, t)))
+            .or_else(|| Some(text(&v[key])).filter(|t| !t.is_empty()))
+            .or_else(|| lookup(&lang[1]))
+            .unwrap_or_default()
     };
     let mut remaining = 10_000usize;
     for path in s
@@ -283,20 +398,35 @@ pub(super) fn load(s: &mut Scan, root: &Path, pack: &mut Pack) {
             if desc.is_empty() {
                 desc = localized(q, "quest", &id, "subtitle")
             }
+            let mut title = localized(q, "quest", &id, "title");
             let mut items = vec![];
             for task in values(&q["tasks"]).into_iter().take(12) {
+                let task_title = localized(task, "task", &text(&task["id"]), "title");
+                if title.is_empty() {
+                    title = task_title
+                } else if !task_title.is_empty() && title != task_title {
+                    items.push(task_title)
+                }
                 let item = &task["item"];
                 let name = if item.is_object() {
-                    field(item, &["id", "item"])
+                    field(item, &["id", "item", "tag"])
                 } else {
-                    text(item)
+                    field(
+                        task,
+                        &["item", "dimension", "advancement", "entity", "biome"],
+                    )
                 };
                 if !name.is_empty() {
-                    items.push(name)
+                    let mut label = target(&map, &name);
+                    let count = number(&task["count"]).max(number(&item["Count"]));
+                    if count > 1 {
+                        label.push_str(&format!(" ×{count}"))
+                    }
+                    items.push(label)
                 }
             }
             quests.push(Quest {
-                title: localized(q, "quest", &id, "title"),
+                title,
                 id,
                 desc,
                 deps: ids(&q["dependencies"]),
@@ -304,6 +434,10 @@ pub(super) fn load(s: &mut Scan, root: &Path, pack: &mut Pack) {
             })
         }
         pack.chapters.push(Chapter {
+            group: group_names
+                .get(&text(&c["group"]))
+                .cloned()
+                .unwrap_or_default(),
             order: (
                 *group.get(&text(&c["group"])).unwrap_or(&0),
                 number(&c["order_index"]),
@@ -320,6 +454,9 @@ pub(super) fn load(s: &mut Scan, root: &Path, pack: &mut Pack) {
         pack.chapters = better(&v)
     }
     pack.chapters.sort_by_key(|c| c.order);
+    if s.public_only {
+        return;
+    }
     let Some(world) = s
         .list(&root.join("saves"))
         .into_iter()
@@ -362,6 +499,36 @@ pub(super) fn load(s: &mut Scan, root: &Path, pack: &mut Pack) {
         pack.advancements = Some(o.values().filter(|v| v["done"] == true).count())
     }
 }
+
+pub(crate) fn ordinal(q: &str) -> Option<usize> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"第\s*([0-9零〇一二两三四五六七八九十百]+)\s*([章张])").unwrap()
+    });
+    let m = RE.captures(q)?;
+    if &m[2] == "张"
+        && !["主线", "引导", "任务书", "章节"]
+            .iter()
+            .any(|k| q.contains(k))
+    {
+        return None;
+    }
+    if let Ok(n) = m[1].parse() {
+        return Some(n);
+    }
+    let (mut total, mut digit) = (0, 0);
+    for c in m[1].chars() {
+        match c {
+            '十' | '百' => {
+                total += digit.max(1) * if c == '十' { 10 } else { 100 };
+                digit = 0
+            }
+            '两' => digit = 2,
+            '〇' => digit = 0,
+            _ => digit = "零一二三四五六七八九".chars().position(|x| x == c)?,
+        }
+    }
+    Some(total + digit)
+}
 impl Pack {
     pub(super) fn progress(&self) -> String {
         if self.done.is_none() {
@@ -376,19 +543,39 @@ impl Pack {
     }
     pub(super) fn guide(&self, query: &str) -> String {
         let next = query == "next_step" || query.contains("下一步");
-        let key = if next || query == "quests" {
+        let index = ordinal(query);
+        let key = if index.is_some() || next || query == "quests" {
             String::new()
         } else {
             query.to_lowercase()
         };
         let mut out = vec![self.progress()];
-        for c in &self.chapters {
+        let names: std::collections::HashMap<_, _> = self
+            .chapters
+            .iter()
+            .flat_map(|c| c.quests.iter())
+            .map(|q| {
+                (
+                    &q.id,
+                    if q.title.is_empty() {
+                        q.items.first().cloned().unwrap_or_default()
+                    } else {
+                        q.title.clone()
+                    },
+                )
+            })
+            .collect();
+        for (i, c) in self.chapters.iter().enumerate() {
+            if index.is_some_and(|n| n != i + 1) {
+                continue;
+            }
             let completed = |q: &Quest| self.done.as_ref().is_some_and(|d| d.contains(&q.id));
             let count = self.done.as_ref().map_or("?".into(), |_| {
                 c.quests.iter().filter(|q| completed(q)).count().to_string()
             });
             let mut lines = vec![];
-            let chapter_matches = c.title.to_lowercase().contains(&key);
+            let chapter_matches = c.title.to_lowercase().contains(&key)
+                || (c.title.chars().count() >= 2 && key.contains(&c.title.to_lowercase()));
             for q in &c.quests {
                 if next
                     && (completed(q)
@@ -408,25 +595,82 @@ impl Pack {
                 } else {
                     "未完成"
                 };
-                let line = format!(
-                    "{} {} {} {} 前置 {:?} 目标 {:?}",
-                    q.id,
-                    q.title,
-                    state,
-                    q.desc,
-                    &q.deps[..q.deps.len().min(12)],
-                    q.items
-                );
-                if chapter_matches || line.to_lowercase().contains(&key) {
+                let line = if index.is_some() {
+                    let label = if q.title.is_empty() && q.items.is_empty() {
+                        "未命名任务"
+                    } else {
+                        &q.title
+                    };
+                    let desc = if q.title.is_empty() && q.items.is_empty() {
+                        q.desc.chars().take(45).collect::<String>()
+                    } else {
+                        String::new()
+                    };
+                    let deps_missing = q
+                        .deps
+                        .iter()
+                        .filter(|id| names.get(id).is_none_or(|n| n.is_empty()))
+                        .count();
+                    format!(
+                        "{}{}{}{}{}",
+                        label,
+                        desc,
+                        if q.items.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" 目标：{}", q.items.join("、"))
+                        },
+                        if deps_missing > 0 {
+                            format!("（另有{deps_missing}项前置未命名）")
+                        } else if q.deps.is_empty() {
+                            "（未列前置）".into()
+                        } else {
+                            String::new()
+                        },
+                        if self.done.is_some() { state } else { "" }
+                    )
+                } else {
+                    format!(
+                        "{} {} {} {} 前置 {:?} 目标 {:?}",
+                        q.id,
+                        q.title,
+                        state,
+                        q.desc,
+                        &q.deps[..q.deps.len().min(12)],
+                        q.items
+                    )
+                };
+                let deps = q
+                    .deps
+                    .iter()
+                    .take(12)
+                    .filter_map(|id| names.get(id))
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let line = if (next && index.is_none()) || deps.is_empty() {
+                    line
+                } else {
+                    format!("{line}（前置任务：{}）", deps.join("、"))
+                };
+                if chapter_matches
+                    || line.to_lowercase().contains(&key)
+                    || std::iter::once(&q.title).chain(q.items.iter()).any(|t| {
+                        let label = t.split('（').next().unwrap_or_default();
+                        label.chars().count() >= 2 && key.contains(&label.to_lowercase())
+                    })
+                {
                     lines.push(line)
                 }
                 if lines.len() >= if next { 2 } else { 4 } {
                     break;
                 }
             }
-            if !lines.is_empty() || (!next && key.is_empty()) {
+            if !lines.is_empty() || (!next && chapter_matches) {
                 out.push(format!(
-                    "{} ({count}/{}) {}",
+                    "第{}章 {} · {} ({count}/{}) {}",
+                    i + 1,
+                    c.group,
                     c.title,
                     c.quests.len(),
                     lines.join("；")

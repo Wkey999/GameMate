@@ -147,3 +147,20 @@ fn confirmed_bound_download_size_hash_and_no_overwrite() {
     assert_eq!(fs::read(file).unwrap(), b"existing");
     fs::remove_dir_all(root).unwrap()
 }
+
+#[tokio::test]
+async fn recommendation_does_not_send_local_data_and_failures_are_distinct(){
+    let mut i=instance();
+    i.name="私人实例".into();
+    let missing=search_with(&i,"推荐",|url:Url|async move{
+        let params=url.query_pairs().collect::<std::collections::HashMap<_,_>>();
+        assert_eq!(params["query"],"");
+        assert!(!url.as_str().contains("synthetic"));
+        Ok(json!({"hits":[]}))
+    }).await.unwrap_err();
+    assert!(missing.contains("未查到"));
+    assert_eq!(search_with(&i,"推荐",|_|async{Err(NETWORK)}).await.unwrap_err(),NETWORK);
+    i.engine="embeddium".into();
+    i.loader="Forge".into();
+    assert!(search_with(&i,"推荐",|_|async{panic!("no API before prerequisites")}).await.unwrap_err().contains("Oculus"));
+}

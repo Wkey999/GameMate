@@ -133,6 +133,7 @@ pub struct JarvisRuntime {
     agent_gate: Arc<Mutex<crate::tools::ActionGate>>,
     mcp: Arc<crate::tools::mcp::McpManager>,
     modpack_scan: Arc<Mutex<()>>,
+    shader_topic: Arc<std::sync::Mutex<Option<modpack::ShaderTopic>>>,
     mcp_interrupt_epoch: Arc<AtomicU64>,
     agent_registry: Arc<RwLock<crate::tools::ToolRegistry>>,
     agent_executor: Arc<dyn crate::tools::ToolExecutor>,
@@ -472,6 +473,7 @@ impl JarvisRuntime {
             agent_gate: Arc::new(Mutex::new(crate::tools::ActionGate::default())),
             mcp,
             modpack_scan: Arc::new(Mutex::new(())),
+            shader_topic: Default::default(),
             mcp_interrupt_epoch: Arc::new(AtomicU64::new(0)),
             agent_registry: Arc::new(RwLock::new(crate::tools::ToolRegistry::default())),
             agent_executor: Arc::new(crate::tools::NativeExecutor),
@@ -895,6 +897,7 @@ impl JarvisRuntime {
                     }
                 }
                 if guard.advanced_settings.minecraft_instance_dir != settings.minecraft_instance_dir {
+                    self.clear_shader_topic();
                     guard.minecraft_cache = None;
                     guard.minecraft_pack = None;
                     self.mcp_interrupt_epoch.fetch_add(1, Ordering::SeqCst);
@@ -1602,6 +1605,7 @@ impl JarvisRuntime {
     }
 
     fn cancel_active_reply(&self) -> u64 {
+        self.clear_shader_topic();
         let generation = self.cancel_for_input();
         self.clear_companion_context();
         generation

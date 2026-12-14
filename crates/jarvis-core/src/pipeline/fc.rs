@@ -65,6 +65,8 @@ fn explicitly_requests_delegation(text: &str, agent: crate::tools::Agent) -> boo
 pub(super) struct FcFence {
     pub generation: u64,
     revision: u64,
+    minecraft_selection: Option<String>,
+    minecraft_directory: Option<String>,
     game: GameAttachStatus,
     scope: ConversationScope,
 }
@@ -659,11 +661,17 @@ mod tests {
     }
 }
 impl FcFence {
+    pub(super) fn same_minecraft(&self,s:&SnapshotStatus)->bool {
+        self.minecraft_selection==s.advanced_settings.minecraft_instance_dir
+            && self.minecraft_directory.as_deref().is_none_or(|d|s.minecraft_pack.as_ref().is_some_and(|p|p.directory==d))
+    }
     pub(super) fn approval_identity(&self, interrupt: u64) -> String { serde_json::to_string(&(interrupt,self.revision,&self.game,&self.scope)).unwrap_or_default() }
     pub(super) fn new(status: &SnapshotStatus, generation: u64) -> Self {
         Self {
             generation,
             revision: status.conversation_revision,
+            minecraft_selection: status.advanced_settings.minecraft_instance_dir.clone(),
+            minecraft_directory: status.minecraft_pack.as_ref().map(|p|p.directory.clone()),
             game: status.game_status.clone(),
             scope: ConversationScope::new(&status.persona_config.tone, &status.game_status),
         }
@@ -796,36 +804,14 @@ impl JarvisRuntime {
         }
         let receipt = match call {
             BuiltinCall::Shader(q) => {
-                let shader_topic = original.contains("光影")
-                    || lower.contains("shader")
-                    || self.state.read().await.recent_qa.iter().take(2).any(|turn| {
-                        let q_low = turn.question.to_ascii_lowercase();
-                        let a_low = turn.answer.to_ascii_lowercase();
-                        turn.question.contains("光影")
-                            || turn.answer.contains("光影")
-                            || q_low.contains("shader")
-                            || a_low.contains("shader")
-                    });
-                let mut core_q = q.to_lowercase();
-                for token in ["shaders", "shader", "光影", "包", "的", "化"] {
-                    core_q = core_q.replace(token, "");
+                let state=self.state.read().await.clone();
+                if !fence.same_minecraft(&state){return FcDispatch::Cancelled}
+                let Some(user_query)=self.shader_intent(original,&state) else{return FcDispatch::Invalid};
+                if !q.trim().eq_ignore_ascii_case(user_query)
+                    && !(user_query=="轻量" && matches!(q.trim(),"轻量光影"|"lightweight"|"轻量化")){
+                    return FcDispatch::Invalid
                 }
-                let core_q: String = core_q.chars().filter(|c| !c.is_whitespace()).collect();
-                let q_lower = q.to_ascii_lowercase();
-                let query_matches = (!core_q.is_empty() && lower.contains(&core_q))
-                    || (!q_lower.is_empty() && lower.contains(&q_lower))
-                    || (["轻量", "低配", "不卡", "lightweight"]
-                        .iter()
-                        .any(|k| lower.contains(k))
-                        && (q.contains("轻量")
-                            || q_lower.contains("lightweight")
-                            || q_lower.contains("low")));
-                if ["不要", "不用", "别装", "别下", "怎么", "如何", "比如", "上次", "能否", "他说", "她说", "do not", "don't"].iter().any(|k| lower.contains(k))
-                    || !shader_topic
-                    || !["装","下载","install","download"].iter().any(|k| lower.contains(k))
-                    || !query_matches
-                { return FcDispatch::Invalid; }
-                self.propose_shader(&q, fence).await
+                self.propose_shader(user_query, fence).await
             }
             BuiltinCall::Control(action) => {
                 self.run_conversational_media(
@@ -986,7 +972,7 @@ mod shader_gate_tests {
     }
 
     #[tokio::test]
-    async fn shader_followup_context_and_relaxed_query_gate() {
+    async fn shader_followup_rejects_unscoped_history() {
         let rt = JarvisRuntime::new_synthetic();
         let state = rt.state.read().await.clone();
         let fence = FcFence::new(&state, rt.speech_generation.load(Ordering::SeqCst));
@@ -1000,7 +986,7 @@ mod shader_gate_tests {
             assert!(matches!(res, FcDispatch::Invalid), "expected Invalid without context for {q}");
         }
 
-        // Add recent shader Q&A within last 2 turns -> follow-up allowed.
+        // Unscoped or stale QA text must never grant permission.
         rt.state.write().await.recent_qa.insert(
             0,
             QaEvidenceRecord {
@@ -1023,7 +1009,7 @@ mod shader_gate_tests {
             let res = rt
                 .handle_fc_calls(&shader_call(q), &specs, "你装个轻量化的呗。", &fence)
                 .await;
-            assert!(!matches!(res, FcDispatch::Invalid), "expected allowed with context for {q}");
+            assert!(matches!(res, FcDispatch::Invalid), "stale context for {q}");
         }
 
         // Negation and question forms remain blocked even with shader context.

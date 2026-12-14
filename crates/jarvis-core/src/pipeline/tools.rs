@@ -523,6 +523,12 @@ impl JarvisRuntime {
     pub(super) async fn handle_agent_utterance(&self, text: &str) -> bool {
         let pending = self.agent_gate.lock().await.pending();
         let reply: String = if let (Some(pending), Some(accept)) = (pending, approval_answer(text)) {
+            if pending.kind.as_deref()==Some("minecraft_shader") && accept
+                && !matches!(text.trim().trim_end_matches(['。','！','!', '，', ',']),"确认执行"|"同意执行") {
+                self.queue_agent_notice("光影包尚未下载，请明确说「确认执行」或「取消」。".into(),None).await;
+                self.reset_to_listening().await;
+                return true;
+            }
             if pending.kind.as_deref() == Some("desktop_save") {
                 let _ = self.resolve_tool_approval(&pending.task_id, accept).await;
                 self.reset_to_listening().await;

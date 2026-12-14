@@ -15,7 +15,7 @@ const CDN: &str = "https://cdn.modrinth.com/data/";
 #[derive(Clone, Debug)]
 pub(crate) struct Proposal {
     pub instance: Overview,
-    name: String,
+    pub(crate) name: String,
     file: String,
     url: String,
     size: u64,
@@ -99,7 +99,7 @@ fn api_url(path: &str, params: &[(&str, String)]) -> Result<Url> {
     Ok(url)
 }
 
-fn loaders(info: &Overview) -> Result<Vec<&'static str>> {
+pub(crate) fn loaders(info: &Overview) -> Result<Vec<&'static str>> {
     if info.version == "未知" || info.directory.is_empty() {
         return Err("请在游戏启动台选择可识别版本的 MC 实例。");
     }
@@ -180,12 +180,13 @@ async fn search_with<F: std::future::Future<Output = Result<Value>> + Send>(
     api: impl Fn(Url) -> F + Send + Sync,
 ) -> Result<Proposal> {
     let allowed = loaders(info)?;
-    let q = if q.contains("轻量") {
+    let recommend=q=="推荐";
+    let q = if recommend {""} else if q=="轻量" {
         "lightweight"
     } else {
         q.trim()
     };
-    if q.is_empty() || q.len() > 120 || super::modpack::clean(q) != q || q.contains(':') {
+    if (!recommend && q.is_empty()) || q.len() > 120 || super::modpack::clean(q) != q || q.contains(':') {
         return Err("请提供简短光影名称。");
     }
     let facets = json!([
@@ -232,12 +233,13 @@ impl Proposal {
         let i = &self.instance;
         format!(
             "{} · {} · MC {} {} · 检出 {}（前置版本需核实） · shaderpacks/{}",
-            i.directory, self.name, i.version, i.loader, i.engine, self.file
+            if i.name.is_empty(){"当前实例"}else{&i.name}, self.name, i.version, i.loader, i.engine, self.file
         )
     }
     pub(crate) fn check(&self, current: &Overview) -> Result<()> {
         let i = &self.instance;
         if current.directory != i.directory
+            || current.name != i.name
             || current.version != i.version
             || current.loader != i.loader
             || current.engine != i.engine

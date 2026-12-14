@@ -87,8 +87,10 @@ impl JarvisRuntime {
                 let mut active_gid_for_save = current_game_id;
                 let mut allow_save_probe = true;
                 if let Some(proc_snap) = snap {
+                    let pid_changed;
                     {
                         let mut pid = runtime.attached_pid.write().await;
+                        pid_changed=*pid!=proc_snap.attached_pid;
                         if *pid != proc_snap.attached_pid { attempts = reminders::BossAttempts::default(); }
                         *pid = proc_snap.attached_pid;
                     }
@@ -105,7 +107,16 @@ impl JarvisRuntime {
                     }
 
                     let mut guard = runtime.state.write().await;
-                    let game_changed = guard.game_status != proc_snap.game_status;
+                    let mc_session_changed = (pid_changed || guard.game_status != proc_snap.game_status)
+                        && (active_gid_for_save.as_deref()==Some("minecraft_java") || matches!(&guard.game_status,GameAttachStatus::Attached{game_id,..} if game_id=="minecraft_java"));
+                    if mc_session_changed {
+                        guard.minecraft_cache=None;
+                        guard.minecraft_pack=None;
+                        runtime.clear_shader_topic();
+                        runtime.mcp_interrupt_epoch.fetch_add(1,Ordering::SeqCst);
+                        let _=runtime.events_tx.send(CoreEvent::MinecraftPackChanged(Default::default()));
+                    }
+                    let game_changed = guard.game_status != proc_snap.game_status || mc_session_changed;
                     let diag_changed = guard.hdr_tonemap_active != hdr_now
                         || guard.coop_voice_active != proc_snap.coop_voice_active;
 

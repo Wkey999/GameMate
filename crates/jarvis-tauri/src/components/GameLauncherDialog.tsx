@@ -181,9 +181,9 @@ export function GameLauncherDialog({
             details={game.id === 'minecraft' && (
               <VStack gap={1} paddingBlockStart={2}>
                 <Text size="sm" wordBreak="break-all">
-                  {instance ? '手选' : '自动识别'} · {instance || pack?.directory || (isDesktop ? '尚未识别实例' : '桌面端可选择实例')}
+                  {instance ? '手选' : '自动识别'} · {pack?.directory || instance || (isDesktop ? '尚未识别实例' : '桌面端可选择实例')}
                 </Text>
-                {pack?.directory && <Text size="sm">{pack.version} · {pack.loader} · {pack.mod_count} 个 Mod · {pack.chapters} 章 · 光影前置 {pack.engine}</Text>}
+                {pack?.directory && <Text size="sm">{pack.name ? pack.name + '（' + pack.name_source + '）' : '整合包名未知'} · {pack.version} · {pack.loader} · {pack.mod_count} 个 Mod · {pack.chapters} 章 · 光影前置 {pack.engine}</Text>}
                 {pack?.notice && <Text size="sm">{pack.notice}</Text>}
                 <HStack gap={2} wrap="wrap">
                   <Button label="选择实例目录" size="sm" isDisabled={!isDesktop || choosing || isPvpPaused} clickAction={() => changeInstance(false)} />

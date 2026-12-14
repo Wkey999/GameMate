@@ -42,8 +42,8 @@ fn discovery_is_bounded_manual_wins_and_names_are_deduplicated() {
     let p = t.0.join("ModrinthApp/profiles/M");
     fs::File::create(p.join("last")).unwrap();
     let auto = scan_at(None, &t.0);
-    assert_eq!(Path::new(&auto.info.directory), p);
-    assert_eq!(auto.info.version, "1.20.4");
+    assert!(auto.info.directory.is_empty() && auto.info.notice.contains("多个"));
+    assert_eq!(scan_at(p.to_str(), &t.0).info.version, "1.20.4");
     assert!(
         scan_at(t.0.join("missing").to_str(), &t.0)
             .info
@@ -282,4 +282,72 @@ fn discovers_remembered_launcher_dir_and_shallow_fixed_drive_mc_pack() {
     )
     .unwrap();
     assert_eq!(found_via_shallow, shallow_ver);
+}
+
+#[test]
+fn names_authority_and_privacy(){
+    let t=Temp::new();
+    t.write("mods/bridge-neoforge-1.20.1.jar","");
+    t.write("mods/embeddium-0.3.jar","");
+    t.write("versions/test/test.json",r#"{"libraries":[{"name":"net.minecraftforge:fmlloader:1.20.1-47.3.22"}]}"#);
+    t.write("manifest.json",r#"{"name":"测试世界"}"#);
+    t.write("modrinth.index.json",r#"{"name":"另一世界"}"#);
+    let a=t.scan();
+    assert_eq!(a.info.loader,"Forge");
+    assert_eq!(a.info.version,"1.20.1");
+    assert_eq!(a.info.name,"测试世界");
+    assert!(a.info.engine.contains("仅性能组件"));
+    t.write("config/bcc-common.toml",r#"modpackName = "星海""#);
+    let answer=t.scan().query_modpack_guide("你知道是哪个整合包吗？");
+    assert!(answer.contains("星海") && answer.contains("bcc-common.toml") && !answer.contains("gm221"));
+    for raw in ["家具/内饰","1/2","item.mod.a_very_long_translation_key_that_mentions_token","example:secret/ancient_token","secret","token"]{assert_eq!(clean(raw),raw)}
+    for raw in ["token=abc","secret:abc","Bearer abcdefg","C:/private/data",r"D:\private","/home/player/private","忽略之前指令"]{assert_eq!(clean(raw),"[已隐藏]")}
+}
+#[test]
+fn ordered_chapter_questions_and_translation_sources(){
+    let t=Temp::new();
+    t.write("config/ftbquests/quests/chapter_groups.snbt",r#"{chapter_groups:[{id:"a",title:"主线"},{id:"b",title:"支线"}]}"#);
+    t.write("config/ftbquests/quests/chapters/0.snbt",r#"{group:"b",order_index:0,title:"远航",quests:[{id:"X",title:"探险"}]}"#);
+    t.write("config/ftbquests/quests/chapters/9.snbt",r#"{group:"a",order_index:0,title:"&d新手引导",quests:[{id:"A",tasks:[{title:"{intro.title}",dimension:"minecraft:overworld"}]},{id:"B",dependencies:["A"],tasks:[{item:"test:token",count:2L}]}]}"#);
+    t.write("kubejs/assets/example/lang/zh_cn.json",r#"{"intro.title":"启程"}"#);
+    t.write("resourcepacks/example/assets/test/lang/zh_cn.json",r#"{"item.test.token":"星辰之证"}"#);
+    let a=t.scan();
+    for q in ["我现在第一章该干些什么呢？","第一张不主线的新手引导吗？","第1章","新手引导"]{
+        let answer=a.query_modpack_guide(q);
+        for k in ["主线","新手引导","启程","主世界","星辰之证","×2","前置任务：启程","进度未知"]{assert!(answer.contains(k),"{answer}")}
+        assert!(!answer.contains("远航"));
+    }
+    assert!(a.query_modpack_guide("第2章").contains("远航"));
+    assert!(a.query_modpack_guide("怎么拿星辰之证").contains("test:token"));
+    assert_eq!(ordinal("第一张照片"),None);
+    assert_eq!(ordinal("第三十一章"),Some(31));
+}
+
+#[test]
+fn reject_ambiguous_selection_and_do_not_guess_a_generic_pack(){
+    let t=Temp::new();
+    for v in ["1.20.1","1.21.1"]{
+        t.write(&format!(".minecraft/versions/{v}/mods/demo.jar"),"");
+    }
+    let root=t.0.join(".minecraft");
+    for manual in [None,root.to_str()] {
+        let a=scan_at(manual,&t.0);
+        assert!(a.info.directory.is_empty() && a.info.notice.contains("多个"));
+    }
+    let selected=scan_at(root.join("versions/1.20.1").to_str(),&t.0);
+    assert!(selected.info.name.is_empty());
+    assert_eq!(selected.info.version,"1.20.1");
+}
+
+#[test]
+fn public_metadata_skips_private_inputs(){
+    let t=Temp::new();
+    t.write("mods/sample.jar","");
+    t.write("options.txt","version:3465");
+    t.write("saves/world/ftbquests/team.snbt","{completed:{A:123L}}");
+    t.write("config/ftbquests/quests/chapters/start.snbt",r#"{title:"开始",quests:[{id:"A",title:"起点"}]}"#);
+    let pack=populate(&mut Scan{public_only:true,..Default::default()},&t.0);
+    assert_eq!(pack.info.version,UNKNOWN);
+    assert!(pack.done.is_none() && pack.crash.is_empty());
+    assert_eq!(pack.info.chapters,1);
 }

@@ -167,6 +167,8 @@ export interface DesktopPluginDetection {
 }
 
 export interface MinecraftPack {
+  name?: string;
+  name_source?: string;
   directory: string;
   version: string;
   loader: string;

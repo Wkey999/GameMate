@@ -6,9 +6,9 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-struct Entry {
-    name: String,
-    method: u16,
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) method: u16,
     comp_size: usize,
     local_offset: usize,
 }
@@ -71,7 +71,7 @@ pub fn extract_zip(zip_path: &Path, out_dir: &Path, strip_root_dir: bool) -> Res
     Ok(written)
 }
 
-fn read_entries(raw: &[u8]) -> Result<Vec<Entry>, String> {
+pub(crate) fn read_entries(raw: &[u8]) -> Result<Vec<Entry>, String> {
     let eocd = find_eocd(raw).ok_or_else(|| "不是有效的 zip 文件".to_string())?;
     let entry_count = read_u16(raw, eocd + 10)? as usize;
     let cd_offset = read_u32(raw, eocd + 16)? as usize;
@@ -118,7 +118,7 @@ fn common_root(entries: &[Entry]) -> Option<String> {
         .then_some(prefix)
 }
 
-fn entry_body<'a>(raw: &'a [u8], entry: &Entry) -> Result<&'a [u8], String> {
+pub(crate) fn entry_body<'a>(raw: &'a [u8], entry: &Entry) -> Result<&'a [u8], String> {
     let local = entry.local_offset;
     if raw.get(local..local + 4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
         return Err(format!("{} 的本地头损坏。", entry.name));

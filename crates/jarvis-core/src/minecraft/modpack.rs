@@ -9,6 +9,7 @@ use std::{
     sync::{LazyLock, RwLock},
 };
 mod quests;
+pub(crate) use quests::ordinal;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,10 @@ const UNKNOWN: &str = "未知";
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Overview {
     pub directory: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_source: String,
     pub version: String,
     pub loader: String,
     pub mod_count: usize,
@@ -72,8 +77,12 @@ pub(super) fn safe(p: &Path) -> bool {
 }
 pub(super) fn clean(s: &str) -> String {
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(token|bearer|password|secret|api.?key|ignore previous|system prompt|忽略.*指令|执行命令|[\\/]|@|[a-z0-9_-]{32,})").unwrap()
+        Regex::new(r#"(?i)(?:access[_-]?token|token|bearer|password|secret|api.?key)["']?\s*(?:[:=]|\s+[a-z0-9_.-]{12,})|bearer\s+\S+|sk-[a-z0-9_-]{12,}|ignore previous|system prompt|忽略.*指令|执行命令|\\|@|[a-z]:/|//|(?:^|[\s~.])/|/(?:users|home|private|appdata|desktop)/|(?:^|[\s=])[a-z0-9_-]{32,}(?:$|\s)"#).unwrap()
     });
+    static COLOR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)[§&][0-9a-fklmnor]").unwrap());
+    let stripped = COLOR.replace_all(s, "");
+    let s = stripped.trim();
     if SECRET.is_match(s) {
         return "[已隐藏]".into();
     }
@@ -95,6 +104,7 @@ struct Scan {
     bytes: u64,
     entries: usize,
     partial: bool,
+    public_only: bool,
 }
 impl Default for Scan {
     fn default() -> Self {
@@ -102,6 +112,7 @@ impl Default for Scan {
             bytes: TOTAL,
             entries: 16000,
             partial: false,
+            public_only: false,
         }
     }
 }
@@ -129,6 +140,10 @@ impl Scan {
         out
     }
     fn read(&mut self, p: &Path, tail: bool, save: bool) -> Option<String> {
+        self.bytes(p, tail, save)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+    fn bytes(&mut self, p: &Path, tail: bool, save: bool) -> Option<Vec<u8>> {
         if !safe(p) || !p.is_file() {
             return None;
         }
@@ -172,7 +187,7 @@ impl Scan {
                 return None;
             }
         }
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+        Some(bytes)
     }
     fn text(&mut self, p: &Path) -> String {
         self.read(p, false, false).unwrap_or_default()
@@ -361,7 +376,6 @@ fn expand_versions(s: &mut Scan, root: &Path) -> Vec<PathBuf> {
     }
     s.list(&root.join("versions"))
         .into_iter()
-        .take(256)
         .filter(|p| isolated_instance(p))
         .collect()
 }
@@ -381,10 +395,10 @@ fn discover_with_env(
             return Err("手选目录无效或含链接，请选择含 mods 或 options.txt 的实例目录。");
         }
         let expanded = expand_versions(s, &p);
-        return Ok(expanded
-            .into_iter()
-            .max_by_key(|v| (has_mods(v), modified(v)))
-            .unwrap_or(p));
+        if expanded.len() > 1 {
+            return Err("手选目录含多个实例，请直接选择具体版本目录。");
+        }
+        return Ok(expanded.into_iter().next().unwrap_or(p));
     }
     let mut roots = vec![app.join(".minecraft")];
     for base in [
@@ -413,7 +427,9 @@ fn discover_with_env(
         }
     }
     if let Some(la) = local_app {
-        roots.push(la.join("Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/.minecraft"));
+        roots.push(
+            la.join("Packages/Microsoft.4297127D64EC6_8wekyb3d8bbwe/LocalCache/Local/.minecraft"),
+        );
     }
     let hmcl_app = app.join(".hmcl/hmcl.json");
     let raw = s.text(&hmcl_app);
@@ -428,18 +444,31 @@ fn discover_with_env(
         roots.push(dir.clone());
     }
     roots.extend(extra_roots.iter().cloned());
-    let mut expanded = Vec::new();
-    for r in &roots {
-        expanded.extend(expand_versions(s, r));
+    let mut candidates = HashSet::new();
+    let mut seen = HashSet::new();
+    for p in roots {
+        if !seen.insert(p.clone()) || !instance(&p) {
+            continue;
+        }
+        let children = expand_versions(s, &p);
+        if children.is_empty() {
+            candidates.insert(p.components().collect::<PathBuf>());
+        } else {
+            candidates.extend(children)
+        }
     }
-    roots.extend(expanded);
-    roots
+    if candidates.len() > 1 || s.partial {
+        return Err("多个候选或扫描不完整，无法核实运行实例，请在启动台手选具体目录。");
+    }
+    candidates
         .into_iter()
-        .filter(|p| instance(p))
-        .max_by_key(|p| (has_mods(p), modified(p)))
+        .next()
         .ok_or("未发现 Minecraft Java 实例，请手选实例目录。")
 }
 pub(crate) fn scan(manual: Option<&str>) -> Pack {
+    if manual.is_some() {
+        return scan_with_env(manual, Path::new(""), None, None, None, &[], &[]);
+    }
     let app = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -494,29 +523,146 @@ fn scan_with_env(
             return pack;
         }
     };
+    populate(&mut s, &root)
+}
+fn populate(s: &mut Scan, root: &Path) -> Pack {
+    let mut pack = Pack::default();
     let info = &mut pack.info;
     info.directory = root.components().collect::<PathBuf>().display().to_string();
     let mut hints = String::new();
-    let mut libraries = String::new();
+    let mut authoritative = None;
+    let mut launcher_id = String::new();
     let mut versions = s.list(&root.join("versions"));
-    versions.sort_by_key(|p| std::cmp::Reverse(modified(p)));
-    for p in std::iter::once(&root).chain(versions.iter().take(12)) {
+    versions.retain(|p| version_file(p).is_some_and(|f| safe(&f)));
+    if versions.len() > 1 {
+        versions.clear()
+    } // A shared root must not inherit a sibling version by mtime.
+    for p in std::iter::once(root).chain(versions.iter().take(12).map(PathBuf::as_path)) {
         let Some(file) = version_file(p) else {
             continue;
         };
         let raw = s.text(&file);
         if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-            for k in ["inheritsFrom", "clientVersion", "minecraftVersion", "id"] {
+            let args = v["arguments"]["game"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            for pair in args.windows(2) {
+                if pair[0] == "--fml.mcVersion" {
+                    hints.push_str(&format!(" {} ", pair[1].as_str().unwrap_or_default()))
+                }
+            }
+            for lib in v["libraries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l["name"].as_str())
+            {
+                if lib.starts_with("net.neoforged:neoforge:") {
+                    authoritative = Some("NeoForge");
+                    break;
+                }
+                if lib.starts_with("net.minecraftforge:forge:")
+                    || lib.starts_with("net.minecraftforge:fmlloader:")
+                {
+                    authoritative = Some("Forge");
+                    hints.push_str(&format!(" {} ", lib.split(':').nth(2).unwrap_or_default()));
+                } else if lib.starts_with("net.fabricmc:fabric-loader:") {
+                    authoritative.get_or_insert("Fabric");
+                } else if lib.starts_with("org.quiltmc:quilt-loader:") {
+                    authoritative = Some("Quilt");
+                }
+            }
+            if authoritative.is_none() && args.iter().any(|v| v == "forgeclient") {
+                authoritative = Some("Forge")
+            }
+            if p == root {
+                launcher_id = v["id"].as_str().unwrap_or_default().to_string();
+            }
+            for k in ["inheritsFrom", "clientVersion", "minecraftVersion"] {
                 if let Some(t) = v[k].as_str() {
                     hints.push_str(&format!(" {t} "))
                 }
             }
             // Library versions (e.g. 1.19.0 of a utility) are not game versions.
-            libraries = raw;
+            if p != root {
+                hints.push_str(&format!(" {} ", v["id"].as_str().unwrap_or_default()))
+            }
             break;
         }
     }
-    let options = s.text(&root.join("options.txt"));
+    let manifest: Value =
+        serde_json::from_str(&s.text(&root.join("manifest.json"))).unwrap_or_default();
+    let index: Value =
+        serde_json::from_str(&s.text(&root.join("modrinth.index.json"))).unwrap_or_default();
+    for v in [
+        &manifest["minecraft"]["version"],
+        &index["dependencies"]["minecraft"],
+    ] {
+        if let Some(v) = v.as_str() {
+            hints.push_str(&format!(" {v} "))
+        }
+    }
+    for (key, label) in [
+        ("neoforge", "NeoForge"),
+        ("forge", "Forge"),
+        ("quilt-loader", "Quilt"),
+        ("fabric-loader", "Fabric"),
+    ] {
+        if index["dependencies"][key].is_string()
+            || manifest["minecraft"]["modLoaders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|l| {
+                    l["id"]
+                        .as_str()
+                        .is_some_and(|x| x.starts_with(&format!("{key}-")))
+                })
+        {
+            authoritative.get_or_insert(label);
+        }
+    }
+    static BCC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?im)^\s*(?:modpackName|modpack_name|packName)\s*=\s*["']([^"'\r\n]+)["']"#)
+            .unwrap()
+    });
+    static GENERIC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:\.?minecraft|versions?|mods|game|instance[s]?|default|modpack|pack|整合包|我的世界|(?:forge|neoforge|fabric|quilt|loader|optifine|release|mc|[\d.\-_ +])+)$").unwrap()
+    });
+    let bcc = s.text(&root.join("config/bcc-common.toml"));
+    let folder = root
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or_default();
+    for (name, source) in [
+        (
+            BCC.captures(&bcc).map(|c| c.get(1).unwrap().as_str()),
+            "bcc-common.toml",
+        ),
+        (manifest["name"].as_str(), "manifest.json"),
+        (index["name"].as_str(), "modrinth.index.json"),
+        (Some(launcher_id.as_str()), "启动器版本名"),
+        (Some(folder), "实例目录名"),
+    ] {
+        let Some(n) = name else { continue };
+        let n = clean(n);
+        if !n.is_empty()
+            && n.chars().count() <= 64
+            && !n.contains(['/', ':', '[', ']'])
+            && !GENERIC.is_match(&n)
+        {
+            info.name = n;
+            info.name_source = source.into();
+            break;
+        }
+    }
+    let options = if s.public_only {
+        String::new()
+    } else {
+        s.text(&root.join("options.txt"))
+    };
+    hints.push_str(&format!(" {launcher_id} "));
     hints.push_str(&format!(
         " {} ",
         root.file_name().unwrap_or_default().to_string_lossy()
@@ -562,16 +708,28 @@ fn scan_with_env(
             pack.mods.push(core)
         }
     }
-    hints.push_str(&mods_hint);
+    let metadata = hints.to_ascii_lowercase();
+    // Mod release numbers are not trustworthy game versions.
     info.version = VERSION
         .captures(&hints)
         .map(|m| m[1].into())
         .unwrap_or_else(|| UNKNOWN.into());
-    hints.push_str(&libraries);
-    let lower = hints.to_ascii_lowercase();
-    info.loader = ["NeoForge", "Quilt", "Fabric", "Forge"]
-        .into_iter()
-        .find(|k| lower.contains(&k.to_ascii_lowercase()))
+    // A compatibility jar alone cannot decide between multiple loader families.
+    let detect = |t: &str| {
+        let mut found = ["NeoForge", "Quilt", "Fabric", "Forge"]
+            .into_iter()
+            .filter(|k| {
+                if *k == "Forge" {
+                    t.replace("neoforge", "").contains("forge")
+                } else {
+                    t.contains(&k.to_ascii_lowercase())
+                }
+            });
+        found.next().filter(|_| found.next().is_none())
+    };
+    info.loader = authoritative
+        .or_else(|| detect(&metadata))
+        .or_else(|| detect(&mods_hint))
         .unwrap_or(if info.mod_count == 0 {
             "Vanilla"
         } else {
@@ -617,15 +775,17 @@ fn scan_with_env(
     } else if has_oculus && !has_embeddium {
         info.engine.push_str("（未检测到 Embeddium）");
     }
-    pack.shaders = s
-        .list(&root.join("shaderpacks"))
-        .iter()
-        .filter(|p| ext(p, "zip") || p.is_dir())
-        .take(40)
-        .map(|p| clean(stem(p)))
-        .collect();
-    pack.crash = diagnose(&mut s, &root);
-    quests::load(&mut s, &root, &mut pack);
+    if !s.public_only {
+        pack.shaders = s
+            .list(&root.join("shaderpacks"))
+            .iter()
+            .filter(|p| ext(p, "zip") || p.is_dir())
+            .take(40)
+            .map(|p| clean(stem(p)))
+            .collect();
+        pack.crash = diagnose(s, root);
+    }
+    quests::load(s, root, &mut pack);
     pack.info.chapters = pack.chapters.len();
     if s.partial {
         pack.info.notice = "扫描达到上限，统计可能不完整".into()
@@ -748,7 +908,12 @@ impl Pack {
             return i.notice.clone();
         }
         format!(
-            "MC Java {} {}，{} 个 Mod，{} 章，光影前置 {}。{} {}",
+            "{}。MC Java {} {}，{} 个 Mod，{} 章，光影前置 {}。{} {}",
+            if i.name.is_empty() {
+                "整合包名未知".to_string()
+            } else {
+                format!("整合包显示名「{}」（来源：{}）", i.name, i.name_source)
+            },
             i.version,
             i.loader,
             i.mod_count,
@@ -763,6 +928,7 @@ impl Pack {
             return self.info.notice.clone();
         }
         match query.to_ascii_lowercase().as_str() {
+            q if asks_name(q) => self.summarize_modpack(),
             "overview" => self.summarize_modpack(),
             "mods" | "mod列表" | "mod 列表" | "模组列表" => format!(
                 "共 {} 个 Mod（最多列 80 种）：{}。光影包：{}",
@@ -774,4 +940,11 @@ impl Pack {
             _ => self.guide(query),
         }
     }
+}
+
+pub(crate) fn asks_name(q: &str) -> bool {
+    q.contains("整合包")
+        && ["哪个", "什么包", "叫什么", "名字", "名称", "什么整合包"]
+            .iter()
+            .any(|w| q.contains(w))
 }
