@@ -182,6 +182,7 @@ pub(crate) fn refresh_api_key_status(api: &mut ApiProviderConfig) {
 pub fn load_persisted_state() -> PersistedConfig {
     let mut cfg = read_config();
     cfg.persona_config.normalize_selection();
+    cfg.advanced_settings.api.migrate_deprecated_cosyvoice2_tts();
     refresh_api_key_status(&mut cfg.advanced_settings.api);
     cfg
 }
@@ -195,6 +196,7 @@ pub fn save_config(
     advanced: &AdvancedSettings,
 ) -> Result<(), String> {
     let mut sanitized_advanced = advanced.clone();
+    sanitized_advanced.api.migrate_deprecated_cosyvoice2_tts();
     refresh_api_key_status(&mut sanitized_advanced.api);
 
     let previous = read_config();

@@ -27,7 +27,7 @@ $env:CARGO_INCREMENTAL = '0'
 - `protocol.rs::ApiProviderConfig::default()` 在基线已默认硅基流动及 `deepseek-ai/DeepSeek-V4.1-Flash`，因此没有再次修改默认值，也没有添加迁移或强制覆盖。
 - 已核对实际路径：`pipeline/mod.rs::JarvisRuntime` 初始化 → `secrets::load_persisted_state()` → `read_config()` → `%APPDATA%/GameJarvis/config.json`。正常加载保留持久化的服务商、模型及设置；密钥状态仍由既有逻辑读取。
 - 将配置文件解析抽取为 `read_config_at(path)` 供临时文件测试复用，不改变生产读取语义。测试验证缺配置不创建文件，已有 DeepSeek、自定义与硅基流动配置逐字段保留，模拟不透明密钥文件字节不变。
-- 设置页对话服务顶部使用 Astryx Text 提示同一硅基流动 Key 的聊天、同平台云识别与 CosyVoice2 复用，以及已领取且符合条件的 16 元券抵扣；说明是否有券以账号为准。
+- 当时设置页对话服务顶部使用 Astryx Text 提示硅基流动 Key 的复用范围和体验券。自 2.2.5 起，界面只保留对话和同平台云识别的复用提示。
 - 沿用四标签结构。保存函数返回成功后保留 `role="status"` 的“已保存”反馈，才显示“前往伴随主台”；通过 ControlDeck 既有 `setActiveTab('home')` 切换。失败或开始再次保存时不显示成功入口。
 - 229 MB 模型缺失或下载中，显示可先用云端识别或主台打字聊天的说明，没有添加重复设置入口。
 - 已先执行 `pnpm exec astryx component Text` 与 `pnpm exec astryx component Button` 阅读当前组件 API。

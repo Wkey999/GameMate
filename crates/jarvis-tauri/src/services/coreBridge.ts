@@ -64,7 +64,7 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
       vision_model: 'deepseek-ai/DeepSeek-V4.1-Flash',
       tts_provider: 'local-sapi',
       tts_base_url: '',
-      tts_model: 'FunAudioLLM/CosyVoice2-0.5B',
+      tts_model: '',
       tts_voice: 'auto',
       bailian_workspace_id: '',
       bailian_voice_map_path: '',
@@ -667,8 +667,7 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
             api_key_configured: previewChatKeys.has(nextApi.base_url),
             siliconflow_key_configured: siliconFlowReady,
             deepseek_key_configured: previewChatKeys.has(deepSeekApi),
-            tts_api_key_configured: previewTtsKeyProviders.has(nextTtsScope) ||
-              (nextApi.tts_provider === 'openai-tts' && nextApi.tts_base_url === siliconFlowApi && siliconFlowReady),
+            tts_api_key_configured: previewTtsKeyProviders.has(nextTtsScope),
             asr_api_key_configured: previewAsrKeys.has(nextApi.asr_base_url) ||
               ((nextApi.asr_base_url === siliconFlowApi || nextApi.asr_base_url === nextApi.base_url) &&
                 previewChatKeys.has(nextApi.asr_base_url)),

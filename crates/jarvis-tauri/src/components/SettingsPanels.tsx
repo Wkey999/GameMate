@@ -365,11 +365,6 @@ const ASR_ENDPOINT_PRESETS = [
 
 const TTS_OPTIONS = [
   {
-    value: 'openai-tts',
-    label: '硅基流动 CosyVoice2（推荐）',
-    description: '一把硅基流动 Key 即可用，聊天语音同 Key；也可接 OpenAI 语音',
-  },
-  {
     value: 'bailian-tts',
     label: '阿里云百炼 CosyVoice Plus',
     description: '华北 2（北京）业务空间，使用已审核音色映射；未配音色时使用备用语音',
@@ -395,28 +390,18 @@ const TTS_OPTIONS = [
     description: '高表现力中文对话音色',
   },
   {
+    value: 'openai-tts',
+    label: 'OpenAI 兼容语音',
+    description: '使用 OpenAI 官方语音或已配置的兼容服务',
+  },
+  {
     value: 'local-sapi',
     label: 'Windows 本地离线语音',
     description: '使用系统离线语音',
   },
 ];
 
-const OPENAI_TTS_PRESETS = [
-  {
-    id: 'siliconflow',
-    label: '硅基流动 CosyVoice2（推荐）',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    model: 'FunAudioLLM/CosyVoice2-0.5B',
-    voice: 'auto',
-  },
-  {
-    id: 'openai',
-    label: 'OpenAI 官方（gpt-4o-mini-tts）',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini-tts',
-    voice: 'coral',
-  },
-];
+const OPENAI_TTS_URL = 'https://api.openai.com/v1';
 
 const PVP_PROTECTED_PROCESSES = [
   'r5apex.exe (Apex Legends)',
@@ -430,12 +415,6 @@ const PVP_PROTECTED_PROCESSES = [
 function detectAsrPresetId(baseUrl: string): string {
   const normalized = baseUrl.trim().replace(/\/+$/, '').toLowerCase();
   const matched = ASR_ENDPOINT_PRESETS.find((p) => p.baseUrl.toLowerCase() === normalized);
-  return matched ? matched.id : 'siliconflow';
-}
-
-function detectOpenAiTtsPresetId(baseUrl: string): string {
-  const normalized = baseUrl.trim().replace(/\/+$/, '').toLowerCase();
-  const matched = OPENAI_TTS_PRESETS.find((p) => p.baseUrl.toLowerCase() === normalized);
   return matched ? matched.id : 'siliconflow';
 }
 
@@ -571,9 +550,6 @@ export function ModelsAndVoicePanel({
   const [selectedAsrPresetId, setSelectedAsrPresetId] = useState<string>(() =>
     detectAsrPresetId(initialSettings.api.asr_base_url),
   );
-  const [selectedOpenAiTtsPresetId, setSelectedOpenAiTtsPresetId] = useState<string>(() =>
-    detectOpenAiTtsPresetId(initialSettings.api.tts_base_url),
-  );
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [searchApiKeyInput, setSearchApiKeyInput] = useState('');
   const [voiceSetupOpen, setVoiceSetupOpen] = useState(Boolean(bailianSetupPersona));
@@ -613,7 +589,6 @@ export function ModelsAndVoicePanel({
     setDraft({ ...initialSettings, api: { ...initialSettings.api,
       tts_provider: bailianSetupPersona ? 'bailian-tts' : normalizeTtsProvider(initialSettings.api.tts_provider) } });
     setSelectedAsrPresetId(detectAsrPresetId(initialSettings.api.asr_base_url));
-    setSelectedOpenAiTtsPresetId(detectOpenAiTtsPresetId(initialSettings.api.tts_base_url));
   }
   const songCatalogLabel = songLibrary?.catalog_error ? 'songs.json 解析失败'
     : !songLibrary?.catalog_exists && !songLibrary?.songs.length ? '未发现 songs.json'
@@ -667,8 +642,6 @@ export function ModelsAndVoicePanel({
     (usesSiliconFlow && (chatKeySaved || apiKeyInput.trim())));
   const sharesSiliconFlowAsr = selectedAsrPresetId === 'siliconflow' &&
     draft.api.asr_base_url === ASR_ENDPOINT_PRESETS[0].baseUrl && hasSharedSiliconFlowKey && !asrApiKeyInput.trim();
-  const sharesSiliconFlowTts = selectedOpenAiTtsPresetId === 'siliconflow' &&
-    draft.api.tts_base_url === OPENAI_TTS_PRESETS[0].baseUrl && hasSharedSiliconFlowKey && !ttsApiKeyInput.trim();
   const asrKeySaved = draft.api.asr_base_url === initialSettings.api.asr_base_url &&
     initialSettings.api.asr_api_key_configured;
   const requiresTtsKey = activeTtsProvider !== 'edge-tts' && activeTtsProvider !== 'local-sapi';
@@ -700,23 +673,6 @@ export function ModelsAndVoicePanel({
     }));
   }
 
-  function handleOpenAiTtsPresetChange(nextId: string | null) {
-    if (saving || !nextId || nextId === selectedOpenAiTtsPresetId) return;
-    setTtsApiKeyInput('');
-    setSelectedOpenAiTtsPresetId(nextId);
-    const preset = OPENAI_TTS_PRESETS.find((p) => p.id === nextId);
-    if (!preset) return;
-    edit(setDraft)((prev) => ({
-      ...prev,
-      api: {
-        ...prev.api,
-        tts_base_url: preset.baseUrl,
-        tts_model: preset.model,
-        tts_voice: preset.voice,
-      },
-    }));
-  }
-
   async function handleConfirmSave() {
     if (saving) return;
     setSaving(true);
@@ -743,7 +699,7 @@ export function ModelsAndVoicePanel({
             live_search_whitelist_enabled: draft.save.live_search_whitelist_enabled } : initialSettings.save,
         },
         enteredKey(apiKeyInput),
-        !requiresTtsKey || (activeTtsProvider === 'openai-tts' && sharesSiliconFlowTts) ? null : enteredKey(ttsApiKeyInput),
+        requiresTtsKey ? enteredKey(ttsApiKeyInput) : null,
         draft.api.asr_mode === 'local_cpu_low_priority' || sharesSiliconFlowAsr ? null : enteredKey(asrApiKeyInput),
         map,
         usesOfficialDeepSeek ? null : enteredKey(searchApiKeyInput),
@@ -818,7 +774,7 @@ export function ModelsAndVoicePanel({
           <VStack gap={2}>
             <Heading level={4}>对话模型</Heading>
             <Text type="supporting" size="sm">
-              一把硅基流动 Key 可复用于聊天、同平台云端识别和 CosyVoice2 播报。计费与可用额度以服务商账户为准。
+              计费与可用额度以所选服务商的账户为准。
             </Text>
             <Selector
               label="对话服务商"
@@ -832,7 +788,7 @@ export function ModelsAndVoicePanel({
               label={draftChatPreset ? `${draftChatPreset.label} API Key` : '对话 API Key'}
               value={apiKeyInput}
               placeholder={chatKeySaved ? '已保存，留空沿用' : '粘贴所选平台的 Key'}
-              description={usesSiliconFlow ? '同一把 Key 可用于硅基流动云识别和 CosyVoice2 播报。' : undefined}
+              description={usesSiliconFlow ? '同一把 Key 也可用于硅基流动云端语音识别。' : undefined}
               autoComplete="off"
               width="100%"
               isDisabled={saving}
@@ -916,7 +872,7 @@ export function ModelsAndVoicePanel({
           <VStack gap={3}>
             <HStack justify="between" align="center">
               <Heading level={4}>{bailianCompanion ? `${bailianCompanion}的百炼声线` : '语音播报'}</Heading>
-              {requiresTtsKey && voiceSetupOpen && !(activeTtsProvider === 'openai-tts' && sharesSiliconFlowTts) && (
+              {requiresTtsKey && voiceSetupOpen && (
                 <Badge
                   variant={
                     ttsKeySaved
@@ -965,10 +921,11 @@ export function ModelsAndVoicePanel({
                       nextApi.tts_model = 'speech-2.8-turbo';
                       if (nextApi.tts_voice.startsWith('zh-')) nextApi.tts_voice = 'auto';
                     } else if (val === 'openai-tts') {
-                      const preset = OPENAI_TTS_PRESETS.find((p) => p.id === selectedOpenAiTtsPresetId) ?? OPENAI_TTS_PRESETS[0];
-                      nextApi.tts_base_url = preset.baseUrl;
-                      nextApi.tts_model = preset.model;
-                      nextApi.tts_voice = preset.voice;
+                      const saved = initialSettings.api;
+                      const restore = saved.tts_provider === 'openai-tts';
+                      nextApi.tts_base_url = restore ? saved.tts_base_url : OPENAI_TTS_URL;
+                      nextApi.tts_model = restore ? saved.tts_model : 'gpt-4o-mini-tts';
+                      nextApi.tts_voice = restore ? saved.tts_voice : 'coral';
                     }
                     return { ...prev, api: nextApi };
                   });
@@ -1077,26 +1034,18 @@ export function ModelsAndVoicePanel({
 
                   {activeTtsProvider === 'openai-tts' && (
                     <>
-                      <Selector
-                        label="语音服务商"
-                        options={OPENAI_TTS_PRESETS.map((p) => ({ value: p.id, label: p.label }))}
-                        value={selectedOpenAiTtsPresetId}
+                      <Text type="supporting" wordBreak="break-word">
+                        {draft.api.tts_base_url === OPENAI_TTS_URL ? 'OpenAI 官方' : '当前兼容服务'} · {draft.api.tts_model}
+                      </Text>
+                      <TextInput
+                        type="password"
+                        label={draft.api.tts_base_url === OPENAI_TTS_URL ? 'OpenAI API Key' : '当前兼容服务的语音 Key'}
+                        value={ttsApiKeyInput}
+                        placeholder={ttsKeySaved ? '已保存，留空沿用' : '粘贴语音服务的 Key'}
+                        autoComplete="off"
                         width="100%"
-                        onChange={handleOpenAiTtsPresetChange}
+                        onChange={edit(setTtsApiKeyInput)}
                       />
-                      {sharesSiliconFlowTts ? (
-                        <Text type="supporting" size="sm">使用已填写的硅基流动 Key。</Text>
-                      ) : (
-                        <TextInput
-                          type="password"
-                          label={selectedOpenAiTtsPresetId === 'siliconflow' ? '硅基流动 API Key' : 'OpenAI API Key'}
-                          value={ttsApiKeyInput}
-                          placeholder={isSameSavedTtsProvider && ttsKeySaved ? '已保存，留空沿用' : '粘贴所选平台的 Key'}
-                          autoComplete="off"
-                          width="100%"
-                          onChange={edit(setTtsApiKeyInput)}
-                        />
-                      )}
                     </>
                   )}
 

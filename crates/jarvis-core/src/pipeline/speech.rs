@@ -89,6 +89,7 @@ pub(super) fn make_tts_request_from_config(
     text: &str,
     persistent_cache: bool,
 ) -> TtsSpeakRequest {
+    api_cfg.migrate_deprecated_cosyvoice2_tts();
     if tone != PersonaTone::Custom {
         match api_cfg.character_voice_providers.get(tone.as_id()) {
             Some(CompanionVoiceProvider::Bailian) => {
@@ -131,7 +132,10 @@ pub(super) fn make_tts_request_from_config(
         .eq_ignore_ascii_case("minimax-tts");
     let is_mimo = api_cfg.tts_provider.trim().eq_ignore_ascii_case("mimo-tts");
     let is_fish = api_cfg.tts_provider.trim().eq_ignore_ascii_case("fish-tts");
-    let effective_tts_base_url = if is_minimax || is_mimo || is_fish {
+    let keyless = matches!(api_cfg.tts_provider.trim(), "local-sapi" | "local-sherpa" | "edge-tts");
+    let effective_tts_base_url = if keyless {
+        String::new()
+    } else if is_minimax || is_mimo || is_fish {
         api_cfg.tts_base_url.clone()
     } else if api_cfg.tts_base_url.trim().is_empty() {
         api_cfg.base_url.clone()
@@ -139,7 +143,9 @@ pub(super) fn make_tts_request_from_config(
         api_cfg.tts_base_url.clone()
     };
 
-    let dedicated_key = if api_cfg.tts_provider.trim().eq_ignore_ascii_case("openai-tts") {
+    let dedicated_key = if keyless {
+        Ok(None)
+    } else if api_cfg.tts_provider.trim().eq_ignore_ascii_case("openai-tts") {
         Ok(load_openai_tts_key(&effective_tts_base_url, &api_cfg.base_url))
     } else {
         load_tts_api_key_for_provider_dpapi(&api_cfg.tts_provider)
@@ -164,7 +170,7 @@ pub(super) fn make_tts_request_from_config(
                 None
             }
         }
-        _ if is_fish => None,
+        _ if is_fish || keyless => None,
         _ if api_cfg.tts_base_url.trim().is_empty() => {
             load_api_key_for_base_url_dpapi(&api_cfg.base_url)
                 .ok()

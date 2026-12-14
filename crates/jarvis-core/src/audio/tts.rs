@@ -3,7 +3,7 @@
 //! Backends:
 //! - `edge-tts`: Microsoft Edge Neural TTS (`edge_tts` v7.3.1+ Python sidecar, zero console window)
 //! - `minimax-tts`: MiniMax Cloud `t2a_v2` (0 MB VRAM, high-emotion Chinese AI-niang voices)
-//! - `openai-tts`: OpenAI-compatible `/audio/speech` (SiliconFlow CosyVoice2, OpenAI, GPT-SoVITS, Kokoro)
+//! - `openai-tts`: OpenAI-compatible `/audio/speech` (OpenAI, GPT-SoVITS, Kokoro)
 //! - `local-sapi` / `local-sherpa`: Windows SAPI 5 offline fallback (`ISpVoice`)
 //!
 //! A single Windows player thread owns the Rodio mixer and COM STA SAPI voice.
@@ -944,39 +944,23 @@ pub fn resolve_edge_voice_and_prosody(
 }
 
 /// Pure helper resolving voice ID for OpenAI-compatible `/audio/speech` providers.
-pub fn resolve_openai_tts_voice(voice: &str, model: &str, tone: &PersonaTone) -> String {
+pub fn resolve_openai_tts_voice(voice: &str, _model: &str, tone: &PersonaTone) -> String {
     let trimmed = voice.trim();
     if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
         return trimmed.to_string();
     }
 
-    if model.to_ascii_lowercase().contains("cosyvoice2") {
-        match tone {
-            PersonaTone::TsundereTease
-            | PersonaTone::SavageRoast
-            | PersonaTone::GeminiQuirky => "FunAudioLLM/CosyVoice2-0.5B:bella",
-            PersonaTone::GentleBuddy
-            | PersonaTone::ClaudeGentle
-            | PersonaTone::QwenLively
-            | PersonaTone::GlmFox
-            | PersonaTone::KimiMoon
-            | PersonaTone::LlamaSleepy => "FunAudioLLM/CosyVoice2-0.5B:claire",
-            PersonaTone::PureTool | PersonaTone::ThanosBro | PersonaTone::Custom => "FunAudioLLM/CosyVoice2-0.5B:alex",
-        }
-        .to_string()
-    } else {
-        match tone {
-            PersonaTone::TsundereTease | PersonaTone::SavageRoast => "coral",
-            PersonaTone::GentleBuddy
-            | PersonaTone::ClaudeGentle
-            | PersonaTone::KimiMoon
-            | PersonaTone::LlamaSleepy => "shimmer",
-            PersonaTone::QwenLively | PersonaTone::GeminiQuirky => "nova",
-            PersonaTone::GlmFox => "sage",
-            PersonaTone::PureTool | PersonaTone::ThanosBro | PersonaTone::Custom => "onyx",
-        }
-        .to_string()
+    match tone {
+        PersonaTone::TsundereTease | PersonaTone::SavageRoast => "coral",
+        PersonaTone::GentleBuddy
+        | PersonaTone::ClaudeGentle
+        | PersonaTone::KimiMoon
+        | PersonaTone::LlamaSleepy => "shimmer",
+        PersonaTone::QwenLively | PersonaTone::GeminiQuirky => "nova",
+        PersonaTone::GlmFox => "sage",
+        PersonaTone::PureTool | PersonaTone::ThanosBro | PersonaTone::Custom => "onyx",
     }
+    .to_string()
 }
 
 /// Build JSON body for OpenAI-compatible `/audio/speech` endpoint.
@@ -2474,31 +2458,31 @@ mod tests {
     }
 
     #[test]
-    fn openai_voice_resolves_cosyvoice_and_openai_defaults() {
+    fn openai_voice_resolves_openai_defaults() {
         assert_eq!(
-            resolve_openai_tts_voice("auto", "FunAudioLLM/CosyVoice2-0.5B", &PersonaTone::TsundereTease),
-            "FunAudioLLM/CosyVoice2-0.5B:bella"
+            resolve_openai_tts_voice("auto", "tts-1", &PersonaTone::TsundereTease),
+            "coral"
         );
         assert_eq!(
             resolve_openai_tts_voice("auto", "gpt-4o-mini-tts", &PersonaTone::GentleBuddy),
             "shimmer"
         );
         assert_eq!(
-            resolve_openai_tts_voice("my-custom-speaker", "FunAudioLLM/CosyVoice2-0.5B", &PersonaTone::PureTool),
+            resolve_openai_tts_voice("my-custom-speaker", "tts-1", &PersonaTone::PureTool),
             "my-custom-speaker"
         );
     }
 
     #[test]
     fn builds_openai_speech_payload_with_instructions_only_for_gpt4o_mini_tts() {
-        let p_cosy = build_openai_tts_payload(
+        let p_tts1 = build_openai_tts_payload(
             "别慌，先翻滚。",
-            "FunAudioLLM/CosyVoice2-0.5B",
+            "tts-1",
             "auto",
             &PersonaTone::GentleBuddy,
         );
-        assert_eq!(p_cosy["response_format"], "mp3");
-        assert!(p_cosy.get("instructions").is_none());
+        assert_eq!(p_tts1["response_format"], "mp3");
+        assert!(p_tts1.get("instructions").is_none());
 
         let p_gpt = build_openai_tts_payload(
             "这都能吃满伤害？",
@@ -2566,7 +2550,7 @@ mod tests {
 
         let p = build_minimax_tts_payload(
             "血瓶留着过年呢？",
-            "FunAudioLLM/CosyVoice2-0.5B",
+            "tts-1",
             "auto",
             &PersonaTone::SavageRoast,
         );

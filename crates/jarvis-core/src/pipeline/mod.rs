@@ -884,6 +884,11 @@ impl JarvisRuntime {
                 settings.external_agents.validate()?;
                 settings.mcp = settings.mcp.preserving_auth(&self.mcp.config());
                 settings.mcp.validate()?;
+                let new_tts_api_key = if settings.api.migrate_deprecated_cosyvoice2_tts() {
+                    None // Never persist an obsolete client's key for the replacement provider.
+                } else {
+                    new_tts_api_key
+                };
                 normalize_fish_preset_overrides(&mut settings.api.character_voice_overrides);
                 if let Some(fish_map) = settings.api.character_voice_bindings.get_mut("fish-tts") {
                     normalize_fish_preset_overrides(fish_map);

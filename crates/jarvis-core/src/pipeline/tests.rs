@@ -2140,6 +2140,8 @@ async fn audition_uses_the_requested_voice_without_switching_the_active_companio
             artwork_id: "0123456789abcdef0123456789abcdef".to_string(),
         });
         state.advanced_settings.api.tts_provider = "openai-tts".to_string();
+        state.advanced_settings.api.tts_base_url = "https://api.openai.com/v1".into();
+        state.advanced_settings.api.tts_model = "tts-1".into();
         state.advanced_settings.api.character_voice_providers
             .remove(PersonaTone::ClaudeGentle.as_id());
         state.advanced_settings.api.character_voice_overrides.insert(
@@ -2161,6 +2163,22 @@ async fn audition_uses_the_requested_voice_without_switching_the_active_companio
     assert_eq!(active.provider, "fish-tts");
     assert_eq!(active.voice, "f1234567890abcdef1234567890abcde");
     assert_eq!(runtime.state.read().await.persona_config.tone, PersonaTone::Custom);
+}
+
+#[tokio::test]
+async fn obsolete_speech_preset_cannot_send_chat_credentials_during_audition() {
+    let runtime = JarvisRuntime::new();
+    {
+        let mut state = runtime.state.write().await;
+        let api = &mut state.advanced_settings.api;
+        api.tts_provider = "openai-tts".into();
+        api.tts_base_url = "https://api.siliconflow.cn/v1".into();
+        api.tts_model = "FunAudioLLM/CosyVoice2-0.5B".into();
+        api.character_voice_providers.remove(PersonaTone::ClaudeGentle.as_id());
+    }
+    let preview = runtime.build_tts_request_for_persona("试音", true, Some(PersonaTone::ClaudeGentle)).await;
+    assert_eq!(preview.provider, "local-sapi");
+    assert!(preview.model.is_empty() && preview.api_key.is_none() && preview.base_url.is_empty());
 }
 
 #[tokio::test]

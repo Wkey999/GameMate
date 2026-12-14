@@ -430,7 +430,7 @@ mod persona_tests {
 }
 
 fn default_tts_model() -> String {
-    "FunAudioLLM/CosyVoice2-0.5B".to_string()
+    String::new()
 }
 
 fn default_tts_voice() -> String {
@@ -603,6 +603,40 @@ impl ApiProviderConfig {
             .entry(key)
             .or_default()
             .insert(persona_id.to_owned(), trimmed.to_owned());
+    }
+
+    /// Only retire the bundled preset. Explicit third-party endpoints own their model names.
+    pub(crate) fn migrate_deprecated_cosyvoice2_tts(&mut self) -> bool {
+        const OLD_MODEL: &str = "FunAudioLLM/CosyVoice2-0.5B";
+        let old_voice = |id: &str| id.trim().split_once(':')
+            .is_some_and(|(model, _)| model.eq_ignore_ascii_case(OLD_MODEL));
+        let endpoint = self.tts_base_url.trim();
+        let inherited = endpoint.is_empty();
+        let siliconflow = crate::brain::http::is_siliconflow_api_url(
+            if inherited { self.base_url.trim() } else { endpoint },
+        );
+        let legacy = self.tts_model.trim().eq_ignore_ascii_case(OLD_MODEL);
+        let provider = self.tts_provider.trim();
+        let retired = Self::normalized_provider_key(provider) == "openai-tts"
+            && ((siliconflow && self.tts_model.trim().is_empty())
+                || (provider.eq_ignore_ascii_case("siliconflow") && self.tts_model.trim().is_empty())
+                || ((inherited || siliconflow) && (legacy || old_voice(&self.tts_voice))));
+        if retired || (matches!(provider, "local-sapi" | "edge-tts") && legacy) {
+            if retired {
+                self.tts_provider = "local-sapi".into();
+                self.tts_voice = default_tts_voice();
+                self.tts_api_key_configured = false;
+            }
+            self.tts_model.clear();
+            self.tts_base_url.clear();
+        }
+        if retired || siliconflow || inherited {
+            self.character_voice_overrides.retain(|_, id| !old_voice(id));
+            if let Some(bindings) = self.character_voice_bindings.get_mut("openai-tts") {
+                bindings.retain(|_, id| !old_voice(id));
+            }
+        }
+        retired
     }
 }
 
@@ -1195,6 +1229,74 @@ mod tests {
             api.voice_override_for("bailian-tts", "deepseek").as_deref(),
             Some("cosyvoice-v3.5-plus-legacy")
         );
+    }
+
+    #[test]
+    fn migrates_deprecated_siliconflow_cosyvoice2_without_breaking_other_providers() {
+        let mut legacy = ApiProviderConfig {
+            tts_provider: "openai-tts".to_string(),
+            tts_model: "FunAudioLLM/CosyVoice2-0.5B".to_string(),
+            tts_voice: "FunAudioLLM/CosyVoice2-0.5B:bella".to_string(),
+            base_url: "https://api.siliconflow.cn/v1".to_string(),
+            asr_base_url: "https://api.siliconflow.cn/v1".to_string(),
+            asr_model: "FunAudioLLM/SenseVoiceSmall".to_string(),
+            ..ApiProviderConfig::default()
+        };
+        legacy.migrate_deprecated_cosyvoice2_tts();
+        assert_eq!(legacy.tts_provider, "local-sapi");
+        assert!(legacy.tts_model.is_empty());
+        assert_eq!(legacy.tts_voice, "auto");
+        assert_eq!(legacy.base_url, "https://api.siliconflow.cn/v1");
+        assert_eq!(legacy.asr_model, "FunAudioLLM/SenseVoiceSmall");
+        assert!(!legacy.migrate_deprecated_cosyvoice2_tts());
+        legacy.tts_provider = "siliconflow".into();
+        assert!(legacy.migrate_deprecated_cosyvoice2_tts());
+        assert_eq!(legacy.tts_provider, "local-sapi");
+
+        let mut custom_openai = ApiProviderConfig {
+            tts_provider: "openai-tts".to_string(),
+            tts_base_url: "https://speech.example.test/v1".to_string(),
+            tts_model: "tts-1".to_string(),
+            tts_voice: "alloy".to_string(),
+            ..ApiProviderConfig::default()
+        };
+        custom_openai.migrate_deprecated_cosyvoice2_tts();
+        assert_eq!(custom_openai.tts_provider, "openai-tts");
+        assert_eq!(custom_openai.tts_model, "tts-1");
+        assert_eq!(custom_openai.tts_voice, "alloy");
+        custom_openai.tts_model = "FunAudioLLM/CosyVoice2-0.5B".into();
+        assert!(!custom_openai.migrate_deprecated_cosyvoice2_tts());
+        assert_eq!(custom_openai.tts_provider, "openai-tts");
+
+        let mut bailian = ApiProviderConfig {
+            tts_provider: "bailian-tts".to_string(),
+            tts_model: "cosyvoice-v3.5-plus".to_string(),
+            ..ApiProviderConfig::default()
+        };
+        bailian.migrate_deprecated_cosyvoice2_tts();
+        assert_eq!(bailian.tts_provider, "bailian-tts");
+        assert_eq!(bailian.tts_model, "cosyvoice-v3.5-plus");
+        assert!(ApiProviderConfig::default().tts_model.is_empty());
+    }
+
+    #[test]
+    fn retired_preset_uses_local_speech_without_moving_credentials_or_other_voices() {
+        let mut api = ApiProviderConfig {
+            tts_provider: "openai-tts".into(),
+            tts_base_url: "https://api.siliconflow.cn/v1".into(),
+            tts_api_key_configured: true,
+            tts_model: "FunAudioLLM/CosyVoice2-0.5B".into(),
+            ..ApiProviderConfig::default()
+        };
+        let bindings = api.character_voice_bindings.entry("openai-tts".into()).or_default();
+        bindings.insert("one".into(), "FunAudioLLM/CosyVoice2-0.5B:alex".into());
+        bindings.insert("two".into(), "coral".into());
+        assert!(api.migrate_deprecated_cosyvoice2_tts());
+        assert_eq!(api.tts_provider, "local-sapi");
+        assert!(!api.tts_api_key_configured);
+        assert!(api.tts_base_url.is_empty());
+        assert!(!api.character_voice_bindings["openai-tts"].contains_key("one"));
+        assert_eq!(api.character_voice_bindings["openai-tts"]["two"], "coral");
     }
 }
 
