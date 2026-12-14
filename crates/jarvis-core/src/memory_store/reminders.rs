@@ -58,7 +58,7 @@ impl MemoryStore {
             .query_row(
                 "SELECT due_at_ms FROM scheduled_reminders
           WHERE source_conversation_id=? AND text=? AND kind='user_promise'
-          AND fired_at_ms IS NULL AND cancelled_at_ms IS NULL AND abs(due_at_ms-?)<60000",
+          AND fired_at_ms IS NULL AND cancelled_at_ms IS NULL AND abs(due_at_ms-?)<15000",
                 params![source, text, due],
                 |r| r.get(0),
             )

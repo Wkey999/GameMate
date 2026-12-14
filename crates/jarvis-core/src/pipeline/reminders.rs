@@ -16,65 +16,138 @@ const INVALID: &str =
     "没有设置提醒。请指定未来30秒到7天内的本地时间和80字内的事项，不要包含敏感信息。";
 const FAILED: &str = "这次没有确认提醒，请在记忆设置里查看。";
 
-fn parse(q: &str, now: NaiveDateTime) -> Option<Value> {
-    if q.trim().ends_with(['?', '？', '吗']) {
-        return None;
-    }
-    let q = q.trim().trim_end_matches(['。', '！', '!']);
-    let q = q.strip_prefix("请").unwrap_or(q).trim();
-    let (when, text) = q.split_once("提醒我")?;
-    let when = when.trim_end_matches(['，', ',', ' ']);
-    let text: String = text.trim().chars().filter(|c| !c.is_control()).collect();
-    if when.trim() == "半分钟后" {
-        return Some(json!({"text":text,"delay_seconds":30}));
-    }
-    if let Some(seconds) = when
-        .strip_suffix("秒钟后")
-        .or_else(|| when.strip_suffix("秒后"))
-        .and_then(|n| match n.trim() {
-            "十" => Some(10),
-            "十五" => Some(15),
-            "二十" => Some(20),
-            "三十" => Some(30),
-            "四十" => Some(40),
-            "四十五" => Some(45),
-            "五十" => Some(50),
-            "六十" => Some(60),
-            "九十" => Some(90),
-            n => n.parse::<i64>().ok(),
-        })
-    {
-        return Some(json!({"text":text,"delay_seconds":seconds}));
-    }
-    if let Some(minutes) = when.strip_suffix("分钟后").and_then(|n| match n.trim() {
+fn parse_cn_or_digits(raw: &str) -> Option<i64> {
+    match raw.trim() {
         "一" => Some(1),
         "两" | "二" => Some(2),
         "三" => Some(3),
+        "四" => Some(4),
         "五" => Some(5),
+        "六" => Some(6),
+        "七" => Some(7),
+        "八" => Some(8),
+        "九" => Some(9),
         "十" => Some(10),
         "十五" => Some(15),
         "二十" => Some(20),
         "三十" => Some(30),
+        "四十" => Some(40),
+        "四十五" => Some(45),
+        "五十" => Some(50),
+        "六十" => Some(60),
+        "九十" => Some(90),
         n => n.parse::<i64>().ok(),
-    }) {
-        return Some(json!({"text":text,"delay_minutes":minutes}));
     }
-    let (date, time) = if let Some(t) = when.strip_prefix("明天") {
-        (
-            now.date().succ_opt()?,
-            if t.is_empty() { "10:00" } else { t },
-        )
-    } else if when == "今晚" {
-        (now.date(), "20:00")
-    } else if let Some(t) = when.strip_prefix("今天") {
-        (now.date(), t)
-    } else {
-        let t = NaiveDateTime::parse_from_str(when, "%Y-%m-%d %H:%M").ok()?;
-        return Some(
-            json!({"text":text,"target_local_time":t.format("%Y-%m-%d %H:%M").to_string()}),
-        );
-    };
-    Some(json!({"text":text,"target_local_time":format!("{date} {}",time.trim())}))
+}
+
+fn parse_duration_spec(when: &str) -> Option<(&'static str, i64)> {
+    let w = when
+        .trim()
+        .trim_end_matches("之后")
+        .trim_end_matches("以后")
+        .trim_end_matches('后')
+        .trim();
+    if w == "半分钟" {
+        return Some(("delay_seconds", 30));
+    }
+    if let Some(n) = w.strip_suffix("秒钟").or_else(|| w.strip_suffix('秒')) {
+        if let Some(sec) = parse_cn_or_digits(n) {
+            return Some(("delay_seconds", sec));
+        }
+    }
+    if let Some(n) = w.strip_suffix("分钟").or_else(|| w.strip_suffix('分')) {
+        if let Some(min) = parse_cn_or_digits(n) {
+            return Some(("delay_minutes", min));
+        }
+    }
+    None
+}
+
+fn strip_reminder_lead(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        let next = ["我说", "让你", "请你", "帮我", "给我", "麻烦", "请", "你"]
+            .iter()
+            .find_map(|p| trimmed.strip_prefix(p));
+        match next {
+            Some(rest) => s = rest,
+            None => return trimmed,
+        }
+    }
+}
+
+fn parse(q: &str, now: NaiveDateTime) -> Option<Value> {
+    if q.trim().ends_with(['?', '？', '吗']) {
+        return None;
+    }
+    if [
+        "他说", "她说", "我说过", "比如", "例如", "举例",
+        "别提醒", "不要提醒", "别计时", "不要定", "取消",
+    ]
+    .iter()
+    .any(|bad| q.contains(bad))
+        || q.chars().any(|c| matches!(c, '"' | '“' | '”' | '「' | '」'))
+    {
+        return None;
+    }
+    let q = q.trim().trim_end_matches(['。', '！', '!']);
+    let q = strip_reminder_lead(q);
+
+    // 1. Direct "<when>提醒我<text>"
+    if let Some((when, text)) = q.split_once("提醒我") {
+        let when = when
+            .trim_end_matches(['，', ',', ' '])
+            .trim_start_matches("倒计时")
+            .trim_start_matches("计时")
+            .trim();
+        let text: String = text.trim().chars().filter(|c| !c.is_control()).collect();
+        if let Some((key, val)) = parse_duration_spec(when) {
+            return Some(json!({"text": text, key: val}));
+        }
+        let (date, time) = if let Some(t) = when.strip_prefix("明天") {
+            (
+                now.date().succ_opt()?,
+                if t.is_empty() { "10:00" } else { t },
+            )
+        } else if when == "今晚" {
+            (now.date(), "20:00")
+        } else if let Some(t) = when.strip_prefix("今天") {
+            (now.date(), t)
+        } else {
+            let t = NaiveDateTime::parse_from_str(when, "%Y-%m-%d %H:%M").ok()?;
+            return Some(
+                json!({"text":text,"target_local_time":t.format("%Y-%m-%d %H:%M").to_string()}),
+            );
+        };
+        return Some(json!({"text":text,"target_local_time":format!("{date} {}",time.trim())}));
+    }
+
+    // 2. Natural spoken "<duration>(之后)叫我(一声)/通知我"
+    for marker in ["叫我一声", "叫我", "通知我"] {
+        if let Some((before, after)) = q.split_once(marker) {
+            let dur = before
+                .trim()
+                .trim_start_matches("倒计时")
+                .trim_start_matches("计时")
+                .trim();
+            if let Some((key, val)) = parse_duration_spec(dur) {
+                let cleaned: String = after.trim().chars().filter(|c| !c.is_control()).collect();
+                let text = if cleaned.is_empty() { "时间到了".to_owned() } else { cleaned };
+                return Some(json!({"text": text, key: val}));
+            }
+        }
+    }
+
+    // 3. Direct "倒计时<duration>" / "计时<duration>"
+    for prefix in ["倒计时", "计时"] {
+        if let Some(rest) = q.strip_prefix(prefix) {
+            if let Some((key, val)) = parse_duration_spec(rest.trim()) {
+                return Some(json!({"text": "倒计时结束", key: val}));
+            }
+        }
+    }
+
+    None
 }
 
 fn due(args: &Value, now: i64) -> Option<i64> {
@@ -142,15 +215,12 @@ impl JarvisRuntime {
         Ok(saved)
     }
 
-    pub(super) async fn reminder_request(
+    pub(super) async fn execute_schedule_reminder(
         &self,
-        q: &str,
         fence: &fc::FcFence,
+        args: &Value,
         now: DateTime<Local>,
-    ) -> Option<String> {
-        let Some(args) = parse(q, now.naive_local()) else {
-            return q.contains("提醒我").then(|| INVALID.to_string());
-        };
+    ) -> String {
         let expected = args.clone();
         let rt = self.clone();
         let fence = fence.clone();
@@ -183,36 +253,51 @@ impl JarvisRuntime {
             .execute(NAME, args.to_string(), &mut ToolContext::new())
             .await;
         let Some(value) = result.output().as_json() else {
-            return Some(FAILED.into());
+            return FAILED.into();
         };
-        Some(
-            match value["Ok"]
-                .as_i64()
-                .and_then(|t| Local.timestamp_millis_opt(t).single())
-            {
-                Some(at) => {
-                    let text = args["text"].as_str()?;
-                    if let Some(sec) = args.get("delay_seconds").and_then(Value::as_i64) {
-                        if sec < 60 {
-                            format!(
-                                "好，{sec}秒后（{}）提醒你：{text}。",
-                                at.format("%H点%M分%S秒")
-                            )
-                        } else {
-                            format!("好，{}提醒你：{text}。", at.format("%m月%d日%H点%M分%S秒"))
-                        }
+        match value["Ok"]
+            .as_i64()
+            .and_then(|t| Local.timestamp_millis_opt(t).single())
+        {
+            Some(at) => {
+                let text = args["text"].as_str().unwrap_or("到时间了");
+                if let Some(sec) = args.get("delay_seconds").and_then(Value::as_i64) {
+                    if sec < 60 {
+                        format!(
+                            "好，{sec}秒后（{}）提醒你：{text}。",
+                            at.format("%H点%M分%S秒")
+                        )
                     } else {
-                        format!("好，{}提醒你：{text}。", at.format("%m月%d日%H点%M分"))
+                        format!("好，{}提醒你：{text}。", at.format("%m月%d日%H点%M分%S秒"))
                     }
+                } else {
+                    format!("好，{}提醒你：{text}。", at.format("%m月%d日%H点%M分"))
                 }
-                None => match value["Err"].as_str() {
-                    Some("invalid_reminder") => INVALID,
-                    Some("reminders_full") => "已有30条待提醒事项，请先取消一条。",
-                    _ => FAILED,
-                }
-                .into(),
-            },
-        )
+            }
+            None => match value["Err"].as_str() {
+                Some("invalid_reminder") => INVALID,
+                Some("reminders_full") => "已有30条待提醒事项，请先取消一条。",
+                _ => FAILED,
+            }
+            .into(),
+        }
+    }
+
+    pub(super) async fn reminder_request(
+        &self,
+        q: &str,
+        fence: &fc::FcFence,
+        now: DateTime<Local>,
+    ) -> Option<String> {
+        let Some(args) = parse(q, now.naive_local()) else {
+            let explicit_attempt = (q.contains("提醒我") || q.contains("倒计时") || q.contains("计时"))
+                && !["他说", "她说", "我说过", "比如", "例如", "举例", "别提醒", "不要提醒", "别计时", "不要定", "取消"]
+                    .iter()
+                    .any(|b| q.contains(b))
+                && !q.trim().ends_with(['?', '？', '吗']);
+            return explicit_attempt.then(|| INVALID.to_string());
+        };
+        Some(self.execute_schedule_reminder(fence, &args, now).await)
     }
 
     pub(super) async fn cancel_pending(&self, id: String) -> Result<(), &'static str> {
@@ -741,5 +826,68 @@ mod tests {
             .await
             .unwrap();
         assert!(r3.contains("30秒到7天"), "{r3}");
+    }
+
+    #[tokio::test]
+    async fn natural_countdown_phrases_fc_followup_and_safety_boundaries() {
+        let rt = fixture().await;
+        let state = rt.state.read().await.clone();
+        let fence = fc::FcFence::new(&state, 0);
+        let now_dt = at();
+        let now_ms = now_dt.timestamp_millis();
+
+        // (1) "两分钟后叫我一声"
+        let r1 = rt
+            .reminder_request("两分钟后叫我一声", &fence, now_dt)
+            .await
+            .unwrap();
+        assert!(r1.contains("提醒你"), "{r1}");
+        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 1);
+
+        // (2) "我说让你计时2分钟之后叫我一声" (idempotent with (1) since same source/text/due within 15s)
+        let r2 = rt
+            .reminder_request("我说让你计时2分钟之后叫我一声", &fence, now_dt)
+            .await
+            .unwrap();
+        assert!(r2.contains("提醒你"), "{r2}");
+        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 1);
+
+        // (3) Follow-up "那30秒之后呢" via FC schedule_reminder when prior turn was a timer
+        rt.state.write().await.recent_qa.insert(
+            0,
+            QaEvidenceRecord {
+                id: "qa-timer".into(),
+                timestamp_ms: now_ms as u64,
+                question: "两分钟后叫我一声".into(),
+                answer: r1,
+                screenshot_thumb_path: None,
+                evidence_sources: vec![],
+                first_token_ms: 0,
+                refused: false,
+                failure: None,
+                news_references: vec![],
+                persona_tone: None,
+                latency: None,
+            },
+        );
+        let specs = crate::tools::fc::builtin_tool_specs(&state.advanced_settings, false);
+        let fc_call = crate::tools::fc::ToolCall {
+            id: "rem-followup".into(),
+            name: "schedule_reminder".into(),
+            arguments: serde_json::json!({ "text": "30秒到了", "delay_seconds": 30 }).to_string(),
+        };
+        let res = rt
+            .handle_fc_calls(&[fc_call.clone()], &specs, "那30秒之后呢", &fence)
+            .await;
+        assert!(matches!(res, fc::FcDispatch::Handled(_)), "{res:?}");
+        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 2);
+
+        // Quotes and vetoes must NEVER create reminders
+        for blocked in ["举例两分钟后叫我", "他说“30秒后提醒我”", "别提醒我", "别计时"] {
+            assert!(rt.reminder_request(blocked, &fence, now_dt).await.is_none(), "{blocked}");
+            let b_res = rt.handle_fc_calls(&[fc_call.clone()], &specs, blocked, &fence).await;
+            assert!(matches!(b_res, fc::FcDispatch::Blocked(_)), "{blocked}: {b_res:?}");
+        }
+        assert_eq!(rt.memory_store.reminders(now_ms).unwrap().len(), 2);
     }
 }

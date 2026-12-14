@@ -472,14 +472,15 @@ mod win32 {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_EXSTYLE,
-        GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_TOPMOST,
-        KillTimer, MSG, RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
-        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
-        UpdateLayeredWindow, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_EXITSIZEMOVE, WM_NCHITTEST,
-        WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        GWL_STYLE, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+        GetWindowRect, HTCAPTION, HWND_TOPMOST, KillTimer, MA_NOACTIVATE, MSG, RegisterClassExW,
+        SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE,
+        WM_EXITSIZEMOVE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSEXW, WS_DISABLED,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_POPUP,
     };
 
     pub const WM_SUBTITLE_REFRESH: u32 = WM_APP + 101;
@@ -527,7 +528,7 @@ mod win32 {
             };
             assert!(present_layered(base, &backing, x, y, false, false));
             let cold = Instant::now();
-            let mut comp = crate::subtitle_composition::Composition::new().unwrap();
+            let (mut comp, _) = crate::subtitle_composition::Composition::new().unwrap();
             println!("device init {:?}", cold.elapsed());
             for (w, color) in [
                 (52, [33u8, 177, 65, 255]),
@@ -749,8 +750,21 @@ mod win32 {
                 unsafe {
                     KillTimer(hwnd, TIMER_RELEASE_ID);
                     if let Ok(mut p) = (&*ctx_ptr).presenter.try_borrow_mut() {
-                        if p.last.is_none() && !p.keep_ready {
-                            p.composition = None;
+                        if p.last.is_none() {
+                            if let Some(c) = p.composition.as_mut() {
+                                let fg_changed = c.hide_long();
+                                trace_detailed(
+                                    "long_idle_hide",
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    crate::subtitle_composition::PresentTiming {
+                                        fg_changed,
+                                        ..Default::default()
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -777,6 +791,14 @@ mod win32 {
                     refresh_window(hwnd, ctx_ptr);
                 }
                 0
+            }
+            WM_MOUSEACTIVATE if !ctx_ptr.is_null() => {
+                let unlocked = unsafe { (&*ctx_ptr).inner.state.lock().unwrap().unlocked };
+                if let Some(res) = locked_mouse_activate_result(unlocked) {
+                    res
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
             }
             WM_NCHITTEST if !ctx_ptr.is_null() => {
                 let unlocked = unsafe { (&*ctx_ptr).inner.state.lock().unwrap().unlocked };
@@ -821,7 +843,29 @@ mod win32 {
     }
 
     // One bounded diagnostic entry per visible change, no spoken text, screenshots or audio.
+    pub(super) fn locked_mouse_activate_result(unlocked: bool) -> Option<LRESULT> {
+        (!unlocked).then_some(MA_NOACTIVATE as LRESULT)
+    }
+
     fn trace(event: &str, draw_us: u128, submit_us: u128, error: i32) {
+        trace_detailed(
+            event,
+            draw_us,
+            submit_us,
+            error,
+            0,
+            crate::subtitle_composition::PresentTiming::default(),
+        );
+    }
+
+    fn trace_detailed(
+        event: &str,
+        draw_us: u128,
+        submit_us: u128,
+        error: i32,
+        device_us: u128,
+        timing: crate::subtitle_composition::PresentTiming,
+    ) {
         if cfg!(test) {
             return;
         }
@@ -842,8 +886,13 @@ mod win32 {
                 .unwrap_or_default();
             let _ = writeln!(
                 f,
-                "{} {event} draw_us={draw_us} submit_us={submit_us} error={error:#x}",
-                now.as_millis()
+                "{} {event} draw_us={draw_us} submit_us={submit_us} error={error:#x} device_us={device_us} surface_us={} upload_us={} commit_us={} swp_us={} fg_changed={}",
+                now.as_millis(),
+                timing.surface_us,
+                timing.upload_us,
+                timing.commit_us,
+                timing.swp_us,
+                u8::from(timing.fg_changed)
             );
         }
     }
@@ -859,15 +908,7 @@ mod win32 {
                     self.composition = None;
                 }
             }
-            if !idle {
-                return;
-            }
-            if !ready {
-                if self.composition.is_some() {
-                    unsafe {
-                        SetTimer(hwnd, TIMER_RELEASE_ID, 45_000, None);
-                    }
-                }
+            if !idle || !ready {
                 return;
             }
             unsafe {
@@ -876,9 +917,16 @@ mod win32 {
             if self.composition.is_none() && !self.fallback {
                 let start = Instant::now();
                 match crate::subtitle_composition::Composition::new() {
-                    Ok(c) => {
+                    Ok((c, device_us)) => {
                         self.composition = Some(c);
-                        trace("ready", 0, start.elapsed().as_micros(), 0);
+                        trace_detailed(
+                            "ready",
+                            0,
+                            start.elapsed().as_micros(),
+                            0,
+                            device_us,
+                            crate::subtitle_composition::PresentTiming::default(),
+                        );
                     }
                     Err(e) => {
                         self.fallback = true;
@@ -925,11 +973,18 @@ mod win32 {
                 return;
             }
             let Some(frame) = key else {
+                let mut hide_fg_changed = false;
                 if let Some(c) = self.composition.as_mut() {
-                    c.hide();
-                    if !self.keep_ready {
-                        unsafe {
-                            SetTimer(hwnd, TIMER_RELEASE_ID, 45_000, None);
+                    match c.hide_short() {
+                        Ok(fg_changed) => {
+                            hide_fg_changed = fg_changed;
+                            unsafe {
+                                SetTimer(hwnd, TIMER_RELEASE_ID, 45_000, None);
+                            }
+                        }
+                        Err(_) => {
+                            self.composition = None;
+                            self.fallback = true;
                         }
                     }
                 }
@@ -940,7 +995,17 @@ mod win32 {
                 }
                 self.legacy_visible = false;
                 self.last = None;
-                trace("hide", 0, 0, 0);
+                trace_detailed(
+                    "hide",
+                    0,
+                    0,
+                    0,
+                    0,
+                    crate::subtitle_composition::PresentTiming {
+                        fg_changed: hide_fg_changed,
+                        ..Default::default()
+                    },
+                );
                 return;
             };
             unsafe {
@@ -961,14 +1026,17 @@ mod win32 {
                 self.fallback = false;
             }
             if !frame.compatibility && !frame.unlocked && !self.fallback {
-                let result = (|| -> windows::core::Result<()> {
+                let mut device_us = 0;
+                let result = (|| -> windows::core::Result<crate::subtitle_composition::PresentTiming> {
                     if self.composition.is_none() {
-                        self.composition = Some(crate::subtitle_composition::Composition::new()?);
+                        let (c, dus) = crate::subtitle_composition::Composition::new()?;
+                        device_us = dus;
+                        self.composition = Some(c);
                     }
                     self.composition.as_mut().unwrap().present(&surface, x, y)
                 })();
                 match result {
-                    Ok(()) => {
+                    Ok(timing) => {
                         if self.legacy_visible {
                             unsafe {
                                 ShowWindow(hwnd, SW_HIDE);
@@ -976,7 +1044,14 @@ mod win32 {
                         }
                         self.legacy_visible = false;
                         self.last = Some(frame);
-                        trace("composition", draw, submit.elapsed().as_micros(), 0);
+                        trace_detailed(
+                            "composition",
+                            draw,
+                            submit.elapsed().as_micros(),
+                            0,
+                            device_us,
+                            timing,
+                        );
                         return;
                     }
                     Err(e) => {
@@ -1064,13 +1139,24 @@ mod win32 {
         let (width, height) = (surface.width, surface.height);
         unsafe {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let want = if unlocked {
+            let want_ex = if unlocked {
                 ex & !WS_EX_TRANSPARENT
             } else {
                 ex | WS_EX_TRANSPARENT
             };
-            if ex != want {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want as isize);
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let want_style = if unlocked {
+                style & !WS_DISABLED
+            } else {
+                style | WS_DISABLED
+            };
+            if ex != want_ex || style != want_style {
+                if ex != want_ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
+                }
+                if style != want_style {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, want_style as isize);
+                }
                 SetWindowPos(
                     hwnd,
                     null_mut(),
@@ -1135,6 +1221,7 @@ mod win32 {
                 SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
+            let fg_before = GetForegroundWindow();
             let ok = UpdateLayeredWindow(
                 hwnd,
                 null_mut(),
@@ -1149,16 +1236,19 @@ mod win32 {
             SelectObject(mem_dc, old_bmp);
             DeleteObject(hbmp);
             DeleteDC(mem_dc);
-            ok && (visible
-                || SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                ) != 0)
+            let shown = ok
+                && (visible
+                    || SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    ) != 0);
+            let _fg_changed = fg_before != GetForegroundWindow();
+            shown
         }
     }
 }
@@ -1285,5 +1375,47 @@ mod tests {
             resolve_render_content(&st, now).unwrap().mode,
             RenderMode::UnlockGuide
         );
+    }
+
+    #[test]
+    fn composition_lifecycle_reuses_surface_rebinds_after_short_idle_and_keeps_device_on_long_idle() {
+        let mut lc = crate::subtitle_composition::CompositionLifecycle::default();
+        // First present allocates bucketed surface (400x80 -> 512x128) and attaches content
+        let (resized, rebind, cap) = lc.plan_present(400, 80, 1920, 1080);
+        assert!(resized && rebind);
+        assert_eq!(cap, (512, 128));
+        assert!(lc.device_ready && lc.content_attached && lc.window_visible);
+
+        // Smaller or same-size next line reuses surface without resize or rebind
+        let (resized2, rebind2, cap2) = lc.plan_present(320, 80, 1920, 1080);
+        assert!(!resized2 && !rebind2);
+        assert_eq!(cap2, (512, 128));
+
+        // Short idle detaches content but keeps device and window visible
+        lc.on_short_idle();
+        assert!(lc.device_ready && !lc.content_attached && lc.window_visible);
+
+        // Same-size resume after short idle MUST rebind content even without resize!
+        let (resized3, rebind3, _) = lc.plan_present(320, 80, 1920, 1080);
+        assert!(!resized3 && rebind3);
+        assert!(lc.content_attached && lc.window_visible);
+
+        // Long idle hides window but STILL keeps device_ready = true
+        lc.on_long_idle();
+        assert!(lc.device_ready && !lc.content_attached && !lc.window_visible);
+
+        // Only disable/compat/device-loss releases device
+        lc.on_release(false);
+        assert!(!lc.device_ready && lc.surface_cap.is_none() && !lc.window_visible);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_mouse_activate_returns_ma_noactivate() {
+        assert_eq!(
+            win32::locked_mouse_activate_result(false),
+            Some(windows_sys::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize)
+        );
+        assert_eq!(win32::locked_mouse_activate_result(true), None);
     }
 }

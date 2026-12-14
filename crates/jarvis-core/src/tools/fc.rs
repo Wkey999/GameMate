@@ -50,6 +50,14 @@ pub fn builtin_tool_specs(
         json!({"query":query}),json!(["query"]),ApprovalLevel::L1);
     add("toggle_minecraft_mod", "Explicit disable/enable request only. Request local approval to rename an installed Minecraft mod between .jar and .jar.disabled without deleting files.",
         json!({"name":query,"enable":{"type":"boolean"}}),json!(["name","enable"]),ApprovalLevel::L1);
+    add("schedule_reminder", "Schedule a local countdown or reminder (30 seconds to 7 days) ONLY on the user's direct request in this turn (e.g. '两分钟后叫我一声', '倒计时30秒', or follow-up '那30秒之后呢' when prior turn was a timer). Never pretend time is already up.",
+        json!({
+            "text":{"type":"string","minLength":1,"maxLength":80},
+            "delay_seconds":{"type":"integer","minimum":30,"maximum":604800},
+            "delay_minutes":{"type":"integer","minimum":1,"maximum":10080},
+            "target_local_time":{"type":"string","description":"YYYY-MM-DD HH:MM local time"}
+        }),
+        json!(["text"]),ApprovalLevel::L0);
     if settings.media_control.enabled {
         add(
             "media_control",
@@ -176,6 +184,7 @@ pub(crate) enum BuiltinCall {
         name: String,
         enable: bool,
     },
+    ScheduleReminder(Value),
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,6 +314,18 @@ pub(crate) fn parse_call(call: &ToolCall) -> Option<BuiltinCall> {
             if !safe_data(a.name.trim(), 120) || a.name.trim().is_empty() { return None; }
             BuiltinCall::ToggleMod { name: a.name.trim().into(), enable: a.enable }
         }
+        "schedule_reminder" => {
+            let v: Value = serde_json::from_str(raw).ok()?;
+            let obj = v.as_object()?;
+            let text = obj.get("text")?.as_str()?.trim();
+            if text.is_empty() || !safe_data(text, 80) { return None; }
+            let count = ["delay_seconds", "delay_minutes", "target_local_time"]
+                .iter()
+                .filter(|k| obj.contains_key(**k))
+                .count();
+            if count != 1 { return None; }
+            BuiltinCall::ScheduleReminder(v)
+        }
         "media_control" => BuiltinCall::Control(
             match serde_json::from_str::<ControlArgs>(raw).ok()?.action {
                 Control::Play => MediaAction::Play,
@@ -400,10 +421,10 @@ mod tests {
     #[test]
     fn fc_dynamic_closed_schemas_and_projection() {
         let mut s = AdvancedSettings::default();
-        assert_eq!(builtin_tool_specs(&s, false).len(), 13);
+        assert_eq!(builtin_tool_specs(&s, false).len(), 14);
         s.media_control.musicdl_bridge_enabled = true;
         let specs = builtin_tool_specs(&s, true);
-        assert_eq!(specs.len(), 15);
+        assert_eq!(specs.len(), 16);
         for (spec, wire) in specs.iter().zip(to_openai_tools(&specs)) {
             assert_eq!(spec.parameters["additionalProperties"], false);
             assert!(spec.parameters["required"].is_array());
@@ -429,7 +450,7 @@ mod tests {
         s.media_control.enabled = false;
         s.external_agents.enabled = false;
         s.desktop_plugins.enabled = false;
-        assert_eq!(builtin_tool_specs(&s, false).len(), 4);
+        assert_eq!(builtin_tool_specs(&s, false).len(), 5);
     }
     #[test]
     fn fc_first_legal_closed_parameters() {

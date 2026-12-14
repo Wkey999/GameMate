@@ -8,7 +8,8 @@ fn explicit_action_veto(text: &str) -> bool {
     if [
         "别播放", "不要播放", "不用播放", "别保存", "不要保存", "不用保存",
         "别放", "不要放", "不用放", "别播", "不要播", "别切歌", "不要切歌",
-        "别让", "不要让", "别叫", "不要叫", "别装", "不要装", "别下载", "不要下载", "取消",
+        "别让", "不要让", "别叫", "不要叫", "别装", "不要装", "别下载", "不要下载",
+        "别提醒", "不要提醒", "别计时", "不要定", "取消",
     ]
     .iter()
     .any(|veto| text.contains(veto))
@@ -29,7 +30,7 @@ fn explicit_action_veto(text: &str) -> bool {
 /// Never blocks polite requests with `？`/`?` or `你能`/`你可以`.
 fn is_non_action_discussion(text: &str) -> bool {
     let trimmed = text.trim();
-    let reported = ["他说", "她说", "我说过", "比如", "例如", "上次让", "之前让", "已经整理", "你之前", "哪份"]
+    let reported = ["他说", "她说", "我说过", "比如", "例如", "举例", "上次让", "之前让", "已经整理", "你之前", "哪份"]
         .iter()
         .any(|s| trimmed.contains(s));
     if reported {
@@ -858,6 +859,36 @@ impl JarvisRuntime {
                     );
                 }
                 self.propose_mod_toggle(&name, enable, fence).await
+            }
+            BuiltinCall::ScheduleReminder(args) => {
+                if is_non_action_discussion(original) {
+                    return FcDispatch::Blocked(
+                        "听起来你只是在讨论或举例，暂未设置提醒；如需定时提醒，直接说「两分钟后叫我一声」即可。".into(),
+                    );
+                }
+                let has_explicit_cue = ["提醒", "叫我", "通知我", "计时", "倒计时", "闹钟"]
+                    .iter()
+                    .any(|k| original.contains(k));
+                if !has_explicit_cue {
+                    let prev_is_timer = self.state.read().await.recent_qa.first().is_some_and(|r| {
+                        ["提醒", "叫我", "计时", "倒计时"]
+                            .iter()
+                            .any(|k| r.question.contains(k) || r.answer.contains(k))
+                    });
+                    if !prev_is_timer {
+                        return FcDispatch::Blocked(
+                            "请明确说明要提醒的时间和事项，例如「30秒后提醒我喝水」。".into(),
+                        );
+                    }
+                }
+                let receipt = self
+                    .execute_schedule_reminder(fence, &args, chrono::Local::now())
+                    .await;
+                if receipt.starts_with("没有设置提醒") || receipt.starts_with("已有30条") || receipt.starts_with("这次没有确认") {
+                    FcDispatch::Blocked(receipt)
+                } else {
+                    FcDispatch::Handled(receipt)
+                }
             }
             BuiltinCall::Control(action) => {
                 self.run_conversational_media(
