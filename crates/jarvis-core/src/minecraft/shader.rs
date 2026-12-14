@@ -65,14 +65,23 @@ fn valid_url(url: &str, project: &str, version: &str, file: &str) -> bool {
 }
 fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent("GameMate/2.2.2")
+        .user_agent(concat!("GameMate/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(35))
         .build()
         .map_err(|_| NETWORK)
 }
 async fn fetch(client: &reqwest::Client, url: Url, max: u64) -> Result<Vec<u8>> {
-    let mut res = client.get(url).send().await.map_err(|_| NETWORK)?;
+    let mut res = client.get(url).send().await.map_err(|e| {
+        if e.is_timeout() { "连接 Modrinth 超时，请检查网络后再试。" }
+        else if e.is_connect() { "无法连接 Modrinth，请检查网络后再试。" }
+        else { NETWORK }
+    })?;
+    match res.status().as_u16() {
+        429 => return Err("Modrinth 请求过于频繁，请稍后再试。"),
+        403 => return Err("Modrinth 拒绝了此请求，未安装。"),
+        _ => {}
+    }
     if res.status() != 200 || res.content_length().is_some_and(|n| n > max) {
         return Err(NETWORK);
     }
@@ -104,17 +113,16 @@ pub(crate) fn loaders(info: &Overview) -> Result<Vec<&'static str>> {
         return Err("请在游戏启动台选择可识别版本的 MC 实例。");
     }
     let mut out = vec![];
-    if info.engine.contains("iris") {
+    // Modrinth indexes Oculus-compatible candidates under Iris, not Oculus.
+    if info.engine.contains("iris") || info.engine.contains("oculus") {
         out.push("iris")
-    }
-    if info.engine.contains("oculus") {
-        out.push("oculus")
     }
     if info.engine.contains("optifine") {
         out.push("optifine")
     }
     if out.is_empty() {
         return Err(match info.loader.as_str() {
+            "Forge" if info.engine.contains("embeddium") => "检测到 Embeddium，它只负责性能优化。当前没有光影引擎，请先核对并安装与此版本兼容的 Oculus，再重启游戏。还没下载光影包。",
             "Forge" => "未检测到光影引擎，请先核对该版本是否支持 Oculus + Embeddium 或 OptiFine。",
             "Fabric" | "NeoForge" => "未检测到光影引擎，请先核对该版本是否支持 Iris + Sodium。",
             _ => {
@@ -232,8 +240,9 @@ impl Proposal {
     pub(crate) fn preview(&self) -> String {
         let i = &self.instance;
         format!(
-            "{} · {} · MC {} {} · 检出 {}（前置版本需核实） · shaderpacks/{}",
-            if i.name.is_empty(){"当前实例"}else{&i.name}, self.name, i.version, i.loader, i.engine, self.file
+            "{} · {} · MC {} {} · 检出 {}（{}） · shaderpacks/{}",
+            if i.name.is_empty(){"当前实例"}else{&i.name}, self.name, i.version, i.loader, i.engine,
+            if i.engine.contains("oculus") { "Oculus 按 Iris 标签查找，兼容性需进游戏确认" } else { "前置版本需核实" }, self.file
         )
     }
     pub(crate) fn check(&self, current: &Overview) -> Result<()> {

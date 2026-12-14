@@ -536,7 +536,7 @@ impl JarvisRuntime {
             }
             if pending.kind.as_deref()==Some("minecraft_shader") && accept
                 && !matches!(text.trim().trim_end_matches(['。','！','!', '，', ',']),"确认执行"|"同意执行") {
-                self.queue_agent_notice("光影包尚未下载，请明确说「确认执行」或「取消」。".into(),None).await;
+                self.queue_desktop_notice("光影包尚未下载，请明确说「确认执行」或「取消」。".into(),Some(pending.task_id));
                 self.reset_to_listening().await;
                 return true;
             }

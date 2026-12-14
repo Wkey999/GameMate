@@ -733,6 +733,9 @@ impl JarvisRuntime {
                     });
                     return FcReply::NativeReceipt;
                 }
+                FcDispatch::Invalid if outcome.tool_calls.iter().any(|c| c.name == "install_minecraft_shader") => {
+                    outcome.answer = "没有核对到当前实例的光影安装请求，未下载。请直接说「帮我装个轻量光影」或指定光影名。".into()
+                }
                 FcDispatch::Invalid if outcome.answer.trim().is_empty() => {
                     outcome.answer = "这次工具请求无效或当前不可用，未执行操作。".into()
                 }

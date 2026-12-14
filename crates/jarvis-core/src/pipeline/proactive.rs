@@ -1102,11 +1102,14 @@ mod tests {
     async fn perf_check_consumes_offer_and_shader_followup() {
         for question in ["CPU占用多少", "看下我屏幕"] {
         let rt = JarvisRuntime::new_synthetic();
+        let dir = crate::tools::tests::fixture_dir();
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        let path = dir.display().to_string();
         let snapshot = {
             let mut state = rt.state.write().await;
-            state.advanced_settings.minecraft_instance_dir = Some("fixture".into());
+            state.advanced_settings.minecraft_instance_dir = Some(path.clone());
             state.minecraft_pack = Some(crate::minecraft::modpack::Overview {
-                directory: "fixture".into(),
+                directory: path,
                 ..Default::default()
             });
             state.clone()

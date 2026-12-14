@@ -28,6 +28,33 @@ impl Drop for Temp {
     }
 }
 #[test]
+fn explicit_run_directory_wins_over_sibling_instances() {
+    let t = Temp::new();
+    t.write(".minecraft/versions/A/mods/demo-1.jar", "");
+    t.write(".minecraft/versions/B/mods/demo-2.jar", "");
+    let dir = t.0.join(".minecraft/versions/A");
+    let pack = running_pack(&dir).unwrap();
+    assert_eq!(PathBuf::from(&pack.info.directory), dir);
+    assert!(pack.info.notice.contains("启动目录"));
+    assert!(running_pack(&t.0.join("missing")).is_none());
+}
+#[cfg(windows)]
+#[test]
+fn matching_open_log_identifies_the_running_instance_only() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Temp::new();
+    for slot in ["A", "B"] {
+        t.write(&format!(".minecraft/versions/{slot}/mods/demo.jar"), "");
+        t.write(&format!(".minecraft/versions/{slot}/logs/latest.log"), "");
+    }
+    let dir = t.0.join(".minecraft/versions/A");
+    let _open = fs::OpenOptions::new().append(true).share_mode(1).open(dir.join("logs/latest.log")).unwrap();
+    let find = || discover_with_env(&mut Scan { active_pid: Some(std::process::id()), ..Default::default() },None,&t.0,None,None,None,&[],&[]);
+    assert_eq!(find().unwrap(), dir);
+    let _other = fs::OpenOptions::new().append(true).share_mode(1).open(t.0.join(".minecraft/versions/B/logs/latest.log")).unwrap();
+    assert!(find().is_err());
+}
+#[test]
 fn discovery_is_bounded_manual_wins_and_names_are_deduplicated() {
     let t = Temp::new();
     for path in [

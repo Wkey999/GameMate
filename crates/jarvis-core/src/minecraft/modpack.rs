@@ -101,6 +101,7 @@ fn modified(p: &Path) -> Option<std::time::SystemTime> {
     fs::symlink_metadata(p).ok()?.modified().ok()
 }
 struct Scan {
+    active_pid: Option<u32>,
     bytes: u64,
     entries: usize,
     partial: bool,
@@ -109,6 +110,7 @@ struct Scan {
 impl Default for Scan {
     fn default() -> Self {
         Self {
+            active_pid: None,
             bytes: TOTAL,
             entries: 16000,
             partial: false,
@@ -457,6 +459,15 @@ fn discover_with_env(
             candidates.extend(children)
         }
     }
+    if let Some(pid) = s.active_pid {
+        if candidates.len() <= 16 {
+            let mut owned = candidates.iter().filter(|p| super::running::owns_log(pid, p));
+            if let Some(dir) = owned.next() && owned.next().is_none() {
+                return Ok(dir.clone());
+            }
+        }
+        return Err("检测到 MC 窗口，暂时无法从启动参数或运行日志核对目录。请等游戏加载完成，或手选当前版本目录。");
+    }
     if candidates.len() > 1 || s.partial {
         return Err("多个候选或扫描不完整，无法核实运行实例，请在启动台手选具体目录。");
     }
@@ -465,9 +476,23 @@ fn discover_with_env(
         .next()
         .ok_or("未发现 Minecraft Java 实例，请手选实例目录。")
 }
-pub(crate) fn scan(manual: Option<&str>) -> Pack {
+fn running_pack(root: &Path) -> Option<Pack> {
+    if !instance(root) || !(isolated_instance(root) || safe(&root.join("logs/latest.log"))) {
+        return None;
+    }
+    // --gameDir is exact. Never descend into another version or use the newest save.
+    let mut pack = populate(&mut Scan::default(), root);
+    pack.info.notice = format!("已按运行中的 MC 启动目录识别。{}", pack.info.notice);
+    Some(pack)
+}
+
+pub(crate) fn scan(manual: Option<&str>, active_pid: Option<u32>) -> Pack {
     if manual.is_some() {
         return scan_with_env(manual, Path::new(""), None, None, None, &[], &[]);
+    }
+    if let Some(pid) = active_pid && let Some(path) = super::running::game_dir(pid)
+        && let Some(pack) = running_pack(&path) {
+        return pack;
     }
     let app = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -482,15 +507,30 @@ pub(crate) fn scan(manual: Option<&str>) -> Pack {
     } else {
         Vec::new()
     };
-    scan_with_env(
-        manual,
+    let mut scan = Scan { active_pid, ..Default::default() };
+    let root = discover_with_env(
+        &mut scan, manual,
         &app,
         user_profile.as_deref(),
         local_app.as_deref(),
         pcl_folders.as_deref(),
         &launcher_dirs,
         &extra_roots,
-    )
+    );
+    match root {
+        Ok(root) => {
+            let mut pack = populate(&mut scan, &root);
+            if active_pid.is_some() {
+                pack.info.notice = format!("已按运行中的 MC 日志识别。{}", pack.info.notice);
+            }
+            pack
+        }
+        Err(reason) => {
+            let mut pack = Pack::default();
+            pack.info.notice = reason.into();
+            pack
+        }
+    }
 }
 #[cfg(test)]
 fn scan_at(manual: Option<&str>, app: &Path) -> Pack {

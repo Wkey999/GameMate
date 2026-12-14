@@ -58,6 +58,8 @@ pub(super) struct ShaderTopic {
     at: Instant,
     scope: String,
     directory: String,
+    pending: Option<(String, String)>,
+    failed: Option<(String, &'static str)>,
 }
 pub(super) fn mc_context(s: &SnapshotStatus) -> bool {
     matches!(&s.game_status,GameAttachStatus::Attached{game_id,..} if game_id=="minecraft_java")
@@ -66,11 +68,11 @@ pub(super) fn mc_context(s: &SnapshotStatus) -> bool {
 }
 fn requested_shader(text: &str) -> Option<&str> {
     static INSTALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(?:请)?(?:你能|你)?(?:帮我|给我)?(?:安装|下载|装)(?:一个|个)?\s*([a-z0-9 +_.-]{0,60}|轻量化?|低配|不卡)?\s*(?:的)?(?:光影(?:包|杯)?|shaders?)(?:吧|呗|啊|呀)?$").unwrap()
+        regex::Regex::new(r"(?i)^(?:请)?(?:你能不能|你能|你可以|你)?(?:再)?(?:帮我|给我)?(?:再)?(?:安装|下载|装|换上?|加|弄)(?:一下|一个|个|一套|套)?\s*(?:mc|我的世界)?\s*([a-z0-9 +_.-]{0,60}|轻量化?|低配|不卡|好看|适合我)?\s*(?:的)?(?:光影(?:包|杯)?|shaders?)(?:吧|呗|啊|呀|吗)?$").unwrap()
     });
     let caps = INSTALL.captures(text)?;
     match caps.get(1).map_or("", |m| m.as_str().trim()) {
-        "" => Some("推荐"),
+        "" | "好看" | "适合我" => Some("推荐"),
         "轻量化" | "低配" | "不卡" => Some("轻量"),
         q if [
             "not", "don't", "cancel", "ignore", "secret", "token", "password",
@@ -120,6 +122,50 @@ impl JarvisRuntime {
             _ => None,
         }
     }
+    // Only an immediately related turn may reuse the user's own failed request.
+    // Never recover tool arguments from generated text or conversation archives.
+    fn failed_shader(&self, s: &SnapshotStatus) -> Option<(String, &'static str)> {
+        let topic = self.shader_topic.lock().unwrap();
+        let topic = topic.as_ref()?;
+        let directory = s
+            .minecraft_pack
+            .as_ref()
+            .map_or("", |i| i.directory.as_str());
+        if topic.at.elapsed() > Duration::from_secs(300)
+            || topic.directory != directory
+            || topic.scope != fc::FcFence::new(s, 0).approval_identity(0)
+        {
+            return None;
+        }
+        topic.failed.clone()
+    }
+
+    async fn shader_receipt(&self, text: &str, answer: &str, fence: &fc::FcFence) {
+        let mut state = self.state.write().await;
+        if !self.fc_state_valid(&state, fence) {
+            return;
+        }
+        let tone = state.persona_config.tone.clone();
+        let timing = ReplyTiming::new(Instant::now(), None);
+        self.insert_qa_record(
+            &mut state,
+            QaEvidenceRecord {
+                id: timing.id.clone(),
+                timestamp_ms: now_epoch_ms(),
+                question: text.into(),
+                answer: answer.into(),
+                screenshot_thumb_path: None,
+                evidence_sources: vec!["本机光影检查".into()],
+                first_token_ms: 0,
+                refused: false,
+                failure: None,
+                news_references: Vec::new(),
+                persona_tone: Some(tone),
+                latency: None,
+            },
+        );
+    }
+
     pub(super) async fn shader_utterance(
         &self,
         text: &str,
@@ -127,15 +173,57 @@ impl JarvisRuntime {
         generation: u64,
     ) -> bool {
         let t = normalize(text);
-        let q = self.shader_intent(t, s);
+        let fence = fc::FcFence::new(s, generation);
+        let prior = self.failed_shader(s);
+        let retry = matches!(
+            t,
+            "再试"
+                | "再试试"
+                | "再试一下"
+                | "重试"
+                | "再来一次"
+                | "你再试试"
+                | "你再帮我试试"
+                | "再帮我试试"
+                | "帮我再试试"
+                | "你再试一次"
+                | "重新试一下"
+                | "再帮我试一下"
+        );
+        let why = matches!(
+            t,
+            "为什么不可用"
+                | "为什么不可用啊"
+                | "为什么不行"
+                | "怎么不行"
+                | "为什么"
+                | "还是没法"
+                | "还是不行"
+                | "什么原因"
+                | "为什么装不了"
+                | "什么权限"
+                | "权限不够吗"
+        );
+        let explicit = self.shader_intent(t, s);
+        if mc_context(s)
+            && why
+            && let Some((_, reason)) = prior.as_ref()
+        {
+            if self.fc_fence_valid(&fence).await {
+                self.shader_receipt(t, reason, &fence).await;
+                self.queue_desktop_notice((*reason).into(), None);
+                self.reset_to_listening().await;
+            }
+            return true;
+        }
+        let retry_query = prior.as_ref().filter(|_| retry).map(|(q, _)| q.as_str());
+        let q = explicit.or(retry_query);
         self.clear_shader_topic();
         if !mc_context(s) {
             if matches!(s.game_status, GameAttachStatus::NoGame) && requested_shader(t).is_some() {
-                self.queue_agent_notice(
-                    "是指我的世界 Java 光影吗？请先启动游戏或在启动台手选实例。".into(),
-                    None,
-                )
-                .await;
+                let tip = "请先启动我的世界 Java 版，或在游戏启动台手选实例目录。";
+                self.shader_receipt(t, tip, &fence).await;
+                self.queue_desktop_notice(tip.into(), None);
                 self.reset_to_listening().await;
                 return true;
             }
@@ -146,65 +234,59 @@ impl JarvisRuntime {
             "你能帮我装一个" | "帮我装一个" | "帮我中光阴" | "帮我装光阴" | "你装个轻量化的呗"
         );
         let discussion = t.contains("光影")
-            && ["能加", "能装", "支持", "前置"]
-                .iter()
-                .any(|w| t.contains(w))
+            && [
+                "能加",
+                "能装",
+                "支持",
+                "前置",
+                "装不了",
+                "不可用",
+                "装不上",
+                "没法装",
+                "能用吗",
+            ]
+            .iter()
+            .any(|w| t.contains(w))
             && !["别", "不要", "取消", "不用"].iter().any(|w| t.contains(w));
         if q.is_none() && !clarify && !discussion {
             return false;
         }
-        let fence = fc::FcFence::new(s, generation);
         if !self.fc_fence_valid(&fence).await {
             return false;
         }
-        let loaded = if s.minecraft_pack.is_none() && (clarify || discussion) {
-            tokio::time::timeout(Duration::from_secs(3), self.refresh_pack())
-                .await
-                .ok()
-                .and_then(Result::ok)
-        } else {
-            None
-        };
-        if !self.fc_fence_valid(&fence).await {
-            return false;
-        }
-        if let Some(info) = s
-            .minecraft_pack
-            .as_ref()
-            .or_else(|| loaded.as_ref().map(|p| &p.info))
-            .filter(|i| !i.directory.is_empty())
-        {
-            *self.shader_topic.lock().unwrap() = Some(ShaderTopic {
-                at: Instant::now(),
-                scope: fence.approval_identity(0),
-                directory: info.directory.clone(),
-            });
-        }
-        if let Some(q) = q {
-            self.propose_shader(q, &fence).await;
-            if s.minecraft_pack.is_none() && self.fc_fence_valid(&fence).await {
-                let current = self.state.read().await;
-                if fence.same_minecraft(&current)
-                    && let Some(info) = current
-                        .minecraft_pack
-                        .as_ref()
-                        .filter(|i| !i.directory.is_empty())
-                {
-                    *self.shader_topic.lock().unwrap() = Some(ShaderTopic {
-                        at: Instant::now(),
-                        scope: fence.approval_identity(0),
-                        directory: info.directory.clone(),
-                    });
-                }
+        if let Some(query) = q {
+            if let fc::FcDispatch::Handled(receipt) = self.propose_shader(query, &fence).await {
+                self.shader_receipt(t, receipt, &fence).await;
             }
-        } else if clarify {
-            self.queue_agent_notice(
-                "你是想装 MC 光影包吗？请说「帮我装个光影」或指定名称，确认前不会下载。".into(),
-                None,
-            )
-            .await;
         } else {
-            return false;
+            let pack = self.refresh_pack().await;
+            let tip = match pack.as_ref() {
+                Err(e) => *e,
+                Ok(pack) if pack.info.directory.is_empty() => &pack.info.notice,
+                Ok(pack) => match shader::loaders(&pack.info) {
+                    Err(reason) => reason,
+                    Ok(_) if clarify => {
+                        "是要找光影包吗？说「帮我装个光影」或指定名称，确认前不会下载。"
+                    }
+                    Ok(_) => {
+                        "检测到光影引擎。可以说「帮我装个轻量光影」，我会先查兼容版本，再等你确认。"
+                    }
+                },
+            };
+            if !self.fc_fence_valid(&fence).await {
+                return true;
+            }
+            if let Ok(pack) = &pack {
+                *self.shader_topic.lock().unwrap() = Some(ShaderTopic {
+                    at: Instant::now(),
+                    scope: fence.approval_identity(0),
+                    directory: pack.info.directory.clone(),
+                    pending: None,
+                    failed: None,
+                });
+            }
+            self.shader_receipt(t, tip, &fence).await;
+            self.queue_desktop_notice(tip.into(), None);
         }
         self.reset_to_listening().await;
         true
@@ -241,18 +323,27 @@ impl JarvisRuntime {
         let epoch = self.mcp_interrupt_epoch.load(Ordering::SeqCst);
         let state = self.state.read().await;
         let dir = state.advanced_settings.minecraft_instance_dir.clone();
+        let active = matches!(&state.game_status,GameAttachStatus::Attached{game_id,..} if game_id=="minecraft_java");
         if matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
             || self.synthetic && dir.is_none()
         {
             return Err("整合包读取已暂停。");
         }
         drop(state);
+        let pid = if active && dir.is_none() {
+            Some((*self.attached_pid.read().await).ok_or("正在核对 MC 窗口，请稍后重试。")?)
+        } else {
+            None
+        };
         let path = dir.clone();
         let pack = Arc::new(
-            tokio::task::spawn_blocking(move || modpack::scan(path.as_deref()))
+            tokio::task::spawn_blocking(move || modpack::scan(path.as_deref(), pid))
                 .await
                 .map_err(|_| "整合包读取失败。")?,
         );
+        if pid.is_some() && pid != *self.attached_pid.read().await {
+            return Err("MC 窗口已切换，请重新询问。");
+        }
         let mut state = self.state.write().await;
         if epoch != self.mcp_interrupt_epoch.load(Ordering::SeqCst)
             || dir != state.advanced_settings.minecraft_instance_dir
@@ -350,21 +441,39 @@ impl JarvisRuntime {
         if !self.fc_fence_valid(fence).await {
             return fc::FcDispatch::Cancelled;
         }
+        {
+            let current = self.state.read().await;
+            if fence.same_minecraft(&current) && mc_context(&current) {
+                *self.shader_topic.lock().unwrap() = Some(ShaderTopic {
+                    at: Instant::now(),
+                    scope: fence.approval_identity(0),
+                    directory: current
+                        .minecraft_pack
+                        .as_ref()
+                        .map(|i| i.directory.clone())
+                        .unwrap_or_default(),
+                    pending: result
+                        .as_ref()
+                        .ok()
+                        .map(|(id, _)| (id.clone(), q.to_owned())),
+                    failed: result.as_ref().err().map(|e| (q.to_owned(), *e)),
+                });
+            }
+        }
         match result {
             Ok((id, candidate)) => {
                 self.publish_agent_state().await;
                 self.start_agent_ticks();
-                self.queue_agent_notice(
+                self.queue_desktop_notice(
                     format!("候选光影包「{candidate}」，请核对实例、前置和文件名，120 秒内说确认执行或取消。确认前不会下载。"),
-                    Some((id, crate::tools::TaskState::PendingApproval)),
-                )
-                .await;
+                    Some(id),
+                );
                 fc::FcDispatch::Handled("光影包等待本机确认，尚未下载。")
             }
             Err(e) => {
                 self.push_system_activity(SystemActivityKind::Extension, e.into(), None, None)
                     .await;
-                self.queue_agent_notice(e.into(), None).await;
+                self.queue_desktop_notice(e.into(), None);
                 fc::FcDispatch::Handled(e)
             }
         }
@@ -379,14 +488,22 @@ impl JarvisRuntime {
         drop(gate);
         self.publish_agent_state().await;
         let Some(proposal) = result? else {
-            self.queue_agent_notice("已取消光影安装。".into(), None)
-                .await;
+            if let Some(topic) = self.shader_topic.lock().unwrap().as_mut()
+                && topic
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == id)
+            {
+                topic.pending = None;
+            }
+            self.queue_desktop_notice("已取消光影安装。".into(), None);
             return Ok(());
         };
         if self.synthetic || !self.fc_fence_valid(&fence).await {
             return Err("shader_expired");
         }
         let rt = self.clone();
+        let approval = id.to_owned();
         tokio::spawn(async move {
             let result = async {
                 let pack = rt.refresh_pack().await?;
@@ -417,17 +534,91 @@ impl JarvisRuntime {
                 .map_err(|_| "安装任务中断。")?
             }
             .await;
+            if rt.mcp_interrupt_epoch.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            // A late download result must never replace the player's next request.
+            if let Some(topic) = rt.shader_topic.lock().unwrap().as_mut()
+                && topic
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &approval)
+                && let Some((_, query)) = topic.pending.take()
+                && let Err(reason) = result
+            {
+                topic.at = Instant::now();
+                topic.failed = Some((query, reason));
+            }
             let msg = result.err().unwrap_or("光影包已保存，请在游戏内手动启用。");
             rt.push_system_activity(SystemActivityKind::Extension, msg.into(), None, None)
                 .await;
             if rt.mcp_interrupt_epoch.load(Ordering::SeqCst) == epoch {
-                rt.queue_agent_notice(msg.into(), None).await;
+                rt.queue_desktop_notice(msg.into(), None);
             }
         });
         Ok(())
     }
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn shader_failure_explain_retry_and_recheck_without_external_agent() {
+    let dir = crate::tools::tests::fixture_dir();
+    fs::create_dir_all(dir.join("mods")).unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        r#"{"name":"Demo","minecraft":{"version":"1.21.1","modLoaders":[{"id":"forge-1"}]}}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("mods/embeddium-1.jar"), "").unwrap();
+    let rt = JarvisRuntime::new_synthetic();
+    {
+        let mut s = rt.state.write().await;
+        s.advanced_settings.minecraft_instance_dir = Some(dir.display().to_string());
+        s.advanced_settings.external_agents.enabled = false;
+    }
+    rt.refresh_pack().await.unwrap();
+    for q in [
+        "帮我换个轻量光影。",
+        "为什么不可用？",
+        "你再帮我试试。",
+        "还是没法。",
+    ] {
+        rt.execute_qa_pipeline(
+            q.into(),
+            false,
+            None,
+            Some(("synthetic-asr".into(), 0, 0)),
+            Instant::now(),
+        )
+        .await;
+        let s = rt.state.read().await;
+        let reply = s.recent_qa.first().unwrap();
+        assert!(
+            reply.answer.contains("Oculus") && !reply.answer.contains(&dir.display().to_string()),
+            "{q} {}",
+            reply.answer
+        );
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+    }
+    let mut changed = rt.state.read().await.clone();
+    changed.minecraft_pack.as_mut().unwrap().directory = "another".into();
+    assert!(rt.failed_shader(&changed).is_none());
+    fs::write(dir.join("mods/iris-1.jar"), "").unwrap();
+    fs::write(dir.join("mods/sodium-1.jar"), "").unwrap();
+    rt.execute_qa_pipeline(
+        "你再帮我试试。".into(),
+        false,
+        None,
+        Some(("synthetic-asr".into(), 0, 0)),
+        Instant::now(),
+    )
+    .await;
+    assert!(rt.agent_gate.lock().await.pending().is_some());
+    assert!(!dir.join("shaderpacks").exists());
+    assert!(rt.handle_agent_utterance("取消").await);
+    assert!(rt.failed_shader(&*rt.state.read().await).is_none());
+}
 #[cfg(test)]
 #[tokio::test]
 async fn mc_dispatch_replay() {

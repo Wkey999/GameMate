@@ -37,6 +37,16 @@ fn instance() -> Overview {
     }
 }
 #[test]
+fn oculus_matches_iris_candidates_without_claiming_compatibility() {
+    let mut i = instance();
+    i.loader = "Forge".into();
+    i.engine = "oculus + embeddium".into();
+    assert_eq!(loaders(&i).unwrap(), ["iris"]);
+    assert!(fake(&i).preview().contains("兼容性需进游戏确认"));
+    i.engine = "embeddium".into();
+    assert!(loaders(&i).unwrap_err().contains("Oculus"));
+}
+#[test]
 fn urls_names_and_prerequisites_are_closed() {
     assert!(api_url("project/abc/version", &[]).is_ok());
     for invalid in [
