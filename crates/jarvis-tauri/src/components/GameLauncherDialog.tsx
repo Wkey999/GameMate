@@ -25,7 +25,11 @@ import {
 } from '../services/coreBridge';
 import type { EnvironmentHealthReport, MinecraftPack } from '../types/protocol';
 
+import { SaveBackup } from './SaveBackup';
+
 interface GameLauncherDialogProps {
+  backupSource?: string | null;
+  onBackupSource: (path: string | null) => Promise<boolean>;
   isDesktop: boolean;
   isEldenRingRunning: boolean;
   activeGameId?: string | null;
@@ -52,6 +56,7 @@ export function GameLauncherDialog({
   isPvpPaused,
   pack,
   instance,
+  backupSource, onBackupSource,
   onInstance,
   launcherPath,
   launcherNotice,
@@ -176,6 +181,8 @@ export function GameLauncherDialog({
         {blockedReason && <Banner status="info" title={blockedReason} />}
 
         {isDesktop && <OfflineGameBinding paused={isPvpPaused} />}
+        <SaveBackup source={backupSource} onSource={onBackupSource} disabled={!isDesktop || isPvpPaused} onClose={onClose} />
+        <Divider />
         {GAME_CATALOG.map((game) => (
           <GameLaunchCard
             key={game.id}

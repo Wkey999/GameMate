@@ -19,7 +19,8 @@ import type {
   SystemActivityItem,
 } from '../types/protocol';
 
-export function pickMinecraftInstance(): Promise<string | null> {
+export const pickMinecraftInstance = pickDirectory;
+export function pickDirectory(): Promise<string | null> {
   return invoke<string | null>('pick_directory_dialog');
 }
 

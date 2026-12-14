@@ -121,6 +121,7 @@ impl JarvisRuntime {
                         || guard.coop_voice_active != proc_snap.coop_voice_active;
 
                     let mut pvp_interrupt = None;
+                    if game_changed || pid_changed { runtime.vault_epoch.fetch_add(1, Ordering::SeqCst); }
                     if game_changed {
                         runtime.clear_companion_context();
                         guard.game_status = proc_snap.game_status.clone();
