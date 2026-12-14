@@ -327,7 +327,7 @@ pub(crate) struct GameProcessWatcher {
 
 impl GameProcessWatcher {
     pub(crate) fn scan(&mut self, pvp_auto_sleep: bool) -> Option<ProcessWatchSnapshot> {
-        self.universal.target = None;
+        let previous = self.universal.target.take();
         let processes = enumerate_processes();
         if processes.is_empty() {
             return None;
@@ -506,7 +506,9 @@ impl GameProcessWatcher {
             && attached.as_ref().is_none_or(|(w, _)| !w.foreground)
         {
             attached = Some((window, target.status.clone()));
-            self.universal.target = Some(target);
+            // Keep the same lease only across uninterrupted scans of this exact window.
+            self.universal.target = Some(previous.filter(|old| **old == target)
+                .unwrap_or_else(|| std::sync::Arc::new(target)));
         }
         let launched = self.launches.confirm_attach(attached.as_ref().map(|(window, _)| window.pid));
         if let Some((window, game_status)) = attached {

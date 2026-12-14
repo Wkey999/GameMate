@@ -97,6 +97,8 @@ pub struct JarvisRuntime {
     last_save_mtime: Arc<Mutex<Option<SystemTime>>>,
     speech_generation: Arc<AtomicU64>,
     #[cfg(test)]
+    frame_fixture: Option<universal::FrameFixture>,
+    #[cfg(test)]
     perf_unavailable: bool,
     #[cfg(test)]
     perf_observer: Option<tokio::sync::mpsc::UnboundedSender<String>>,
@@ -447,6 +449,8 @@ impl JarvisRuntime {
             attached_pid: Arc::new(RwLock::new(None)),
             last_save_mtime: Arc::new(Mutex::new(None)),
             speech_generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            frame_fixture: None,
             #[cfg(test)]
             perf_unavailable: false,
             #[cfg(test)]

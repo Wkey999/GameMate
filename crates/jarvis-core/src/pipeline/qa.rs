@@ -1875,6 +1875,8 @@ impl JarvisRuntime {
                 if universal::route(&snapshot_before.game_status,question)
                     && !(matches!(snapshot_before.game_status,GameAttachStatus::NoGame)
                         && !self.synthetic && foreground_wuthering_cloud_pid().is_some()) {
+                    self.clear_companion_context();
+                    self.clear_shader_topic();
                     let timing=Arc::new(ReplyTiming::new(input_ended_at, voice_input.as_ref().map(|(_,ms,_)|*ms)));
                     self.run_interruptible_qa(interrupts,self.answer_single_frame(
                         question,&snapshot_before,initial_speech_gen,include_screenshot,timing)).await;

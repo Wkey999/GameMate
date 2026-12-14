@@ -63,6 +63,7 @@ fn explicitly_requests_delegation(text: &str, agent: crate::tools::Agent) -> boo
 
 #[derive(Clone)]
 pub(super) struct FcFence {
+    pub(super) frame: Option<Arc<crate::watcher::universal::Target>>,
     pub generation: u64,
     revision: u64,
     minecraft_selection: Option<String>,
@@ -669,6 +670,7 @@ impl FcFence {
     pub(super) fn new(status: &SnapshotStatus, generation: u64) -> Self {
         Self {
             generation,
+            frame: None,
             revision: status.conversation_revision,
             minecraft_selection: status.advanced_settings.minecraft_instance_dir.clone(),
             minecraft_directory: status.minecraft_pack.as_ref().map(|p|p.directory.clone()),
@@ -743,6 +745,7 @@ impl JarvisRuntime {
         self.speech_generation.load(Ordering::SeqCst) == fence.generation
             && state.conversation_revision == fence.revision
             && state.game_status == fence.game
+            && fence.frame.as_ref().is_none_or(|t| self.frame_owned(t))
             && ConversationScope::new(&state.persona_config.tone, &state.game_status) == fence.scope
             && !matches!(state.game_status, GameAttachStatus::PausedForPvp { .. })
     }

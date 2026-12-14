@@ -1,11 +1,12 @@
 //! Local only. Neither window titles nor installation paths go into protocol snapshots.
 use super::*;
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct Session {
     binding: Option<(PathBuf, String)>,
-    pub(crate) target: Option<Target>,
+    pub(crate) target: Option<Arc<Target>>,
     epoch: u64,
 }
 
@@ -314,8 +315,15 @@ impl GameProcessWatcher {
         Ok(())
     }
 
-    pub(crate) fn current(&self, expected: &Target) -> bool {
-        if self.universal.target.as_ref() != Some(expected) {
+    pub(crate) fn owns(&self, expected: &Arc<Target>) -> bool {
+        self.universal
+            .target
+            .as_ref()
+            .is_some_and(|t| Arc::ptr_eq(t, expected))
+    }
+
+    pub(crate) fn current(&self, expected: &Arc<Target>) -> bool {
+        if !self.owns(expected) {
             return false;
         }
         let processes = enumerate_processes();
@@ -333,11 +341,43 @@ impl GameProcessWatcher {
             }
             if w.foreground {
                 found = path.is_some_and(|p| {
-                    self.universal.identify(&w, &p, game).as_ref() == Some(expected)
+                    self.universal.identify(&w, &p, game).as_ref() == Some(expected.as_ref())
                 })
             }
         }
         found
+    }
+}
+
+impl Target {
+    pub(crate) fn foreground(&self) -> bool {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowThreadProcessId,
+            };
+            let hwnd = GetForegroundWindow();
+            let mut pid = 0;
+            !hwnd.is_null()
+                && hwnd as usize == self.hwnd
+                && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid == self.pid
+                && started(pid) == Some(self.started)
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(status: GameAttachStatus, pid: u32) -> Arc<Self> {
+        Arc::new(Self {
+            status,
+            pid,
+            hwnd: 33,
+            path: PathBuf::new(),
+            epoch: 1,
+            started: 1,
+        })
     }
 }
 

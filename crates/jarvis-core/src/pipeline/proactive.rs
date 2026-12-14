@@ -1100,6 +1100,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn perf_check_consumes_offer_and_shader_followup() {
+        for question in ["CPU占用多少", "看下我屏幕"] {
         let rt = JarvisRuntime::new_synthetic();
         let snapshot = {
             let mut state = rt.state.write().await;
@@ -1118,12 +1119,13 @@ mod tests {
             plan.context = Some((Instant::now(), "合成公告".into()));
         }
         rt.execute_qa_pipeline(
-            "CPU占用多少".into(), true, None, Some(("synthetic-asr".into(), 0, 0)), Instant::now(),
+            question.into(), true, None, Some(("synthetic-asr".into(), 0, 0)), Instant::now(),
         ).await;
-        assert!(rt.state.read().await.recent_qa[0].answer.starts_with("整机 CPU"));
+        assert!(rt.state.read().await.recent_qa[0].answer.starts_with(if question.starts_with("CPU") {"整机 CPU"} else {"没能读取"}));
         assert!(rt.take_companion_offer("好").is_none());
         assert!(rt.companion_turn().is_none());
         assert!(rt.shader_intent("装个轻量的", &snapshot).is_none());
+        }
     }
     fn at(h: u32, m: u32, s: u32) -> NaiveDateTime {
         chrono::NaiveDate::from_ymd_opt(2026, 12, 13)

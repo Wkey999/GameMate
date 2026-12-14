@@ -5,6 +5,7 @@ use crate::protocol::CompanionVoiceProvider;
 /// The first sentence and the model's cancellation probe share one owner.
 #[derive(Clone)]
 pub(super) struct StreamingSpeechTurn {
+    pub(super) frame: Option<Arc<crate::watcher::universal::Target>>,
     generation: Arc<std::sync::Mutex<u64>>,
     initial: u64,
     #[cfg(test)]
@@ -14,6 +15,7 @@ pub(super) struct StreamingSpeechTurn {
 impl StreamingSpeechTurn {
     pub(super) fn new(initial: u64) -> Self {
         Self {
+            frame: None,
             generation: Arc::new(std::sync::Mutex::new(initial)),
             initial,
             #[cfg(test)]
@@ -344,6 +346,7 @@ impl JarvisRuntime {
     }
 
     pub(super) async fn activate_speaking(&self, speech_gen: u64) -> bool {
+        if !self.frame_playback_valid().await { return false; }
         if !self.activate_reminder(speech_gen, || chrono::Local::now().naive_local()).await {
             return false;
         }
@@ -560,12 +563,16 @@ impl JarvisRuntime {
         let (sentence_tx, mut sentence_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let runtime = self.clone();
 
-        tokio::spawn(async move {
+        tokio::spawn(universal::SPEECH_FRAME.scope(turn.frame.clone(), async move {
             let Some(first_sentence) = sentence_rx.recv().await else {
                 return;
             };
             timing.trace.provider(&base_req.provider)
                 .record(crate::voice_timing::Stage::TtsSegmentReady);
+            if !runtime.frame_playback_valid().await {
+                runtime.finish_speaking_if_current(turn.initial).await;
+                return;
+            }
             let Some(speech_gen) = turn.claim(&runtime.speech_generation) else { return };
             {
                 let mut guard = runtime.state.write().await;
@@ -686,7 +693,7 @@ impl JarvisRuntime {
             }
 
             runtime.finish_speaking_if_current(speech_gen).await;
-        });
+        }));
 
         sentence_tx
     }

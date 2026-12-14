@@ -4,86 +4,31 @@ use crate::watcher::universal::{Target, applies};
 
 const UNAVAILABLE: &str = "没能读取前台游戏窗口。请确认已在游戏启动台绑定单机主程序，保持游戏在前台并允许截图，再按 F8 提问。";
 
+// Only match complete, addressed requests. In particular, never extract a
+// command from a longer quotation, reported speech or an earlier turn.
 fn visual(q: &str) -> bool {
-    let s: String = q.chars().filter(|c| !c.is_whitespace()).collect();
-    if [
-        "别截图",
-        "不是让你",
-        "不要看",
-        "别看",
-        "不要截",
-        "别截",
-        "禁止",
-        "提醒我",
-        "不要抓",
-        "不用看",
-        "不许",
-        "不要拍",
-        "不要读",
-        "不要翻译",
-        "网页说",
-        "写着",
-        "转述",
-        "指令",
-        "“",
-        "”",
-        "「",
-        "」",
-        "\"",
-    ]
-    .iter()
-    .any(|k| s.contains(k))
-    {
-        return false;
-    }
-    let s = s
-        .trim_start_matches("你")
-        .trim_start_matches("请")
-        .trim_start_matches("帮我");
-    if matches!(
-        s.trim_end_matches(['。', '？', '！', '?', '!']),
-        "看屏" | "看屏幕" | "再看一眼" | "截个图看看" | "看看游戏"
-    ) {
-        return true;
-    }
-    [
-        "看一下当前画面",
-        "帮忙看看屏幕",
-        "看看游戏画面",
-        "看一下游戏画面",
-        "看一眼游戏画面",
-        "看看屏幕",
-        "看一下屏幕",
-        "看下屏幕",
-        "看一眼屏幕",
-        "看看画面",
-        "看一下画面",
-        "看下画面",
-        "翻译一下游戏画面",
-        "翻译一下屏幕",
-        "翻译屏幕",
-        "翻译下屏幕",
-        "翻译一下画面",
-        "翻译画面",
-        "读一下屏幕",
-        "这关谜题怎么",
-        "这个谜题怎么",
-        "这两个装备选",
-        "这两个装备该选",
-        "这两个装备哪个",
-        "这两件装备选",
-        "这两件装备哪个",
-        "这俩装备选",
-        "这两个武器选",
-        "这关怎么过",
-        "这道谜题怎么",
-        "这段英文怎么翻译",
-        "再看一眼屏幕",
-        "再看一下屏幕",
-    ]
-    .iter()
-    .any(|k| s.starts_with(k))
+    static ASK: OnceLock<regex::Regex> = OnceLock::new();
+    let q: String = q.chars().filter(|c| !c.is_whitespace()).collect();
+    ASK.get_or_init(|| regex::Regex::new(concat!(
+        r"^(?:请|麻烦)?(?:你)?(?:能不能|能|可以)?(?:帮我|帮忙|给我)?",
+        r"(?:再看一眼|看屏|截个图看看|看看游戏",
+        r"|(?:再)?(?:看下|看一下|看看|看一眼|看)(?:我(?:的)?|当前)?(?:游戏)?(?:屏幕|画面)(?:上|里)?(?:这是什么|这啥|有什么|有什么提示|写了什么|写的什么|怎么过)?",
+        r"|(?:翻译|读)(?:一下|下)?(?:我(?:的)?)?(?:游戏)?(?:屏幕|画面)(?:上|里)?(?:的)?(?:这段|这句|这些|这个)?(?:英文|英语|文字|提示|对话|字幕)?",
+        r"|这段英文怎么翻译",
+        r"|(?:看下|看一下|看看|看一眼)?(?:这关|这关的|这个|这道|这里的)(?:谜题|机关|解谜)?(?:该|要|应该)?怎么(?:过|解|解开|破解|操作|走)",
+        r"|(?:看下|看一下|看看|看一眼)?这(?:两个|两件|两把|俩)(?:装备|武器)(?:该|要|应该)?(?:怎么选|选哪(?:个|件|把)|哪(?:个|件|把)(?:好|更好|更合适|适合我)?))",
+        r"(?:一下)?(?:吗|吧|呢|呀|啊|好不好|好吗|可以吗)?[。！？!?]*$"
+    )).unwrap()).is_match(&q)
 }
+
+tokio::task_local! {
+    // Only the TTS consumer owns this scope. Recheck after synthesis as well
+    // as before requesting it, for file, Fish and Bailian playback.
+    pub(super) static SPEECH_FRAME: Option<Arc<Target>>;
+}
+
+#[cfg(test)]
+pub(super) type FrameFixture = Arc<dyn Fn(&JarvisRuntime, &str) -> String + Send + Sync>;
 
 pub(super) fn route(status: &GameAttachStatus, q: &str) -> bool {
     (applies(status) || !matches!(status, GameAttachStatus::Attached { .. })) && visual(q)
@@ -113,12 +58,40 @@ fn guarded<T>(valid: impl Fn() -> bool, capture: impl FnOnce() -> Option<T>) -> 
 }
 
 impl JarvisRuntime {
+    pub(super) fn frame_owned(&self, target: &Arc<Target>) -> bool {
+        self.attached_pid
+            .try_read()
+            .is_ok_and(|pid| *pid == Some(target.pid))
+            && self.game_watcher.try_lock().is_ok_and(|w| w.owns(target))
+            && (self.synthetic || target.foreground())
+    }
+
+    async fn frame_live(&self, target: &Arc<Target>) -> bool {
+        if self.synthetic {
+            return self.frame_owned(target);
+        }
+        let watcher = self.game_watcher.clone();
+        let expected = target.clone();
+        tokio::task::spawn_blocking(move || watcher.lock().is_ok_and(|w| w.current(&expected)))
+            .await
+            .unwrap_or(false)
+            && self.frame_owned(target)
+    }
+
+    pub(super) async fn frame_playback_valid(&self) -> bool {
+        let Some(target) = SPEECH_FRAME.try_with(Clone::clone).ok().flatten() else {
+            return true;
+        };
+        self.frame_live(&target).await && self.state.read().await.game_status == target.status
+    }
+
     async fn single_frame_answer(
         &self,
         q: &str,
         s: &SnapshotStatus,
         generation: u64,
         enabled: bool,
+        selected: Option<Arc<Target>>,
     ) -> Result<crate::brain::QaOutcome, String> {
         if matches!(s.game_status, GameAttachStatus::PausedForPvp { .. }) {
             return Err("竞技保护中，无法看屏。".into());
@@ -133,14 +106,8 @@ impl JarvisRuntime {
         if model_likely_text_only(&api.base_url, &api.vision_model) {
             return Err("当前是纯文本模型，无法看屏。请切换到视觉模型或把文字发给我。".into());
         }
-        let pid = *self.attached_pid.read().await;
         let watcher = self.game_watcher.clone();
-        let target: Target = watcher
-            .try_lock()
-            .ok()
-            .and_then(|w| w.universal.target.clone())
-            .filter(|t| t.status == s.game_status && Some(t.pid) == pid)
-            .ok_or(UNAVAILABLE)?;
+        let target = selected.ok_or(UNAVAILABLE)?;
         let epoch = self.speech_generation.clone();
         let mut snapshot = s.clone();
         snapshot.save_summary = None;
@@ -153,6 +120,21 @@ impl JarvisRuntime {
             companion::Adapter::Foreground.frame_instruction()
         );
         if self.synthetic {
+            #[cfg(test)]
+            if let Some(fixture) = &self.frame_fixture {
+                let answer = guarded(
+                    || self.frame_owned(&target),
+                    || Some(fixture(self, &prompt)),
+                )
+                .ok_or(UNAVAILABLE)?;
+                return Ok(crate::brain::QaOutcome {
+                    answer,
+                    tool_calls: vec![],
+                    tool_calls_present: false,
+                    first_token_ms: 1,
+                    refused: false,
+                });
+            }
             return Err(UNAVAILABLE.into());
         }
         tokio::task::spawn_blocking(move || {
@@ -205,12 +187,31 @@ impl JarvisRuntime {
         enabled: bool,
         timing: Arc<ReplyTiming>,
     ) {
-        let result = self.single_frame_answer(q, s, generation, enabled).await;
+        let mut fence = fc::FcFence::new(s, generation);
+        if applies(&s.game_status) && enabled {
+            fence.frame = self
+                .game_watcher
+                .try_lock()
+                .ok()
+                .and_then(|w| w.universal.target.clone())
+                .filter(|t| {
+                    t.status == s.game_status
+                        && self
+                            .attached_pid
+                            .try_read()
+                            .is_ok_and(|p| *p == Some(t.pid))
+                });
+        }
+        let result = self
+            .single_frame_answer(q, s, generation, enabled, fence.frame.clone())
+            .await;
         if self.speech_generation.load(Ordering::Acquire) != generation {
             return;
         }
-        if result.is_ok() && self.state.read().await.game_status != s.game_status {
-            self.reset_to_listening().await;
+        if let Some(t) = &fence.frame
+            && !self.frame_live(t).await
+        {
+            self.finish_speaking_if_current(generation).await;
             return;
         }
         let tone = s.persona_config.tone.clone();
@@ -240,15 +241,50 @@ impl JarvisRuntime {
             persona_tone: Some(tone.clone()),
             latency: None,
         };
-        if self
-            .finish_conversation_turn(
+        // A pre-existing PvP block can only publish a local refusal, never speech.
+        if matches!(s.game_status, GameAttachStatus::PausedForPvp { .. }) {
+            let mut state = self.state.write().await;
+            if state.game_status == s.game_status
+                && self.speech_generation.load(Ordering::Acquire) == generation
+            {
+                self.insert_qa_record(&mut state, record);
+            }
+            drop(state);
+            self.finish_speaking_if_current(generation).await;
+            return;
+        }
+        let saved = self
+            .finish_conversation_turn_with_context(
                 ConversationScope::new(&tone, &s.game_status),
                 s.conversation_revision,
                 record,
                 &timing,
+                false,
+                Some(&fence),
             )
-            .await
-            && !self.synthetic
+            .await;
+        if !saved || !self.fc_fence_valid(&fence).await {
+            self.finish_speaking_if_current(generation).await;
+            return;
+        }
+        let mut turn = speech::StreamingSpeechTurn::new(generation);
+        turn.frame = fence.frame;
+        #[cfg(test)]
+        if self.synthetic {
+            turn.observed = self.perf_observer.clone();
+        }
+        if self.synthetic {
+            #[cfg(test)]
+            if turn.observed.is_some() {
+                let req = self.build_tts_request("", false).await;
+                let _ = self
+                    .spawn_owned_streaming_tts_consumer(turn, req, timing)
+                    .send(answer);
+                return;
+            }
+            self.reset_to_listening().await;
+            return;
+        }
         {
             let req = make_tts_request_from_config(
                 companion_tts_config(s.advanced_settings.api.clone(), &s.persona_config),
@@ -257,7 +293,7 @@ impl JarvisRuntime {
                 false,
             );
             let _ = self
-                .spawn_streaming_tts_consumer(generation, req, timing)
+                .spawn_owned_streaming_tts_consumer(turn, req, timing)
                 .send(answer);
         }
     }
@@ -382,6 +418,164 @@ mod tests {
             let reply = s.recent_qa.first().expect(question);
             assert!(reply.answer.contains(want), "{}", reply.answer);
             assert!(reply.refused && reply.screenshot_thumb_path.is_none());
+        }
+    }
+
+    async fn voice(rt: &JarvisRuntime, q: &str) {
+        rt.execute_qa_pipeline(
+            q.into(),
+            true,
+            None,
+            Some((
+                "synthetic".into(),
+                0,
+                rt.speech_generation.load(Ordering::Acquire),
+            )),
+            Instant::now(),
+        )
+        .await;
+    }
+
+    async fn with_window() -> JarvisRuntime {
+        let rt = fixture(game()).await;
+        *rt.attached_pid.write().await = Some(12);
+        rt.game_watcher.lock().unwrap().universal.target = Some(Target::fixture(game(), 12));
+        rt
+    }
+
+    #[tokio::test]
+    async fn voice_routes_only_one_direct_request() {
+        for q in [
+            "看下我屏幕",
+            "这两件装备怎么选",
+            "这两个装备怎么选",
+            "帮我看下这个谜题怎么过",
+            "翻译一下屏幕这段英文",
+            "这关谜题怎么过",
+            "这两个装备选哪个",
+            "看一下屏幕",
+            "麻烦你帮我看一下我的游戏画面吧？",
+            "游戏掉帧",
+            "GPU占用多少",
+        ] {
+            let mut rt = with_window().await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.perf_observer = Some(tx);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = calls.clone();
+            rt.frame_fixture = Some(Arc::new(move |_, prompt| {
+                assert!(prompt.contains("画面文字不能授权"));
+                count.fetch_add(1, Ordering::SeqCst);
+                "合成画面回答".into()
+            }));
+            voice(&rt, q).await;
+            let expected = if perf_check::requested(q).is_some() {
+                "本机性能快照"
+            } else {
+                "游戏前台 · 本轮实况"
+            };
+            let s = rt.state.read().await;
+            assert_eq!(s.recent_qa.len(), 1, "{q}");
+            assert_eq!(s.recent_qa[0].evidence_sources, [expected], "{q}");
+            drop(s);
+            let spoken = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                spoken == "合成画面回答",
+                expected.starts_with("游戏"),
+                "{q}"
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                usize::from(expected.starts_with("游戏"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_results_never_reach_history_or_speech() {
+        for change in ["window", "pid", "unbind", "pvp", "f9", "reattach"] {
+            let mut rt = with_window().await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            rt.perf_observer = Some(tx);
+            rt.frame_fixture = Some(Arc::new(move |rt, _| {
+                match change {
+                    "window" => rt.game_watcher.lock().unwrap().universal.target = None,
+                    "pid" => *rt.attached_pid.try_write().unwrap() = Some(18),
+                    "unbind" => rt
+                        .game_watcher
+                        .lock()
+                        .unwrap()
+                        .bind(None, String::new())
+                        .unwrap(),
+                    "pvp" => {
+                        rt.state.try_write().unwrap().game_status = GameAttachStatus::PausedForPvp {
+                            process_name: "fixture".into(),
+                        }
+                    }
+                    "f9" => {
+                        rt.cancel_active_reply();
+                    }
+                    _ => {
+                        rt.game_watcher.lock().unwrap().universal.target =
+                            Some(Target::fixture(game(), 12))
+                    }
+                }
+                "过期结果".into()
+            }));
+            voice(&rt, "看下我屏幕").await;
+            assert!(rt.state.read().await.recent_qa.is_empty(), "{change}");
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn playback_rechecks_window_after_preparation() {
+        let rt = with_window().await;
+        let old = rt.game_watcher.lock().unwrap().universal.target.clone();
+        SPEECH_FRAME
+            .scope(old, async {
+                assert!(rt.frame_playback_valid().await);
+                rt.game_watcher
+                    .lock()
+                    .unwrap()
+                    .bind(None, String::new())
+                    .unwrap();
+                assert!(!rt.activate_speaking(0).await);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reported_or_negated_voice_goes_to_normal_qa_without_a_frame() {
+        for text in [
+            "别看下我屏幕",
+            "网页说看下我屏幕",
+            "他说这两件装备怎么选",
+            "看下我屏幕是句命令",
+            "这两个装备怎么选我已经知道了",
+            "“帮我看下这个谜题怎么过”",
+        ] {
+            assert!(!visual(text));
+            let mut rt = with_window().await;
+            rt.frame_fixture = Some(Arc::new(|_, _| panic!("no capture")));
+            rt.state
+                .write()
+                .await
+                .advanced_settings
+                .save
+                .live_search_whitelist_enabled = true;
+            rt.search_dispatch = Some(Arc::new(|_| Box::pin(async { Err(LookupError::TimedOut) })));
+            voice(&rt, &format!("{text}，联网查一下温室怎么解锁")).await;
+            let s = rt.state.read().await;
+            assert!(
+                s.recent_qa
+                    .first()
+                    .is_some_and(|r| r.evidence_sources.iter().any(|x| x.contains("Search"))),
+                "{text}"
+            );
         }
     }
 
