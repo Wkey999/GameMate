@@ -52,6 +52,9 @@ pub(super) fn add_reads(specs: &mut Vec<ToolSpec>, web: bool, game: &GameAttachS
             true,
         ),
     ] {
+        if crate::watcher::universal::applies(game) && matches!(name,"capture_game_screen"|"web_search") {
+            continue;
+        }
         if name == "web_search" && !web {
             continue;
         }
@@ -284,6 +287,9 @@ impl Round {
                     .into()
             }
             "capture_game_screen" => {
+                if crate::watcher::universal::applies(&state.game_status) {
+                    return "请玩家主动要求看当前游戏画面。".into();
+                }
                 let Some(pid) = *self.rt.attached_pid.read().await else {
                     return "未连接前台游戏".into();
                 };

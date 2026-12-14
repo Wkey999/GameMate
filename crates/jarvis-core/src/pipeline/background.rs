@@ -57,7 +57,7 @@ impl JarvisRuntime {
 
         let runtime = self.clone();
         tokio::spawn(async move {
-            let watcher = Arc::new(std::sync::Mutex::new(GameProcessWatcher::default()));
+            let watcher = runtime.game_watcher.clone();
             let mut pending_launch: Option<(u32, String, Instant)> = None;
             let mut attempts = reminders::BossAttempts::default();
             let mut mc_health=crate::minecraft::HealthEdge::default();

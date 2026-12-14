@@ -11,6 +11,7 @@ import {
   Text,
   VStack,
 } from '@astryxdesign/core';
+import { OfflineGameBinding } from './OfflineGameBinding';
 import { useEffect, useState } from 'react';
 import { GAME_CATALOG, IMPLEMENTED_GAME_COUNT, type GameDefinition } from '../data/games';
 import {
@@ -174,6 +175,7 @@ export function GameLauncherDialog({
       <VStack gap={2} paddingBlockStart={3} isScrollable>
         {blockedReason && <Banner status="info" title={blockedReason} />}
 
+        {isDesktop && <OfflineGameBinding paused={isPvpPaused} />}
         {GAME_CATALOG.map((game) => (
           <GameLaunchCard
             key={game.id}

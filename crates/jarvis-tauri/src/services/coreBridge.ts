@@ -303,6 +303,10 @@ export async function openModEngineDownload(): Promise<void> {
   window.open('https://github.com/soulsmods/ModEngine2/releases', '_blank', 'noopener,noreferrer');
 }
 
+export async function selectOfflineGame(): Promise<string | null> {
+  return invoke('select_offline_game');
+}
+
 export async function selectEldenRingModLauncher(): Promise<string | null> {
   return invoke('select_elden_ring_mod_launcher');
 }

@@ -1868,6 +1868,14 @@ impl JarvisRuntime {
         }
         if attached_image.is_none() {
             if let UtteranceDecision::Ask(question) = &decision {
+                if universal::route(&snapshot_before.game_status,question)
+                    && !(matches!(snapshot_before.game_status,GameAttachStatus::NoGame)
+                        && !self.synthetic && foreground_wuthering_cloud_pid().is_some()) {
+                    let timing=Arc::new(ReplyTiming::new(input_ended_at, voice_input.as_ref().map(|(_,ms,_)|*ms)));
+                    self.run_interruptible_qa(interrupts,self.answer_single_frame(
+                        question,&snapshot_before,initial_speech_gen,include_screenshot,timing)).await;
+                    return;
+                }
                 let offer = self.take_companion_offer(question);
                 // Never interpret a quoted reminder body as a delegation or desktop command.
                 if question.contains("提醒我") {
@@ -2215,6 +2223,7 @@ impl JarvisRuntime {
             GameAttachStatus::Attached { game_id, .. } => Some(game_id.as_str()),
             _ => None,
         };
+        let universal_game = crate::watcher::universal::applies(&snapshot_before.game_status);
         let is_generic_game = attached_game_id.is_some_and(|id| id != "elden_ring");
 
         let no_game = matches!(snapshot_before.game_status, GameAttachStatus::NoGame);
@@ -2328,7 +2337,7 @@ impl JarvisRuntime {
         let scene_adapter = if active_wuwa {super::companion::Adapter::Wuthering} else {adapter};
         let is_pbz=adapter==super::companion::Adapter::PhantomBlade && attached_image.is_none() && !casual_redirect;
         let pbz_hud_request=is_pbz && (pbz::wants_hud(&cleaned_question) || pbz::tactics(&cleaned_question) || follow.boss);
-        let scene_request = !casual_redirect && attached_image.is_none()
+        let scene_request = !universal_game && !casual_redirect && attached_image.is_none()
             && scene_adapter.scene(&cleaned_question);
         let lore_game_allowed =
             !matches!(
@@ -2530,7 +2539,7 @@ impl JarvisRuntime {
             && (follow.boss || crate::brain::elden_ring_guide::asks_boss_identity(&cleaned_question));
         let elden_live = elden && !casual_redirect && attached_image.is_none()
             && (elden_identity || elden_context::live_question(&cleaned_question, &recent_player));
-        let game_context_requested = !casual_redirect && (follow.screen || elden_live
+        let game_context_requested = !casual_redirect && ((universal_game && asks_for_game_guide(&cleaned_question)) || follow.screen || elden_live
             || scene_request || (adapter.foreground_only() && has_visual_cue(&cleaned_question))
             || asks_about_game_context(&cleaned_question)
             || wuthering_visual
@@ -2555,7 +2564,8 @@ impl JarvisRuntime {
                     if topic.is_available_while_playing() || (topic.is_elden_ring_announcement() && game_id == "elden_ring")
             ));
         // 否定词表统一由 search.rs 提供，资讯/攻略/通用/鸣潮各入口共用同一份判断。
-        let declined_lookup = declined_web_lookup(&cleaned_question);
+        let declined_lookup = declined_web_lookup(&cleaned_question)
+            || (universal_game && !snapshot_before.advanced_settings.save.live_search_whitelist_enabled);
         let esports_retry = !declined_lookup && news_topic.is_some_and(NewsTopic::is_esports_match_details)
             && (is_news_lookup_followup(&cleaned_question) || is_esports_retry_request(&cleaned_question));
         let explicit_lookup = explicit_news_lookup(&cleaned_question) || esports_retry;
@@ -2897,7 +2907,9 @@ impl JarvisRuntime {
         if context_turns != 0 {
             sources.push(format!("连续上下文({context_turns}轮)"));
         }
-        let attach_screenshot = lore_request.is_none()
+        // No game is not permission to substitute the desktop for a missing window.
+        let attach_screenshot = !universal_game && (!no_game || wuthering_capture || cleaned_question.contains("桌面"))
+            && lore_request.is_none()
             && !verified_unchanged
             && game_context_requested
             && attached_image.is_none()
@@ -3334,6 +3346,8 @@ impl JarvisRuntime {
                     None
                 } else if use_wuwa_lookup {
                     Some("鸣潮".to_string())
+                } else if universal_game && (game_context_requested || explicit_lookup) {
+                    universal::search_name(&cleaned_question,&active_game_name)
                 } else if game_context_requested {
                     attached_game_id.map(|_| active_game_name.clone())
                 } else {
@@ -3889,11 +3903,11 @@ impl JarvisRuntime {
         if resume.is_some() {
             sources.push("本话题 · 对话摘要".into());
         }
-        let mut fc_specs = if resume.is_none()
+        let mut fc_specs = if !(universal_game && attached_image.is_some()) && resume.is_none()
             && !matches!(snapshot_for_llm.game_status,GameAttachStatus::PausedForPvp {..}) {
             self.round_tool_specs(&snapshot_for_llm.advanced_settings,self.latest_substantive().await.is_some()).await
         } else { Vec::new() };
-        if resume.is_none() {
+        if resume.is_none() && !(universal_game && attached_image.is_some()) {
             rig::add_reads(&mut fc_specs,generic_allowed && !private_scene,&snapshot_for_llm.game_status);
         }
         let generation_for_llm = self.speech_generation.clone();

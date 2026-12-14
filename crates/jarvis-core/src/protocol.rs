@@ -917,6 +917,7 @@ pub struct PersonaVoicePreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
 pub enum CoreCommand {
+    BindOfflineGame { executable: Option<String>, name: String },
     InstallMusicdl,
     RefreshMcpServers,
     RefreshMcpServer { server_id: String },

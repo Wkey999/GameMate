@@ -769,6 +769,15 @@ async fn install_elden_ring_companion(
 async fn select_elden_ring_mod_launcher(
     window: tauri::Window,
 ) -> Result<Option<String>, &'static str> {
+    choose_program(window, false).await
+}
+
+#[tauri::command]
+async fn select_offline_game(window: tauri::Window) -> Result<Option<String>, &'static str> {
+    choose_program(window, true).await
+}
+
+async fn choose_program(window: tauri::Window, game: bool) -> Result<Option<String>, &'static str> {
     #[cfg(windows)]
     {
         let owner = window.hwnd().map_err(|_| "无法打开文件选择器。")?.0 as usize;
@@ -777,8 +786,8 @@ async fn select_elden_ring_mod_launcher(
                 CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
                 OFN_PATHMUSTEXIST, OPENFILENAMEW,
             };
-            let title: Vec<u16> = "选择法环离线启动脚本\0".encode_utf16().collect();
-            let filter: Vec<u16> = "法环启动脚本\0launchmod_eldenring.bat\0\0"
+            let title: Vec<u16> = (if game { "选择单机游戏主程序\0" } else { "选择法环离线启动脚本\0" }).encode_utf16().collect();
+            let filter: Vec<u16> = (if game { "游戏程序\0*.exe\0\0" } else { "法环启动脚本\0launchmod_eldenring.bat\0\0" })
                 .encode_utf16()
                 .collect();
             let mut path = vec![0u16; 32_768];
@@ -1229,6 +1238,7 @@ pub fn run() {
             open_mod_engine_download,
             open_elden_ring_mod_package,
             select_elden_ring_mod_launcher,
+            select_offline_game,
             prepare_elden_ring_telemetry,
             install_elden_ring_companion,
             open_api_key_page,

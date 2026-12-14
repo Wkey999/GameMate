@@ -1,5 +1,15 @@
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
+
+fn bounded_read(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let mut data = String::new();
+    fs::File::open(path)?.take(512 * 1024 + 1).read_to_string(&mut data)?;
+    if data.len() > 512 * 1024 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(data)
+}
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
@@ -55,10 +65,10 @@ pub(super) fn load_libraries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<In
     let mut libraries = HashSet::new();
     for root in roots {
         let apps = root.join("steamapps");
-        if let Ok(raw) = fs::read_to_string(apps.join("libraryfolders.vdf")) {
+        if let Ok(raw) = bounded_read(apps.join("libraryfolders.vdf")) {
             for path in raw.lines().filter_map(|line| vdf_field(line, "path")) {
                 let path = PathBuf::from(path.replace(r"\\", r"\"));
-                if path.is_absolute() {
+                if path.is_absolute() && !path.to_string_lossy().starts_with(['\\','/']) && libraries.len() < 16 {
                     libraries.insert(path.join("steamapps"));
                 }
             }
@@ -71,6 +81,7 @@ pub(super) fn load_libraries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<In
         .filter_map(|dir| fs::read_dir(dir).ok())
         .flatten()
         .flatten()
+        .take(4096)
     {
         let file = package.path();
         let Some(appid) = file
@@ -86,7 +97,7 @@ pub(super) fn load_libraries(roots: impl IntoIterator<Item = PathBuf>) -> Vec<In
         if [228980, 431960, 629520].contains(&appid) {
             continue;
         }
-        if let (Some(dir), Ok(raw)) = (file.parent(), fs::read_to_string(&file))
+        if let (Some(dir), Ok(raw)) = (file.parent(), bounded_read(&file))
             && let Some(game) = parse_manifest(&raw, dir, appid)
         {
             games.push(game);

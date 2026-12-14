@@ -449,6 +449,7 @@ export interface SnapshotStatus {
 }
 
 export type CoreCommand =
+  | { cmd: 'bind_offline_game'; payload: { executable: string | null; name: string } }
   | AgentCommand
   | import('./mcp').McpCommand
   | import('./media').MediaCommand

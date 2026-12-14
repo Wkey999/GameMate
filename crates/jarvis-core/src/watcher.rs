@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 #[path = "steam_games.rs"]
 mod steam_games;
+#[path = "universal.rs"]
+pub(crate) mod universal;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessWatchSnapshot {
@@ -81,7 +83,6 @@ const SUPPORTED_GAMES: &[(&str, &str, &str, &str)] = &[
 
 const COOP_VOICE_APPS: &[&str] = &["discord.exe", "kook.exe", "yy.exe", "ts3client_win64.exe"];
 
-#[cfg(windows)]
 fn is_wuthering_waves_client(path: &std::path::Path) -> bool {
     path.components().rev()
         .zip(["Client-Win64-Shipping.exe", "Win64", "Binaries", "Client", "Wuthering Waves Game"])
@@ -188,9 +189,11 @@ pub fn enumerate_processes() -> Vec<(u32, String)> {
 
 #[derive(Clone, Copy)]
 struct VisibleWindow {
+    hwnd: usize,
     pid: u32,
     foreground: bool,
     is_mc_gl_window: bool,
+    excluded_shell: bool,
 }
 
 #[cfg(windows)]
@@ -232,14 +235,18 @@ fn visible_windows() -> Vec<VisibleWindow> {
                 let class_len = unsafe {
                     GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32)
                 };
-                let is_mc_gl_window = class_len > 0 && {
-                    let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
-                    matches!(class_name.as_str(), "GLFW30" | "LWJGL")
-                };
+                let class_name = String::from_utf16_lossy(&class_buf[..class_len.max(0) as usize]);
+                let is_mc_gl_window = matches!(class_name.as_str(), "GLFW30" | "LWJGL");
+                let excluded_shell = class_name.is_empty() || class_name.starts_with("Chrome_WidgetWin")
+                    || matches!(class_name.as_str(), "MozillaWindowClass" | "CabinetWClass" | "Progman"
+                        | "WorkerW" | "Shell_TrayWnd" | "ConsoleWindowClass" | "ApplicationFrameWindow"
+                        | "CASCADIA_HOSTING_WINDOW_CLASS" | "#32770" | "WeChatMainWndForPC");
                 collection.windows.push(VisibleWindow {
+                    hwnd: hwnd as usize,
                     pid,
                     foreground: hwnd == collection.foreground,
                     is_mc_gl_window,
+                    excluded_shell,
                 });
             }
         }
@@ -310,6 +317,7 @@ impl LaunchTracker {
 
 #[derive(Default)]
 pub(crate) struct GameProcessWatcher {
+    pub(crate) universal: universal::Session,
     steam_games: Vec<steam_games::InstalledGame>,
     library_refresh: Option<Instant>,
     executable_paths: HashMap<u32, Option<PathBuf>>,
@@ -319,6 +327,7 @@ pub(crate) struct GameProcessWatcher {
 
 impl GameProcessWatcher {
     pub(crate) fn scan(&mut self, pvp_auto_sleep: bool) -> Option<ProcessWatchSnapshot> {
+        self.universal.target = None;
         let processes = enumerate_processes();
         if processes.is_empty() {
             return None;
@@ -395,6 +404,8 @@ impl GameProcessWatcher {
         let mut windows = visible_windows();
         windows.sort_by_key(|window| (!window.foreground, Some(window.pid) != self.last_game));
         let mut attached = None;
+        let mut generic = None;
+        let mut protected = processes.iter().any(|(_, name)| universal::protected(name));
         for window in windows {
             let Some(exe) = by_pid.get(&window.pid) else {
                 continue;
@@ -444,11 +455,8 @@ impl GameProcessWatcher {
             {
                 continue;
             }
-            let Some(path) = self
-                .executable_paths
-                .entry(window.pid)
-                .or_insert_with(|| executable_path(window.pid))
-                .as_deref()
+            // PID reuse invalidates the launcher cache for game identity.
+            let Some(ref path) = executable_path(window.pid)
             else {
                 continue;
             };
@@ -463,17 +471,16 @@ impl GameProcessWatcher {
                 ));
                 continue;
             }
-            let Some(game) = steam_games::identify(&self.steam_games, path) else {
-                continue;
-            };
-            if game.appid==4115450 {
+            let game = steam_games::identify(&self.steam_games, path);
+            if game.is_some_and(|g| g.appid==4115450) {
                 attached.get_or_insert((window, GameAttachStatus::Attached {
                     game_id:"phantom_blade_zero".into(),display_name:"《影之刃零》".into(),
                     save_tier:"主存档时间与前台画面".into(),
                 }));
                 continue;
             }
-            if COMPETITIVE_STEAM_APPS.contains(&game.appid) {
+            if game.is_some_and(|g| COMPETITIVE_STEAM_APPS.contains(&g.appid)) {
+                protected = true;
                 if pvp_auto_sleep {
                     snapshot.game_status = GameAttachStatus::PausedForPvp {
                         process_name: exe.clone(),
@@ -484,18 +491,26 @@ impl GameProcessWatcher {
                 }
                 continue;
             }
-            attached.get_or_insert((
-                window,
-                GameAttachStatus::Attached {
-                    game_id: format!("steam:{}", game.appid),
-                    display_name: game.name.clone(),
-                    save_tier: "通用陪伴".into(),
-                },
-            ));
+            if game.is_some_and(|g| g.appid == 3513350) {
+                attached.get_or_insert((window, GameAttachStatus::Attached {
+                    game_id: "steam:3513350".into(), display_name: "《鸣潮》".into(),
+                    save_tier: "截图与联网查证".into(),
+                }));
+            } else if window.foreground && !protected
+                && let Some(target) = self.universal.identify(&window, path, game)
+            {
+                generic = Some((window, target));
+            }
+        }
+        if !protected && let Some((window, target)) = generic
+            && attached.as_ref().is_none_or(|(w, _)| !w.foreground)
+        {
+            attached = Some((window, target.status.clone()));
+            self.universal.target = Some(target);
         }
         let launched = self.launches.confirm_attach(attached.as_ref().map(|(window, _)| window.pid));
         if let Some((window, game_status)) = attached {
-            if launched && let GameAttachStatus::Attached { display_name, .. } = &game_status {
+            if launched && self.universal.target.is_none() && let GameAttachStatus::Attached { display_name, .. } = &game_status {
                 snapshot.confirmed_launch =
                     Some(display_name.trim_matches(['《', '》']).to_string());
             }

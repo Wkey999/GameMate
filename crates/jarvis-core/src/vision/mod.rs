@@ -570,6 +570,36 @@ fn capture_via_gdi_fallback(hdr_detected: bool) -> Result<(u32, u32, Vec<u8>, &'
 fn capture_gdi_region(x: i32, y: i32, width: i32, height: i32, hdr_detected: bool)
     -> Result<(u32, u32, Vec<u8>, &'static str), String>
 {
+    capture_dc(None, x, y, width, height, hdr_detected)
+}
+
+// Strict single-window path. Never retry with a display DC or DXGI desktop duplication.
+#[cfg(windows)]
+pub(crate) fn single_game_frame(pid:u32, hwnd:usize) -> Option<BufferedKeyframe> {
+    use windows::Win32::{Foundation::{HWND, RECT}, UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowThreadProcessId,GetClientRect,IsIconic}};
+    let window=HWND(hwnd as _);
+    let bounds=|| unsafe {
+        let mut owner=0;
+        let mut rect=RECT::default();
+        GetWindowThreadProcessId(window,Some(&mut owner));
+        GetClientRect(window,&mut rect).ok()?;
+        (owner==pid && !window.is_invalid() && GetForegroundWindow()==window && !IsIconic(window).as_bool()
+            && rect.right>=480 && rect.bottom>=270 && i64::from(rect.right)*i64::from(rect.bottom)<=34_000_000)
+            .then_some((rect.right,rect.bottom))
+    };
+    let (width,height)=bounds()?;
+    let (w,h,rgba,_)=capture_dc(Some(window),0,0,width,height,false).ok()?;
+    if bounds()? != (width,height) {return None}
+    let thumb=gray_thumb(&rgba,w,h)?;
+    build_keyframe(&rgba,w,h,false,(pid,false),thumb,0).ok()
+}
+#[cfg(not(windows))]
+pub(crate) fn single_game_frame(_:u32,_:usize)->Option<BufferedKeyframe>{None}
+
+#[cfg(windows)]
+fn capture_dc(window:Option<windows::Win32::Foundation::HWND>, x: i32, y: i32, width: i32, height: i32, hdr_detected: bool)
+    -> Result<(u32, u32, Vec<u8>, &'static str), String>
+{
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -580,7 +610,7 @@ fn capture_gdi_region(x: i32, y: i32, width: i32, height: i32, hdr_detected: boo
             return Err("Invalid primary screen dimensions".to_string());
         }
 
-        let hdc_screen = GetDC(None);
+        let hdc_screen = GetDC(window);
         if hdc_screen.is_invalid() {
             return Err("GetDC(None) failed".to_string());
         }
@@ -593,7 +623,7 @@ fn capture_gdi_region(x: i32, y: i32, width: i32, height: i32, hdr_detected: boo
             if !hdc_mem.is_invalid() {
                 let _ = DeleteDC(hdc_mem);
             }
-            let _ = ReleaseDC(None, hdc_screen);
+            let _ = ReleaseDC(window, hdc_screen);
             return Err("CreateCompatibleDC / Bitmap failed".to_string());
         }
 
@@ -603,7 +633,7 @@ fn capture_gdi_region(x: i32, y: i32, width: i32, height: i32, hdr_detected: boo
             SelectObject(hdc_mem, old_obj);
             let _ = DeleteObject(hbm.into());
             let _ = DeleteDC(hdc_mem);
-            let _ = ReleaseDC(None, hdc_screen);
+            let _ = ReleaseDC(window, hdc_screen);
             return Err(format!("BitBlt failed: {err}"));
         }
 
@@ -634,7 +664,7 @@ fn capture_gdi_region(x: i32, y: i32, width: i32, height: i32, hdr_detected: boo
         SelectObject(hdc_mem, old_obj);
         let _ = DeleteObject(hbm.into());
         let _ = DeleteDC(hdc_mem);
-        let _ = ReleaseDC(None, hdc_screen);
+        let _ = ReleaseDC(window, hdc_screen);
 
         if lines == 0 {
             return Err("GetDIBits failed".to_string());

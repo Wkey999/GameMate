@@ -92,6 +92,7 @@ pub struct JarvisRuntime {
     tease_engine: Arc<Mutex<TeaseEngine>>,
     conversation: Arc<Mutex<ConversationMemory>>,
     death_streak_frames: Arc<Mutex<u8>>,
+    game_watcher: Arc<std::sync::Mutex<GameProcessWatcher>>,
     attached_pid: Arc<RwLock<Option<u32>>>,
     last_save_mtime: Arc<Mutex<Option<SystemTime>>>,
     speech_generation: Arc<AtomicU64>,
@@ -286,6 +287,7 @@ fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
     }
 }
 
+mod universal;
 mod proactive;
 mod reminders;
 mod background;
@@ -435,6 +437,7 @@ impl JarvisRuntime {
             tease_engine: Arc::new(Mutex::new(TeaseEngine::default())),
             conversation: Arc::new(Mutex::new(conversation)),
             death_streak_frames: Arc::new(Mutex::new(0)),
+            game_watcher: Arc::default(),
             attached_pid: Arc::new(RwLock::new(None)),
             last_save_mtime: Arc::new(Mutex::new(None)),
             speech_generation: Arc::new(AtomicU64::new(0)),
@@ -1071,6 +1074,16 @@ impl JarvisRuntime {
                 drop(gate);
                 self.publish_agent_state().await;
                 self.finish_speech_interrupt(speech_generation).await;
+                self.state.read().await.clone()
+            }
+            CoreCommand::BindOfflineGame { executable, name } => {
+                if executable.is_some() && matches!(self.state.read().await.game_status, GameAttachStatus::PausedForPvp { .. }) {
+                    return Err("竞技保护中，不能绑定游戏。");
+                }
+                let watcher = self.game_watcher.clone();
+                tokio::task::spawn_blocking(move || {
+                    watcher.lock().map_err(|_| "游戏检测不可用")?.bind(executable, name)
+                }).await.map_err(|_| "游戏检测不可用")??;
                 self.state.read().await.clone()
             }
             CoreCommand::AskTextQuestion {

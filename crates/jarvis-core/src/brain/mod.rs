@@ -953,6 +953,9 @@ where
         );
         match first_attempt? {
             first if !is_image_payload_error(first.0, &first.1) => first,
+            first if crate::watcher::universal::applies(&status.game_status) => {
+                return Err(QaRequestError::Http(first.0));
+            }
             _ => {
                 let fallback_q = image_fallback_question(question, no_game);
                 send_chat_with_thinking_fallback_fc(
