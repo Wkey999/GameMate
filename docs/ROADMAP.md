@@ -16,6 +16,7 @@
 ## v2.3.0 新增亮点
 
 - **通用单机多平台识别与全游戏主动联网查证（v2.2.3–v2.2.9）**：覆盖 Steam / Epic / WeGame / Xbox 离线单机自动识别，全游戏开放受控 `web_search` 主动查证。
+- **FC 误拦彻底根治与透明原因码**：拆除正面词表与原串核对，按实际副作用分级并严守 L1 预览与独立确认，消灭黑盒拒答并修复 Codex CLI 非 Git 目录调用。
 - **Minecraft Modrinth Mod 安装与依赖补齐**：新增 `install_minecraft_mod`（L1 审批），支持 1 层 `required` 依赖自动补齐、防重覆盖与 SHA-512/SHA-1 校验，缺光影引擎时支持一步补齐 Oculus/Iris。
 - **冲突 Mod 安全停用 / 恢复与启动台管理**：新增 `toggle_minecraft_mod`（`.jar` ↔ `.jar.disabled` 原子重命名），崩溃疑似 Mod 高亮标红、支持关键词筛选与实况 Bridge 状态检测。
 - **MC 实况遥测协议 v2**：支持标准语义版本与群系、准星目标、天气、经验、护甲、副手采样，同步升级 Java Bridge 与 NeoForge 1.21.1 源码模板。

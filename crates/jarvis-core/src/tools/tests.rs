@@ -144,7 +144,7 @@ fn tools_permission_defaults_six_argv_modes_and_all_guided_dispatches_are_l1() {
                 if agent == Agent::Codebuddy { expected[5] = "acceptEdits".into(); }
                 if agent == Agent::Doubao { expected[5] = "always_allow".into(); }
                 if agent == Agent::Antigravity { expected[5] = "accept-edits".into(); }
-                if agent == Agent::Codex { expected[2] = "workspace-write".into(); }
+                if agent == Agent::Codex { expected[3] = "workspace-write".into(); }
             }
             assert_eq!(invocation.args, expected, "only the permission value may change in preset argv");
             let arg = if agent == Agent::Codebuddy { if mode == AgentPermissionMode::ReadOnly { "plan" } else { "acceptEdits" } }
@@ -168,7 +168,7 @@ fn tools_permission_defaults_six_argv_modes_and_all_guided_dispatches_are_l1() {
     let id = gate.register(request(Agent::Codex), &config, &registry, 0).unwrap();
     config.permission_mode = AgentPermissionMode::GuidedWrite;
     let (invocation, _) = gate.execution(&id).unwrap();
-    assert_eq!(invocation.args[2], "read-only", "registered argv cannot gain write access after settings change");
+    assert_eq!(invocation.args[3], "read-only", "registered argv cannot gain write access after settings change");
     assert_eq!(gate.tasks()[0].approval, ApprovalLevel::L0);
 }
 
@@ -287,7 +287,7 @@ fn preset_argv_is_closed_and_task_is_exactly_one_value() {
             ),
             Agent::Codex => assert_eq!(
                 invocation.args,
-                ["exec", "--sandbox", "read-only", "--", task]
+                ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--", task]
             ),
             Agent::Orca => {
                 assert_eq!(invocation.args[3], "bot:龙娘的后端构建");

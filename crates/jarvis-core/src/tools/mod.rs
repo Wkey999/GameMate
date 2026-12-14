@@ -569,6 +569,7 @@ impl ToolRegistry {
             ],
             Agent::Codex => vec![
                 "exec".into(),
+                "--skip-git-repo-check".into(),
                 "--sandbox".into(),
                 if cfg.permission_mode == AgentPermissionMode::GuidedWrite { "workspace-write" } else { "read-only" }.into(),
                 "--".into(),
