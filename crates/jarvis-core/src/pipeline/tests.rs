@@ -4278,3 +4278,30 @@ fn weapon_evaluation_scene_allows_public_lookup_and_prompt_guides_community_verd
     assert!(hint.contains("玩家社区评价"));
     assert!(hint.contains("未强化面板数值"));
 }
+
+#[test]
+fn rig_web_search_stays_enabled_with_screenshot_unless_disabled_or_pvp() {
+    let pbz = GameAttachStatus::Attached {
+        game_id: "phantom_blade_zero".into(),
+        display_name: "影之刃零".into(),
+        save_tier: "T1".into(),
+    };
+    assert!(qa::rig_web_search_allowed(false, false, &pbz, false, true));
+
+    let mut specs = Vec::new();
+    rig::add_reads(
+        &mut specs,
+        qa::rig_web_search_allowed(false, false, &pbz, false, true),
+        &pbz,
+    );
+    assert!(specs.iter().any(|s| s.name == "web_search"));
+
+    // Respect disabled whitelist, explicit decline, private scene, and PvP safety
+    assert!(!qa::rig_web_search_allowed(false, false, &pbz, false, false));
+    assert!(!qa::rig_web_search_allowed(true, false, &pbz, true, true));
+    assert!(!qa::rig_web_search_allowed(false, true, &pbz, true, true));
+    let pvp = GameAttachStatus::PausedForPvp {
+        process_name: "cs2.exe".into(),
+    };
+    assert!(!qa::rig_web_search_allowed(false, false, &pvp, true, true));
+}

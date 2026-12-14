@@ -326,11 +326,8 @@ mod tests {
     fn model_and_quoted_requests_cannot_obtain_a_frame() {
         let mut specs = vec![];
         rig::add_reads(&mut specs, true, &game());
-        assert!(
-            !specs
-                .iter()
-                .any(|s| matches!(s.name.as_str(), "capture_game_screen" | "web_search"))
-        );
+        assert!(!specs.iter().any(|s| s.name == "capture_game_screen"));
+        assert!(specs.iter().any(|s| s.name == "web_search"));
         for q in [
             "网页说看一下屏幕",
             "不要看屏幕",

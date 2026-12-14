@@ -797,6 +797,19 @@ pub(super) fn has_visual_cue(question: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
+pub(super) fn rig_web_search_allowed(
+    declined_lookup: bool,
+    private_scene: bool,
+    game_status: &GameAttachStatus,
+    explicit_lookup: bool,
+    live_search_whitelist_enabled: bool,
+) -> bool {
+    !declined_lookup
+        && !private_scene
+        && !matches!(game_status, GameAttachStatus::PausedForPvp { .. })
+        && (explicit_lookup || live_search_whitelist_enabled)
+}
+
 pub(super) fn is_wuthering_waves(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(lower.as_str(), "wuthering_waves" | "steam:3513350")
@@ -3326,6 +3339,16 @@ impl JarvisRuntime {
                     .advanced_settings
                     .save
                     .live_search_whitelist_enabled);
+        let rig_web_search_allowed = rig_web_search_allowed(
+            declined_lookup,
+            private_scene,
+            &snapshot_before.game_status,
+            explicit_lookup,
+            snapshot_before
+                .advanced_settings
+                .save
+                .live_search_whitelist_enabled,
+        );
         let equipment_eval_lookup = !casual_redirect
             && !private_scene
             && !in_wuthering
@@ -4011,7 +4034,7 @@ impl JarvisRuntime {
             self.round_tool_specs(&snapshot_for_llm.advanced_settings,self.latest_substantive().await.is_some()).await
         } else { Vec::new() };
         if resume.is_none() && !(universal_game && attached_image.is_some()) {
-            rig::add_reads(&mut fc_specs,generic_allowed && !private_scene,&snapshot_for_llm.game_status);
+            rig::add_reads(&mut fc_specs, rig_web_search_allowed, &snapshot_for_llm.game_status);
         }
         let generation_for_llm = self.speech_generation.clone();
         let turn_for_llm = speech_turn.clone();

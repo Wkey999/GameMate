@@ -48,11 +48,11 @@ pub(super) fn add_reads(specs: &mut Vec<ToolSpec>, web: bool, game: &GameAttachS
         ),
         (
             "web_search",
-            "本地证据不足时查公开资料，禁止发送玩家隐私。",
+            "当本地百科未命中，或玩家询问游戏结局、剧情走向、任务、Boss、武器/装备强度口碑、道具获取等任何你不确定的公开游戏事实时，主动调用本工具联网检索公开资料与玩家社区评价（查询词带上当前游戏名和关键名词，禁传玩家隐私）。不要在没搜之前说不知道、不敢打包票或本地百科没查到。",
             true,
         ),
     ] {
-        if crate::watcher::universal::applies(game) && matches!(name,"capture_game_screen"|"web_search") {
+        if crate::watcher::universal::applies(game) && name == "capture_game_screen" {
             continue;
         }
         if name == "web_search" && !web {
@@ -193,6 +193,8 @@ struct Round {
     turn: speech::StreamingSpeechTurn,
     results: Arc<Mutex<Results>>,
     question: String,
+    recent_user_context: Vec<String>,
+    in_boss_combat: bool,
     #[cfg(test)]
     mock: Option<NewsReference>,
 }
@@ -214,28 +216,46 @@ impl Round {
                 direct_confirmation: true,
             });
         }
-        let base = self
-            .rt
-            .state
-            .read()
+        let state_guard = self.rt.state.read().await;
+        let base = state_guard.advanced_settings.api.base_url.clone();
+        let game_context = match &state_guard.game_status {
+            GameAttachStatus::Attached {
+                game_id,
+                display_name,
+                ..
+            } => {
+                if crate::watcher::universal::applies(&state_guard.game_status) {
+                    crate::pipeline::universal::search_name(&self.question, display_name)
+                        .or_else(|| {
+                            (!display_name.trim().is_empty())
+                                .then(|| format!("《{}》", display_name.trim()))
+                        })
+                } else if !display_name.trim().is_empty() {
+                    Some(format!("《{}》", display_name.trim()))
+                } else if !game_id.trim().is_empty() {
+                    Some(game_id.trim().to_owned())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        drop(state_guard);
+        let call = SearchCall {
+            question: q.into(),
+            context: self.recent_user_context.clone(),
+            event_terms: None,
+            image_subject: None,
+            game_context,
+            purpose: crate::brain::web_lookup::LookupPurpose::Required,
+            base_url: base,
+        };
+        self.rt
+            .lookup_with_progress(call, None, false, !self.in_boss_combat)
             .await
-            .advanced_settings
-            .api
-            .base_url
-            .clone();
-        search_deepseek(
-            q.into(),
-            vec![],
-            None,
-            None,
-            None,
-            crate::brain::web_lookup::LookupPurpose::Required,
-            base,
-        )
-        .await
-        .ok()
-        .flatten()
-        .filter(|a| !a.sources.is_empty())
+            .ok()
+            .flatten()
+            .filter(|a| !a.sources.is_empty())
     }
     async fn invoke(&self, spec: &ToolSpec, args: Value) -> ToolOutput {
         if !self.valid().await {
@@ -426,7 +446,7 @@ impl Round {
             }
             _ => {
                 let Some(a) = self.lookup(q).await else {
-                    return "没有可核实的联网来源".into();
+                    return "已联网公开搜索，暂未找到能直接确认的原文；可换关键词再搜一次，若仍无结果请如实说明刚联网查过暂无定论。".into();
                 };
                 let data = json!({"answer":a.answer,"sources":a.sources,"confirmed":a.direct_confirmation});
                 results
@@ -615,7 +635,8 @@ pub(super) async fn run(
         !disable && crate::brain::should_use_low_reasoning_effort(&api.base_url, &api.vision_model);
     let (combat, max) =
         crate::brain::resolve_combat_and_max_tokens(&api.vision_model, low, boss, question);
-    let mut system = prompt::build_system_prompt(s, rag, web, combat, question);
+    let has_web_search = specs.iter().any(|spec| spec.name == "web_search");
+    let mut system = prompt::build_system_prompt_for_tools(s, rag, web, combat, question, has_web_search);
     system.push_str(&prompt::function_calling_hint(specs));
     let mut builder = AgentBuilder::new(model)
         .preamble(system)
@@ -642,12 +663,24 @@ pub(super) async fn run(
         Some(_) => Message::user(format!("{question}（当前模型无法看图，不得推测）")),
         None => Message::user(question),
     };
+    let recent_user_context: Vec<String> = history
+        .iter()
+        .rev()
+        .filter(|t| !t.user.trim().is_empty())
+        .take(2)
+        .map(|t| t.user.trim().to_owned())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let round = Round {
         rt: rt.clone(),
         fence: fence.clone(),
         turn: turn.clone(),
         results: Default::default(),
         question: question.to_owned(),
+        recent_user_context,
+        in_boss_combat: combat,
         #[cfg(test)]
         mock: None,
     };
@@ -672,6 +705,8 @@ mod tests {
             turn: speech::StreamingSpeechTurn::new(0),
             results: Default::default(),
             question: String::new(),
+            recent_user_context: Vec::new(),
+            in_boss_combat: false,
             mock: Some(NewsReference {
                 title: "资料".into(),
                 url: "https://example.org/proof".into(),
@@ -1014,5 +1049,20 @@ mod tests {
             .expect("capture_game_screen should be exposed when attached");
         assert!(capture.description.contains("优先调用本工具观察当前前台游戏"));
         assert!(capture.description.contains("不要先反问玩家报名字"));
+    }
+    #[test]
+    fn universal_game_exposes_web_search_without_capture_screen() {
+        let mut specs = Vec::new();
+        add_reads(
+            &mut specs,
+            true,
+            &GameAttachStatus::Attached {
+                game_id: "steam:123456".into(),
+                display_name: "Black Myth: Wukong".into(),
+                save_tier: String::new(),
+            },
+        );
+        assert!(specs.iter().any(|s| s.name == "web_search"));
+        assert!(!specs.iter().any(|s| s.name == "capture_game_screen"));
     }
 }
