@@ -220,6 +220,136 @@ mod tests {
         }
     }
     #[test]
+    fn minecraft_only_allows_a_specific_world() {
+        let f = Fixture::new();
+        let mc = f.0.join(".minecraft");
+        for suffix in ["saves/我的世界", "versions/落幕曲/saves/某世界"] {
+            let world = mc.join(suffix);
+            fs::create_dir_all(&world).unwrap();
+            fs::write(world.join("level.dat"), b"synthetic").unwrap();
+            let plan = save_vault::Plan::prepare(world.clone(), f.dst(), &|| Ok(())).unwrap();
+            let target = f.dst().join(&plan.id);
+            plan.run(&|| Ok(())).unwrap();
+            assert_eq!(
+                fs::read(target.join("files/level.dat")).unwrap(),
+                b"synthetic"
+            );
+        }
+        for suffix in [
+            "",
+            "saves",
+            "versions/落幕曲",
+            "versions/落幕曲/saves",
+            "saves/我的世界/region",
+            "mods/pack/saves/world",
+            "versions/.ssh/saves/world",
+            "saves/.ssh",
+            "saves/credentials",
+        ] {
+            let path = mc.join(suffix);
+            fs::create_dir_all(&path).unwrap();
+            assert!(save_vault::validate(&path, &f.dst()).is_err(), "{suffix}");
+        }
+    }
+
+    // Windows' POSIX rename supports replacing an open target. Request DELETE on
+    // the old file too to exercise FILE_SHARE_DELETE independently of the rename.
+    #[cfg(windows)]
+    fn replace_open_file(f: &Fixture) {
+        use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let tmp = f.0.join("new.sav");
+        fs::write(&tmp, b"abc").unwrap();
+        let delete_access = |path| {
+            fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .open(path)
+                .unwrap()
+        };
+        drop(delete_access(f.file()));
+        let replacement = delete_access(tmp);
+        let name: Vec<u16> = f.file().as_os_str().encode_wide().collect();
+        let len = std::mem::size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+        let mut storage = vec![0usize; len.div_ceil(std::mem::size_of::<usize>())];
+        let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        // SAFETY: storage is pointer-aligned and includes room for the variable UTF-16 name.
+        unsafe {
+            (*info).Anonymous.Flags = 1 | 2; // REPLACE_IF_EXISTS | POSIX_SEMANTICS
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+                name.len(),
+            );
+            assert_ne!(
+                SetFileInformationByHandle(
+                    replacement.as_raw_handle(),
+                    FileRenameInfoEx,
+                    info.cast(),
+                    len as u32
+                ),
+                0,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_game_writes_and_same_content_replacements_are_not_blocked() {
+        for replace in [false, true] {
+            let f = Fixture::new();
+            let plan = f.plan();
+            let writing = f
+                .dst()
+                .join(format!("{}.partial", plan.id))
+                .join("files/槽位/1.sav");
+            let changed = std::cell::Cell::new(false);
+            let result = plan.run(&|| {
+                // First cancellation checkpoint in digest, with the source handle open.
+                if writing.exists() && !changed.replace(true) {
+                    if replace {
+                        replace_open_file(&f)
+                    } else {
+                        fs::write(f.file(), b"xyz").unwrap();
+                    }
+                }
+                Ok(())
+            });
+            assert!(changed.get());
+            assert!(result.is_err());
+            assert_eq!(
+                fs::read(f.file()).unwrap(),
+                if replace { b"abc" } else { b"xyz" }
+            );
+            assert_eq!(fs::read_dir(f.dst()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn final_rescan_rejects_a_new_file_after_copy() {
+        let f = Fixture::new();
+        let plan = f.plan();
+        let manifest = f
+            .dst()
+            .join(format!("{}.partial", plan.id))
+            .join("manifest.json");
+        let late = f.src().join("late.sav");
+        let started = std::cell::Cell::new(false);
+        let result = plan.run(&|| {
+            // Add after the final hash pass has already opened its directory iterator.
+            if manifest.exists() && started.replace(true) && !late.exists() {
+                fs::write(&late, b"new").unwrap();
+            }
+            Ok(())
+        });
+        assert!(late.exists());
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(f.dst()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn change_or_cancel_never_publishes() {
         let f = Fixture::new();
         let plan = f.plan();
@@ -272,12 +402,18 @@ mod tests {
         let f = Fixture::new();
         let outside = f.0.join("outside");
         fs::create_dir(&outside).unwrap();
-        for path in [f.src().join("link"), f.dst()] {
+        let world = f.0.join(".minecraft/versions/落幕曲/saves/world");
+        fs::create_dir_all(world.parent().unwrap()).unwrap();
+        for path in [f.src().join("link"), f.dst(), world.clone()] {
             let result=std::process::Command::new("powershell.exe")
               .args(["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:VAULT_LINK -Target $env:VAULT_TARGET | Out-Null"])
               .env("VAULT_LINK",&path).env("VAULT_TARGET",&outside).status().unwrap();
             assert!(result.success());
-            assert!(save_vault::Plan::prepare(f.src(), f.dst(), &|| Ok(())).is_err());
+            if path == world {
+                assert!(save_vault::validate(&world, &f.dst()).is_err());
+            } else {
+                assert!(save_vault::Plan::prepare(f.src(), f.dst(), &|| Ok(())).is_err());
+            }
             fs::remove_dir(&path).unwrap();
             assert!(outside.is_dir());
         }

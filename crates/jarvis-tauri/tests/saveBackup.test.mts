@@ -20,6 +20,7 @@ test('launcher backup shows explicit source and refuses requests without a selec
   const chosen = render('中文游戏', false);
   const paused = render('中文游戏', true);
   assert.match(empty, /选择目录/);
+  assert.match(chosen, /游戏保存结束后再备份/);
   for (const label of ['中文游戏', '修改来源', '清除来源', '申请备份', '打开备份目录']) assert.ok(chosen.includes(label));
   const disabledCount = (html: string) => (html.match(/<button[^>]*disabled/g) ?? []).length;
   assert.equal(disabledCount(empty), 2);

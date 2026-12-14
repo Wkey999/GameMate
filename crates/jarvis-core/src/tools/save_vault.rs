@@ -111,7 +111,8 @@ fn pin(p: &Path, dir: bool) -> Result<File> {
             .share_mode(if dir {
                 FILE_SHARE_READ | FILE_SHARE_WRITE
             } else {
-                FILE_SHARE_READ
+                // Ordinary files must not lock out a game's writer or delete/rename request.
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
             });
         if dir {
             o.access_mode(FILE_READ_ATTRIBUTES);
@@ -152,7 +153,13 @@ fn pin(p: &Path, dir: bool) -> Result<File> {
     Ok(f)
 }
 
-fn chain(p: &Path, create: bool) -> Result<Vec<File>> {
+enum Missing {
+    Reject,
+    AllowAbsentTarget,
+    CreateTarget,
+}
+
+fn chain(p: &Path, missing: Missing) -> Result<Vec<File>> {
     local(p)?;
     let mut locks = vec![];
     for a in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -160,10 +167,12 @@ fn chain(p: &Path, create: bool) -> Result<Vec<File>> {
         match fs::symlink_metadata(a) {
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if !create {
-                    break;
+                match missing {
+                    // Never proceed with an unpinned source ancestor, even if it reappears.
+                    Missing::Reject => return Err(CHANGED),
+                    Missing::AllowAbsentTarget => break,
+                    Missing::CreateTarget => fs::create_dir(a).map_err(|_| IO)?,
                 }
-                fs::create_dir(a).map_err(|_| IO)?;
             }
             Err(_) => return Err(IO),
         }
@@ -184,7 +193,19 @@ pub(crate) fn validate(src: &Path, dst: &Path) -> Result<()> {
             }
         })
         .collect::<Vec<_>>();
-    for n in &names {
+    for (i, n) in names.iter().enumerate() {
+        // Only the game root in these two exact layouts may bypass the dot-name rule.
+        if n.eq_ignore_ascii_case(".minecraft")
+            && match &names[i + 1..] {
+                [saves, _world] => saves.eq_ignore_ascii_case("saves"),
+                [versions, _instance, saves, _world] => {
+                    versions.eq_ignore_ascii_case("versions") && saves.eq_ignore_ascii_case("saves")
+                }
+                _ => false,
+            }
+        {
+            continue;
+        }
         safe_name(n)?;
     }
     let lower = |p: &Path| {
@@ -224,8 +245,8 @@ pub(crate) fn validate(src: &Path, dst: &Path) -> Result<()> {
     {
         return Err(UNSAFE);
     }
-    let _src = chain(src, false)?;
-    let _dst = chain(dst, false)?;
+    let _src = chain(src, Missing::Reject)?;
+    let _dst = chain(dst, Missing::AllowAbsentTarget)?;
     if !src.is_dir() {
         return Err(IO);
     }
@@ -233,7 +254,7 @@ pub(crate) fn validate(src: &Path, dst: &Path) -> Result<()> {
 }
 pub(crate) fn open() -> Result<()> {
     let p = root()?;
-    let _pins = chain(&p, false)?;
+    let _pins = chain(&p, Missing::AllowAbsentTarget)?;
     if !p.is_dir() {
         return Err("完成首次备份后即可打开");
     }
@@ -249,8 +270,48 @@ pub(crate) fn open() -> Result<()> {
     #[cfg(not(windows))]
     Err(IO)
 }
+// Ephemeral only. Do not include volume IDs, file IDs or timestamps in the manifest.
+#[derive(Debug, PartialEq, Eq)]
+struct Stamp {
+    #[cfg(windows)]
+    identity: (u32, u32, u32),
+    bytes: u64,
+    modified: std::time::SystemTime,
+    created: Option<std::time::SystemTime>,
+}
+
+fn stamp(f: &File) -> Result<Stamp> {
+    #[cfg(windows)]
+    let identity = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || info.nNumberOfLinks != 1
+        {
+            return Err(CHANGED);
+        }
+        (
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        )
+    };
+    let metadata = f.metadata().map_err(|_| IO)?;
+    Ok(Stamp {
+        #[cfg(windows)]
+        identity,
+        bytes: metadata.len(),
+        modified: metadata.modified().map_err(|_| IO)?,
+        created: metadata.created().ok(),
+    })
+}
+
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct Entry {
+    #[serde(skip)]
+    stamp: Stamp,
     path: PathBuf,
     bytes: u64,
     sha256: String,
@@ -264,11 +325,13 @@ pub(crate) struct Plan {
     bytes: u64,
 }
 fn digest(
+    path: &Path,
     mut input: File,
-    bytes: u64,
+    before: &Stamp,
     mut out: impl Write,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<String> {
+    let bytes = before.bytes;
     let mut hash = Sha256::new();
     let mut buf = [0; 65536];
     let mut total = 0;
@@ -285,7 +348,9 @@ fn digest(
         hash.update(&buf[..n]);
         out.write_all(&buf[..n]).map_err(|_| IO)?;
     }
-    if total != bytes {
+    // The same handle may still refer to the old object after an atomic replacement.
+    // Reopen by name under the pinned ancestors as well as checking the handle.
+    if total != bytes || stamp(&input)? != *before || stamp(&pin(path, false)?)? != *before {
         return Err(CHANGED);
     }
     Ok(format!("{:x}", hash.finalize()))
@@ -293,10 +358,35 @@ fn digest(
 
 fn scan(root: &Path, check: &dyn Fn() -> Result<()>) -> Result<(Vec<Entry>, u64)> {
     let mut files = vec![];
+    let total = walk(root, check, |path, f, before| {
+        let sha256 = digest(&root.join(&path), f, &before, std::io::sink(), check)?;
+        files.push(Entry {
+            bytes: before.bytes,
+            stamp: before,
+            path,
+            sha256,
+        });
+        Ok(())
+    })?;
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    if files.is_empty() {
+        return Err("目录内没有存档文件");
+    }
+    Ok((files, total))
+}
+
+fn walk(
+    root: &Path,
+    check: &dyn Fn() -> Result<()>,
+    mut visit: impl FnMut(PathBuf, File, Stamp) -> Result<()>,
+) -> Result<u64> {
     let mut total = 0;
     let mut count = 0;
     let mut dirs = vec![(PathBuf::new(), vec![std::sync::Arc::new(pin(root, true)?)])];
     while let Some((rel, locks)) = dirs.pop() {
+        let dir = locks.last().ok_or(IO)?;
+        let modified = || dir.metadata().and_then(|m| m.modified()).map_err(|_| IO);
+        let start = modified()?;
         for item in fs::read_dir(root.join(&rel)).map_err(|_| IO)? {
             check()?;
             count += 1;
@@ -312,31 +402,26 @@ fn scan(root: &Path, check: &dyn Fn() -> Result<()>) -> Result<(Vec<Entry>, u64)
                 dirs.push((path, parents));
             } else {
                 let f = pin(&item.path(), false)?;
-                let bytes = f.metadata().map_err(|_| IO)?.len();
+                let before = stamp(&f)?;
+                let bytes = before.bytes;
                 if bytes > 2_147_483_648 - total {
                     return Err(LIMIT);
                 }
                 total += bytes;
-                let sha256 = digest(f, bytes, std::io::sink(), check)?;
-                files.push(Entry {
-                    path,
-                    bytes,
-                    sha256,
-                });
+                visit(path, f, before)?;
             }
         }
+        if modified()? != start {
+            return Err(CHANGED);
+        }
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    if files.is_empty() {
-        return Err("目录内没有存档文件");
-    }
-    Ok((files, total))
+    Ok(total)
 }
 
 impl Plan {
     pub fn prepare(src: PathBuf, dst: PathBuf, check: &dyn Fn() -> Result<()>) -> Result<Self> {
         validate(&src, &dst)?;
-        let _locks = chain(&src, false)?;
+        let _locks = chain(&src, Missing::Reject)?;
         let (files, bytes) = scan(&src, check)?;
         // The selected folder names this source. A short local suffix distinguishes
         // different games whose selected folders are both called e.g. SaveGames.
@@ -382,8 +467,8 @@ impl Plan {
         }
         validate(&self.src, &self.dst)?;
         check()?;
-        let _src = chain(&self.src, false)?;
-        let _dst = chain(&self.dst, true)?;
+        let _src = chain(&self.src, Missing::Reject)?;
+        let _dst = chain(&self.dst, Missing::CreateTarget)?;
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt;
@@ -416,30 +501,58 @@ impl Plan {
             let staging = pin(&stage, true)?;
             let data = stage.join("files");
             fs::create_dir(&data).map_err(|_| IO)?;
-            let mut held = vec![];
             for e in &self.files {
                 check()?;
                 let src = self.src.join(&e.path);
                 let dst = data.join(&e.path);
-                let _parents = chain(src.parent().ok_or(IO)?, false)?;
-                let input = pin(&src, false)?;
-                let _parents_out = chain(dst.parent().ok_or(IO)?, true)?;
+                let _parents = chain(src.parent().ok_or(IO)?, Missing::Reject)?;
+                let _parents_out = chain(dst.parent().ok_or(IO)?, Missing::CreateTarget)?;
                 let mut out = File::create_new(&dst).map_err(|_| IO)?;
-                if digest(input.try_clone().map_err(|_| IO)?, e.bytes, &mut out, check)? != e.sha256
+                let input = pin(&src, false)?;
+                if stamp(&input)? != e.stamp
+                    || digest(&src, input, &e.stamp, &mut out, check)? != e.sha256
                 {
                     return Err(CHANGED);
                 }
                 out.sync_all().map_err(|_| IO)?;
-                held.push(input);
             }
             let _data = pin(&data, true)?;
-            if scan(&data, check)?.0 != self.files || scan(&self.src, check)?.0 != self.files {
+            let copied = scan(&data, check)?.0;
+            if copied.len() != self.files.len()
+                || copied
+                    .iter()
+                    .zip(&self.files)
+                    .any(|(a, b)| a.path != b.path || a.bytes != b.bytes || a.sha256 != b.sha256)
+            {
                 return Err(CHANGED);
             }
             let mut manifest = File::create_new(stage.join("manifest.json")).map_err(|_| IO)?;
             serde_json::to_writer_pretty(&mut manifest, &self.files).map_err(|_| IO)?;
             manifest.sync_all().map_err(|_| IO)?;
             drop(manifest);
+            check()?;
+            // Last full pass covers additions, deletions and content changes. Check identities
+            // again for files that could have changed while hashing the rest of the tree.
+            if scan(&self.src, check)?.0 != self.files {
+                return Err(CHANGED);
+            }
+            // Enumerate afresh: a Windows directory iterator may have buffered its
+            // listing before a game created a new save during the hash pass.
+            let mut seen = 0;
+            walk(&self.src, check, |path, _, current| {
+                let i = self
+                    .files
+                    .binary_search_by(|entry| entry.path.cmp(&path))
+                    .map_err(|_| CHANGED)?;
+                if self.files[i].stamp != current {
+                    return Err(CHANGED);
+                }
+                seen += 1;
+                Ok(())
+            })?;
+            if seen != self.files.len() {
+                return Err(CHANGED);
+            }
             drop(_data);
             drop(staging);
             check()?;

@@ -37,7 +37,7 @@ export function SaveBackup({ source, disabled, onSource, onClose }: Props) {
     <VStack gap={2}>
       <Text>存档备份</Text>
       <Text size="sm" wordBreak="break-all">{source ? '来源 · ' + name + '（' + source + '）' : '请先选择单个游戏的存档目录'}</Text>
-      <Text size="xsm" color="secondary">切换游戏后请核对来源。确认后仅复制到本机，不会自动回档。复制中按 F9 取消。</Text>
+      <Text size="xsm" color="secondary">请核对来源，尽量等游戏保存结束后再备份。仅复制到本机，不会自动回档。复制中按 F9 取消。</Text>
       <HStack gap={2} wrap="wrap">
         <Button size="sm" label={source ? '修改来源' : '选择目录'} isDisabled={disabled || busy} clickAction={() => run('choose')} />
         <Button size="sm" label="清除来源" variant="ghost" isDisabled={disabled || busy || !source} clickAction={() => run('clear')} />
