@@ -627,7 +627,13 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
       const mcp = structuredClone(cmd.payload.settings.mcp ?? DEFAULT_MCP);
       for (const server of mcp.servers) { if (server.transport.kind === 'stdio') delete server.transport.env; else delete server.transport.headers; }
       if (JSON.stringify(mcp) !== JSON.stringify(browserPreviewState.advanced_settings.mcp)) {
-        browserPreviewState.mcp_statuses = mcp.servers.map((s) => ({ id:s.id,name:s.name,enabled:mcp.enabled && s.enabled,transport_kind:s.transport.kind,connected:false,tools:[],last_error:null }));
+        const previous = browserPreviewState.advanced_settings.mcp;
+        browserPreviewState.mcp_statuses = mcp.servers.map(s => {
+          const old = previous?.servers.find(o => o.id === s.id);
+          const state = browserPreviewState.mcp_statuses?.find(o => o.id === s.id);
+          if (previous?.enabled && mcp.enabled && s.enabled && state && JSON.stringify(old) === JSON.stringify(s)) return state;
+          return { id:s.id,name:s.name,enabled:mcp.enabled && s.enabled,transport_kind:s.transport.kind,connected:false,tools:[],last_error:null };
+        });
         browserPreviewState.mcp_revision = (browserPreviewState.mcp_revision ?? 0) + 1;
         if (browserPreviewState.pending_tool_approval?.kind === 'mcp_tool') browserPreviewState.pending_tool_approval = null;
       }

@@ -1,4 +1,18 @@
-# MCP 标准客户端（v2.0-MCP Stage 2 源码里程碑）
+# 给 GameMate 添加 MCP 插件
+
+在「扩展与插件」点 **＋ 添加插件**。有现成插件时，粘贴作者提供的 MCP 服务地址或 JSON 配置。如果想让 AI 帮你做，点「复制给 AI 的接入说明」，把说明和具体需求一起发给它，例如「我想按季节查询农场作物的生长天数」。请先检查来源、安装步骤和所需权限。配置只告诉 GameMate 如何连接，实际服务需要由作者提供或在本机准备好。
+
+点「预览配置」，核对名称、网络地址或本地命令与参数，再决定是否连接。本地程序启动时就可以执行代码，工具调用前的确认不能代替对程序来源的检查。请勿把密钥交给 AI 或放在链接和启动参数中。普通网页、任意脚本文件和游戏 Mod 不能直接当作 MCP 服务导入。
+
+以下为本机已启动相应服务时的配置格式示例，端口和路径以插件作者说明为准。
+
+```json
+{"mcpServers":{"farm_calendar":{"name":"农场日历","url":"http://127.0.0.1:8123/mcp"}}}
+```
+
+保存后，打开插件自己的卡片可查看连接与工具权限、重连、停用或移除。移除只删除接入配置，本地程序会保留。「高级工具（MCP）」仍可集中管理所有服务和总开关。
+
+## 客户端实现
 
 使用官方 [Rust SDK rmcp](https://github.com/modelcontextprotocol/rust-sdk/blob/main/crates/rmcp/Cargo.toml)，Apache-2.0，精确锁定 `3.12.1`（MSRV 1.88）。关闭默认 features，仅开启 `client`、`transport-child-process`、`transport-streamable-http-client-reqwest`、`reqwest`；最后一项显式选择 Rustls。依赖锁文件包含跨平台证书探测依赖，但 Windows 构建不需要 OpenSSL DLL。HTTP 不使用系统代理、不跟随任何跳转，不自动重放过期会话中的工具调用。
 

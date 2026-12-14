@@ -589,17 +589,28 @@ impl McpManager {
         }
         state.epoch += 1;
         let epoch = state.epoch;
+        // Adding a plugin must not restart unrelated user processes. Reuse a session
+        // only when the whole entry (including credentials and trust) is unchanged.
+        let mut previous = std::mem::take(&mut state.entries);
+        let keep = state.config.enabled && config.enabled;
         state.entries = config
             .servers
             .iter()
-            .map(|s| Entry {
-                config: s.clone(),
-                epoch,
-                cancel: CancellationToken::new(),
-                session: None,
-                tools: vec![],
-                connecting: false,
-                error: None,
+            .map(|s| {
+                if keep && s.enabled
+                    && let Some(i) = previous.iter().position(|entry| &entry.config == s)
+                {
+                    return previous.swap_remove(i);
+                }
+                Entry {
+                    config: s.clone(),
+                    epoch,
+                    cancel: CancellationToken::new(),
+                    session: None,
+                    tools: vec![],
+                    connecting: false,
+                    error: None,
+                }
             })
             .collect();
         state.config = config;

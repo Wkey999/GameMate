@@ -903,7 +903,25 @@ body.gm-subtitle-mode::after {
 
 .gm-extension-tile strong,
 .gm-extension-tile small { grid-column: 1 / -1; }
-.gm-extension-tile strong { font-size: 1rem; }
+.gm-extension-tile strong { font-size: 1rem; overflow-wrap: anywhere; }
+.gm-extension-tile[data-add] {
+  grid-template-columns: 1fr;
+  place-items: center;
+  align-content: center;
+  text-align: center;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--gm-accent) 50%, var(--gm-border));
+  color: var(--gm-accent-text);
+}
+.gm-extension-tile[data-add] svg:first-child {
+  border-radius: 50%;
+  color: var(--gm-accent-text);
+  background: var(--gm-selected);
+}
+.gm-extension-tile[data-add]:is(:hover, :focus-visible) {
+  border-color: var(--gm-accent);
+  background: var(--gm-selected);
+}
 .gm-extension-tile small { color: var(--gm-text-2); font-size: .8125rem; }
 
 @media (prefers-reduced-motion: reduce) {

@@ -287,6 +287,29 @@ fn mcp_wire_names_deterministic_bounded_and_schema_boundary_preserved() {
     ));
 }
 #[tokio::test]
+async fn mcp_plugin_changes_keep_only_unchanged_connections() {
+    let mut c = config();
+    let manager = McpManager::new(c.clone(), Arc::new(FakeBackend::default()));
+    manager.refresh("fixture").await.unwrap();
+    let mut extra = c.servers[0].clone();
+    extra.id = "other".into();
+    c.servers.insert(0, extra);
+    manager.configure(c.clone());
+    assert!(!manager.statuses()[0].connected);
+    assert!(manager.statuses()[1].connected);
+    c.servers.remove(0);
+    manager.configure(c.clone());
+    assert!(manager.statuses()[0].connected);
+    c.servers[0].trusted_l0_tools = vec!["read".into()];
+    manager.configure(c.clone());
+    assert!(manager.tool_specs().is_empty());
+    manager.refresh("fixture").await.unwrap();
+    c.enabled = false;
+    manager.configure(c);
+    assert!(!manager.statuses()[0].connected);
+}
+
+#[tokio::test]
 async fn mcp_default_l1_exact_trust_l0_and_schema_argument_validation() {
     let backend = Arc::new(FakeBackend::default());
     let manager = McpManager::new(config(), backend);

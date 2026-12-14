@@ -57,7 +57,16 @@ function server(raw: unknown, fallbackId?: string): McpServerConfig {
 export function parseMcpImport(input: string, existing: readonly McpServerConfig[]): McpServerConfig[] {
   if (bytes(input) > 256 * 1024) fail();
   const value = input.trim(); let result: McpServerConfig[];
-  if (/^https?:\/\//i.test(value)) result = [server({ id: 'imported-http', url: value })];
+  if (/^https?:\/\//i.test(value)) {
+    const url = new URL(validateMcpUrl(value));
+    if (existing.some(s => s.transport.kind === 'streamable_http' && new URL(s.transport.url).href === url.href)) {
+      throw new Error('这个地址已经添加过，请在扩展页打开对应的插件。');
+    }
+    let id = 'imported-http';
+    for (let n = 2; existing.some(s => s.id === id); n++) id = 'imported-http-' + n;
+    const name = url.host.length <= 128 ? url.host : url.host.slice(0, 125) + '...';
+    result = [server({ id, name, url: value })];
+  }
   else {
     let raw: unknown; try { raw = JSON.parse(value); } catch { return fail(); }
     if (object(raw) && 'mcpServers' in raw) {

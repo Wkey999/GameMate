@@ -4,9 +4,32 @@ import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { DEFAULT_MCP } from '../src/types/mcp.ts';
+import { DEFAULT_MCP, mcpTileState } from '../src/types/mcp.ts';
 import { mcpPreset, parseMcpImport } from '../src/types/mcpImport.ts';
 import { activityUnread, isSystemReceipt, mergeSystemActivities } from '../src/types/systemActivity.ts';
+
+test('插件墙可连续添加不同地址，名称不泄露路径或查询串，已存在的地址不覆盖', () => {
+  const [first] = parseMcpImport('https://example.invalid:8443/mcp?key=private', []);
+  assert.equal(first.name, 'example.invalid:8443');
+  assert.deepEqual(first.trusted_l0_tools, []);
+  const [second] = parseMcpImport('https://two.invalid/mcp', [first]);
+  assert.notEqual(first.id, second.id);
+  assert.throws(() => parseMcpImport('https://TWO.invalid:443/mcp', [first, second]), /已经添加/);
+  assert.throws(() => parseMcpImport(JSON.stringify({ id: second.id, command: 'node' }), [first, second]), /已存在/);
+  const [again] = parseMcpImport('https://three.invalid/mcp', [second]);
+  assert.notEqual(again.id, second.id);
+});
+
+test('插件卡片区分停用、等待连接、连接中、失败和已连接', () => {
+  const [server] = parseMcpImport(mcpPreset('fetch'), []);
+  const info = { id: server.id, name: server.name, enabled: true, transport_kind: server.transport.kind, connected: true, tools: [], last_error: null };
+  assert.equal(mcpTileState(true, server), '未连接');
+  assert.equal(mcpTileState(false, server, info), '已关闭');
+  assert.equal(mcpTileState(true, { ...server, enabled: false }, info), '已关闭');
+  assert.equal(mcpTileState(true, server, { ...info, connecting: true }), '连接中');
+  assert.equal(mcpTileState(true, server, { ...info, connected: false, last_error: 'mcp_connect_timeout' }), '连接失败');
+  assert.equal(mcpTileState(true, server, info), '已连接');
+});
 
 test('MCP starts enabled with no configured servers', () => {
   assert.deepEqual(DEFAULT_MCP, { enabled: true, servers: [] });
