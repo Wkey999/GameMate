@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct Session {
+    pub(super) stores: launcher_games::Catalog,
     binding: Option<(PathBuf, String)>,
     pub(crate) target: Option<Arc<Target>>,
     // Preserve identity for local approvals, never a capture lease.
@@ -24,7 +25,8 @@ pub(crate) struct Target {
 
 pub(crate) fn applies(status: &GameAttachStatus) -> bool {
     matches!(status, GameAttachStatus::Attached {game_id,..}
-        if game_id.starts_with("manual:") || (game_id.starts_with("steam:") && game_id != "steam:3513350"))
+        if game_id.starts_with("manual:") || launcher_games::is_store_id(game_id)
+            || (game_id.starts_with("steam:") && game_id != "steam:3513350"))
 }
 
 pub(super) fn protected(exe: &str) -> bool {
@@ -74,6 +76,12 @@ fn eligible(path: &Path) -> bool {
             "steamerrorreporter.exe",
             "steamservice.exe",
             "wegame.exe",
+            "tgp.exe",
+            "railplatform.exe",
+            "xboxpcapp.exe",
+            "gamingservices.exe",
+            "gamelaunchhelper.exe",
+            "epicwebhelper.exe",
             "start.exe",
             "steamclient.exe",
             "riotclientservices.exe",
@@ -180,7 +188,7 @@ fn eligible(path: &Path) -> bool {
         .any(|s| exe.contains(s))
 }
 
-fn safe_name(name: &str) -> bool {
+pub(super) fn safe_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     !name.trim().is_empty()
         && name.chars().count() <= 64
@@ -225,7 +233,7 @@ fn started(_: u32) -> Option<u64> {
     None
 }
 
-fn allowed_install(path: &Path, game: Option<&steam_games::InstalledGame>) -> bool {
+pub(super) fn allowed_install(path: &Path, game: Option<&steam_games::InstalledGame>) -> bool {
     // Unindexed Steam installations could be a protected title; a manual
     // selection may not override a missing or truncated manifest.
     let in_common = path
@@ -257,9 +265,10 @@ impl Session {
             && bound == path
         {
             (format!("manual:{}", self.epoch), name.clone())
-        } else {
-            let game = game?;
+        } else if let Some(game) = game {
             (format!("steam:{}", game.appid), game.name.clone())
+        } else {
+            self.stores.identity(path)?
         };
         safe_name(&display_name).then(|| GameAttachStatus::Attached {
             game_id,

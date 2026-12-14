@@ -17,6 +17,7 @@ base64 = "0.23"
 dirs = "7"
 flate2 = "1"
 png = "0.18"
+quick-xml = "0.42"
 rusqlite = { version = "0.38", features = ["bundled"] }
 regex = "1"
 sha1 = "0.10"

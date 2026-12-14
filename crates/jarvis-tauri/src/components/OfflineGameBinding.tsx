@@ -50,8 +50,9 @@ export function OfflineGameBinding({ paused }: { paused: boolean }) {
 
   return (
     <VStack gap={2}>
-      <Text>其他单机游戏 · 本次运行有效</Text>
-      <Text size="sm">Steam 可自动识别。便携版请选择游戏本体，勿选启动器或联机游戏。前台按 F8 说「看一下屏幕」会向视觉模型发送一帧，查攻略会使用游戏名。</Text>
+      <Text>其他单机游戏 · 手动绑定仅本次运行有效</Text>
+      <Text size="sm">进入单机游戏后，GameMate 会尝试识别 Steam、Epic、WeGame 和 Xbox（含 PC Game Pass）游戏。没认出时，请手选游戏本体，勿选启动器或联机游戏。</Text>
+      <Text size="sm">在游戏前台按 F8 说「看一下屏幕」会向视觉模型发送一帧，查攻略会使用游戏名。</Text>
       <Button label={path ? '更换游戏主程序' : '选择单机游戏程序 (.exe)'} onClick={pick} isDisabled={busy || paused} />
       {path && <>
         <Text size="sm" wordBreak="break-all">{path}</Text>

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 #[path = "steam_games.rs"]
 mod steam_games;
+#[path = "launcher_games.rs"]
+mod launcher_games;
 #[path = "universal.rs"]
 pub(crate) mod universal;
 
@@ -409,6 +411,7 @@ impl GameProcessWatcher {
                 .and_then(|(pid, _)| executable_path(*pid))
                 .and_then(|path| path.parent().map(PathBuf::from));
             self.steam_games = steam_games::load_libraries(roots.chain(running_steam));
+            self.universal.stores.refresh();
             crate::save::pbz::remember_install(self.steam_games.iter()
                 .find(|g|g.appid==4115450).map(|g|PathBuf::from(&g.directory)));
             self.library_refresh = Some(Instant::now());
@@ -539,10 +542,13 @@ impl GameProcessWatcher {
                     game_id: "steam:3513350".into(), display_name: "《鸣潮》".into(),
                     save_tier: "截图与联网查证".into(),
                 }));
-            } else if window.foreground && !protected
-                && let Some(target) = self.universal.identify(&window, path, game)
-            {
-                generic = Some((window, target));
+            } else if window.foreground && !window.excluded_shell && !protected {
+                if game.is_none() && universal::allowed_install(path, None) {
+                    self.universal.stores.probe(path);
+                }
+                if let Some(target) = self.universal.identify(&window, path, game) {
+                    generic = Some((window, target));
+                }
             }
         }
         if !protected && let Some((window, target)) = generic

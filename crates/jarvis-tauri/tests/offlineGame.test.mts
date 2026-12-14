@@ -16,6 +16,8 @@ test('launcher offers offline binding and disables selection during PvP', async 
   const { OfflineGameBinding } = await server.ssrLoadModule('/src/components/OfflineGameBinding.tsx');
   const render = (paused: boolean) => renderToStaticMarkup(createElement(OfflineGameBinding, { paused }));
   assert.match(render(false), /选择单机游戏程序/);
+  assert.match(render(false), /Steam、Epic、WeGame 和 Xbox（含 PC Game Pass）/);
+  assert.match(render(false), /手选游戏本体/);
   assert.match(render(false), /一帧/);
   assert.doesNotMatch(render(false), /<button[^>]+ aria-disabled="true"/);
   assert.match(render(true), /<button[^>]+ aria-disabled="true"/);

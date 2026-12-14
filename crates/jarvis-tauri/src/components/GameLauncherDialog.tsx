@@ -174,7 +174,7 @@ export function GameLauncherDialog({
     >
       <DialogHeader
         title="游戏启动台"
-        subtitle={`已适配 ${IMPLEMENTED_GAME_COUNT} 款游戏 · 启动即自动跟随`}
+        subtitle={`${IMPLEMENTED_GAME_COUNT} 款专属适配 · 其他单机可自动识别或手动绑定`}
         onOpenChange={onClose}
       />
       <VStack gap={2} paddingBlockStart={3} isScrollable>

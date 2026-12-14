@@ -243,7 +243,7 @@ function summarizeGameStatus(gameStatus: GameAttachStatus): {
 } {
   if (gameStatus === 'no_game' || (typeof gameStatus === 'object' && 'no_game' in gameStatus)) {
     return {
-      title: '未检测到游戏 · 可先聊天，或从 Steam 库启动游戏',
+      title: '未检测到游戏 · 可先聊天，或切到游戏窗口',
       badge: '待命',
       variant: 'neutral',
     };
