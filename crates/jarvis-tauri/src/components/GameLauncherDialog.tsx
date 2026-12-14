@@ -46,6 +46,7 @@ interface GameLauncherDialogProps {
   onLaunchMod: () => Promise<boolean>;
   onSelectLauncher: (path: string) => Promise<boolean>;
   onCheckInstallation: () => Promise<boolean>;
+  onPackUpdated?: (pack: MinecraftPack) => void;
 }
 
 /**
@@ -67,6 +68,7 @@ export function GameLauncherDialog({
   onLaunchMod,
   onSelectLauncher,
   onCheckInstallation,
+  onPackUpdated,
 }: GameLauncherDialogProps) {
   const [configToggle, setConfigToggle] = useState<boolean | null>(null);
   const [showInstallation, setShowInstallation] = useState(false);
@@ -102,7 +104,10 @@ export function GameLauncherDialog({
     setTogglingMod(fileName);
     setNotice(null);
     try {
-      await toggleMinecraftMod(fileName, enable);
+      const fresh = await toggleMinecraftMod(fileName, enable);
+      if (fresh.minecraft_pack) {
+        onPackUpdated?.(fresh.minecraft_pack);
+      }
       setNotice({
         error: false,
         text: `${enable ? '已恢复启用' : '已停用'} ${fileName}（重启游戏生效）。`,

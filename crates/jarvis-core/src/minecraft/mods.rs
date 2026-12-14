@@ -203,7 +203,7 @@ fn already_installed(info: &Overview, candidates: &[&str]) -> bool {
         .collect();
     candidates.iter().any(|cand| {
         let c = norm_stem(cand);
-        c.len() >= 3 && installed.iter().any(|inst| inst.contains(&c) || c.contains(inst))
+        c.len() >= 3 && installed.iter().any(|inst| inst.contains(&c))
     })
 }
 
@@ -550,6 +550,21 @@ pub(crate) mod tests {
                 is_dependency: false,
             }],
         }
+    }
+
+    #[test]
+    fn already_installed_does_not_skip_api_deps_for_short_jar_name() {
+        let info = Overview {
+            mods_entries: vec![ModEntry {
+                file_name: "api.jar".into(),
+                enabled: true,
+                size_bytes: 512,
+                suspected_crash: false,
+            }],
+            ..Default::default()
+        };
+        assert!(!already_installed(&info, &["fabric-api", "Fabric API"]));
+        assert!(already_installed(&info, &["api"]));
     }
 
     #[test]

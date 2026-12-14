@@ -153,6 +153,7 @@ interface ControlDeckProps {
   onOpenConversationArchive: (id: number) => Promise<boolean>;
   onLaunchEldenRingMod: () => Promise<boolean>;
   onCheckGameInstallation: () => Promise<boolean>;
+  onPackUpdated?: (pack: import('../types/protocol').MinecraftPack) => void;
   onTestDeathTease: () => void;
   onPreviewVoice?: () => void;
   onAskQuestion: (question: string, imageBase64?: string) => Promise<boolean>;
@@ -303,6 +304,7 @@ export function ControlDeck({
   onOpenConversationArchive,
   onLaunchEldenRingMod,
   onCheckGameInstallation,
+  onPackUpdated,
   onTestDeathTease,
   onPreviewVoice,
   onAskQuestion,
@@ -1500,6 +1502,7 @@ export function ControlDeck({
           onClose={() => setGameLauncherOpen(false)}
           onLaunchMod={onLaunchEldenRingMod}
           onCheckInstallation={onCheckGameInstallation}
+          onPackUpdated={onPackUpdated}
           onSelectLauncher={(path) => onSaveSettings({
             ...status.advanced_settings,
             save: { ...status.advanced_settings.save, elden_ring_mod_launcher_path: path },

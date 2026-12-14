@@ -735,6 +735,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       onPreviewSubtitle={handlePreviewSubtitle}
       onResetSubtitleStyle={handleResetSubtitleStyle}
       onSaveSettings={handleSaveSettings}
+      onPackUpdated={(pack) => setStatus((prev) => (prev ? { ...prev, minecraft_pack: pack } : prev))}
       onConfigureBailian={handleConfigureBailian}
       onSavePlayerPreferences={handleSavePlayerPreferences}
       onResolveMemorySuggestion={handleResolveMemorySuggestion}
