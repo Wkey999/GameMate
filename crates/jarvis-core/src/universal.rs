@@ -7,6 +7,8 @@ use std::sync::Arc;
 pub(crate) struct Session {
     binding: Option<(PathBuf, String)>,
     pub(crate) target: Option<Arc<Target>>,
+    // Preserve identity for local approvals, never a capture lease.
+    pub(super) controls: Option<Arc<Target>>,
     epoch: u64,
 }
 
@@ -312,6 +314,7 @@ impl GameProcessWatcher {
         self.universal.binding = binding;
         self.universal.epoch = now_id();
         self.universal.target = None;
+        self.universal.controls = None;
         Ok(())
     }
 
@@ -350,6 +353,13 @@ impl GameProcessWatcher {
 }
 
 impl Target {
+    pub(super) fn matches_controls(&self, window: &VisibleWindow, path: &Path, birth: Option<u64>) -> bool {
+        !window.excluded_shell && !window.foreground && window.pid == self.pid
+            && window.hwnd == self.hwnd && path == self.path && birth == Some(self.started)
+    }
+    pub(super) fn still_open(&self, window: &VisibleWindow, path: &Path) -> bool {
+        self.matches_controls(window, path, started(window.pid))
+    }
     pub(crate) fn foreground(&self) -> bool {
         #[cfg(windows)]
         unsafe {
@@ -391,6 +401,17 @@ fn now_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_identity_requires_the_same_live_background_window() {
+        let t = Target::fixture(GameAttachStatus::NoGame, 12);
+        let mut w = VisibleWindow { pid: 12, hwnd: 33, foreground: false, excluded_shell: false, is_mc_gl_window: false };
+        assert!(t.matches_controls(&w, &t.path, Some(1)));
+        assert!(!t.matches_controls(&w, &t.path, Some(2)));
+        assert!(!t.matches_controls(&w, Path::new("other.exe"), Some(1)));
+        w.hwnd = 34;
+        assert!(!t.matches_controls(&w, &t.path, Some(1)));
+    }
 
     fn fixture() -> (Session, PathBuf) {
         let path = std::env::temp_dir()

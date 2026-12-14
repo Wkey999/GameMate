@@ -59,10 +59,9 @@ fn guarded<T>(valid: impl Fn() -> bool, capture: impl FnOnce() -> Option<T>) -> 
 
 impl JarvisRuntime {
     pub(super) fn frame_owned(&self, target: &Arc<Target>) -> bool {
-        self.attached_pid
-            .try_read()
-            .is_ok_and(|pid| *pid == Some(target.pid))
-            && self.game_watcher.try_lock().is_ok_and(|w| w.owns(target))
+        // A scan temporarily takes the lease to revalidate it. Wait for its verdict.
+        self.game_watcher.lock().is_ok_and(|w| w.owns(target))
+            && self.attached_pid.try_read().is_ok_and(|pid| *pid == Some(target.pid))
             && (self.synthetic || target.foreground())
     }
 
@@ -189,18 +188,15 @@ impl JarvisRuntime {
     ) {
         let mut fence = fc::FcFence::new(s, generation);
         if applies(&s.game_status) && enabled {
-            fence.frame = self
-                .game_watcher
-                .try_lock()
-                .ok()
-                .and_then(|w| w.universal.target.clone())
-                .filter(|t| {
-                    t.status == s.game_status
-                        && self
-                            .attached_pid
-                            .try_read()
-                            .is_ok_and(|p| *p == Some(t.pid))
-                });
+            let watcher = self.game_watcher.clone();
+            let target = tokio::task::spawn_blocking(move || {
+                watcher.lock().ok()?.universal.target.clone()
+            }).await.ok().flatten();
+            let pid = *self.attached_pid.read().await;
+            fence.frame = target.filter(|t| t.status == s.game_status && pid == Some(t.pid));
+            if self.speech_generation.load(Ordering::Acquire) != generation {
+                return;
+            }
         }
         let result = self
             .single_frame_answer(q, s, generation, enabled, fence.frame.clone())
@@ -441,6 +437,26 @@ mod tests {
         *rt.attached_pid.write().await = Some(12);
         rt.game_watcher.lock().unwrap().universal.target = Some(Target::fixture(game(), 12));
         rt
+    }
+
+    #[tokio::test]
+    async fn scan_contention_waits_for_identity_verdict() {
+        for unchanged in [true, false] {
+            let rt = with_window().await;
+            let watcher = rt.game_watcher.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+            let scan = std::thread::spawn(move || {
+                let mut w = watcher.lock().unwrap();
+                let old = w.universal.target.take().unwrap();
+                tx.send(old.clone()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if unchanged {
+                    w.universal.target = Some(old);
+                }
+            });
+            assert_eq!(rt.frame_owned(&rx.recv().unwrap()), unchanged);
+            scan.join().unwrap();
+        }
     }
 
     #[tokio::test]

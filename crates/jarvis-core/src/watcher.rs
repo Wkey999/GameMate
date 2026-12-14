@@ -196,6 +196,41 @@ struct VisibleWindow {
     excluded_shell: bool,
 }
 
+// Owned dialogs and the task switcher can be absent from the game-window enumeration.
+// These transitions preserve approval identity only, never a frame capture lease.
+#[cfg(any(windows, test))]
+fn control_transition(pid: u32, shell_pid: u32, class: &str) -> bool {
+    pid == std::process::id()
+        || pid == 0
+        || (pid == shell_pid && matches!(class,
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "MultitaskingViewFrame"
+            | "TaskSwitcherWnd" | "XamlExplorerHostIslandWindow" | "Progman" | "WorkerW"))
+}
+
+#[cfg(windows)]
+fn in_control_transition() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
+    };
+    let mut class = [0u16; 96];
+    let (mut pid, mut shell) = (0, 0);
+    let len = unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return true;
+        }
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        GetWindowThreadProcessId(GetShellWindow(), &mut shell);
+        GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32)
+    };
+    control_transition(pid, shell, &String::from_utf16_lossy(&class[..len.max(0) as usize]))
+}
+
+#[cfg(not(windows))]
+fn in_control_transition() -> bool {
+    false
+}
+
 #[cfg(windows)]
 fn visible_windows() -> Vec<VisibleWindow> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -328,6 +363,7 @@ pub(crate) struct GameProcessWatcher {
 impl GameProcessWatcher {
     pub(crate) fn scan(&mut self, pvp_auto_sleep: bool) -> Option<ProcessWatchSnapshot> {
         let previous = self.universal.target.take();
+        let controls = self.universal.controls.take();
         let processes = enumerate_processes();
         if processes.is_empty() {
             return None;
@@ -402,6 +438,8 @@ impl GameProcessWatcher {
             .collect();
         crate::minecraft::modpack::remember_launcher_dirs(launcher_dirs);
         let mut windows = visible_windows();
+        let in_controls = (previous.is_some() || controls.is_some()) && in_control_transition();
+        let mut retained = None;
         windows.sort_by_key(|window| (!window.foreground, Some(window.pid) != self.last_game));
         let mut attached = None;
         let mut generic = None;
@@ -472,6 +510,11 @@ impl GameProcessWatcher {
                 continue;
             }
             let game = steam_games::identify(&self.steam_games, path);
+            if in_controls && let Some(old) = previous.as_ref().or(controls.as_ref())
+                && old.pid == window.pid && old.still_open(&window, path)
+            {
+                retained = Some((window, old.clone()));
+            }
             if game.is_some_and(|g| g.appid==4115450) {
                 attached.get_or_insert((window, GameAttachStatus::Attached {
                     game_id:"phantom_blade_zero".into(),display_name:"《影之刃零》".into(),
@@ -510,6 +553,13 @@ impl GameProcessWatcher {
             self.universal.target = Some(previous.filter(|old| **old == target)
                 .unwrap_or_else(|| std::sync::Arc::new(target)));
         }
+        if in_controls && !protected && self.universal.target.is_none()
+            && attached.as_ref().is_none_or(|(w, _)| !w.foreground)
+            && let Some((window, old)) = retained
+        {
+            attached = Some((window, old.status.clone()));
+            self.universal.controls = Some(old);
+        }
         let launched = self.launches.confirm_attach(attached.as_ref().map(|(window, _)| window.pid));
         if let Some((window, game_status)) = attached {
             if launched && self.universal.target.is_none() && let GameAttachStatus::Attached { display_name, .. } = &game_status {
@@ -527,6 +577,18 @@ impl GameProcessWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_survives_shell_switch_and_owned_dialog_but_not_other_apps() {
+        let shell = std::process::id() + 1;
+        assert!(control_transition(0, shell, ""));
+        assert!(control_transition(shell, shell, "Shell_TrayWnd"));
+        assert!(control_transition(shell, shell, "MultitaskingViewFrame"));
+        assert!(control_transition(std::process::id(), shell, "#32770"));
+        assert!(!control_transition(shell + 1, shell, "Shell_TrayWnd"));
+        assert!(!control_transition(shell + 1, shell, "Game"));
+        assert!(!control_transition(shell, shell, "CabinetWClass"));
+    }
 
     #[cfg(windows)]
     #[test]
