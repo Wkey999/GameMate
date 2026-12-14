@@ -255,8 +255,11 @@ impl JarvisRuntime {
             return false;
         }
         if let Some(query) = q {
-            if let fc::FcDispatch::Handled(receipt) = self.propose_shader(query, &fence).await {
-                self.shader_receipt(t, receipt, &fence).await;
+            match self.propose_shader(query, &fence).await {
+                fc::FcDispatch::Handled(receipt) | fc::FcDispatch::Blocked(receipt) => {
+                    self.shader_receipt(t, &receipt, &fence).await;
+                }
+                _ => {}
             }
         } else {
             let pack = self.refresh_pack().await;
@@ -476,13 +479,20 @@ impl JarvisRuntime {
                     format!("候选光影包「{candidate}」，请核对实例、前置和文件名，120 秒内说确认执行或取消。确认前不会下载。"),
                     Some(id),
                 );
-                fc::FcDispatch::Handled("光影包等待本机确认，尚未下载。")
+                fc::FcDispatch::Handled("光影包等待本机确认，尚未下载。".into())
+            }
+            Err("已有操作等待确认。") => {
+                let msg = self.pending_approval_blocked_msg().await;
+                self.push_system_activity(SystemActivityKind::Extension, msg.clone(), None, None)
+                    .await;
+                self.queue_desktop_notice(msg.clone(), None);
+                fc::FcDispatch::Blocked(msg)
             }
             Err(e) => {
                 self.push_system_activity(SystemActivityKind::Extension, e.into(), None, None)
                     .await;
                 self.queue_desktop_notice(e.into(), None);
-                fc::FcDispatch::Handled(e)
+                fc::FcDispatch::Blocked(e.into())
             }
         }
     }
@@ -669,13 +679,20 @@ impl JarvisRuntime {
                 self.publish_agent_state().await;
                 self.start_agent_ticks();
                 self.queue_desktop_notice(summary, Some(id));
-                fc::FcDispatch::Handled("候选 Mod 等待本机确认，尚未下载。")
+                fc::FcDispatch::Handled("候选 Mod 等待本机确认，尚未下载。".into())
+            }
+            Err("已有操作等待确认。") => {
+                let msg = self.pending_approval_blocked_msg().await;
+                self.push_system_activity(SystemActivityKind::Extension, msg.clone(), None, None)
+                    .await;
+                self.queue_desktop_notice(msg.clone(), None);
+                fc::FcDispatch::Blocked(msg)
             }
             Err(e) => {
                 self.push_system_activity(SystemActivityKind::Extension, e.into(), None, None)
                     .await;
                 self.queue_desktop_notice(e.into(), None);
-                fc::FcDispatch::Handled(e)
+                fc::FcDispatch::Blocked(e.into())
             }
         }
     }
@@ -727,13 +744,20 @@ impl JarvisRuntime {
                 self.publish_agent_state().await;
                 self.start_agent_ticks();
                 self.queue_desktop_notice(summary, Some(id));
-                fc::FcDispatch::Handled("Mod 切换操作等待本机确认。")
+                fc::FcDispatch::Handled("Mod 切换操作等待本机确认。".into())
+            }
+            Err("已有操作等待确认。") => {
+                let msg = self.pending_approval_blocked_msg().await;
+                self.push_system_activity(SystemActivityKind::Extension, msg.clone(), None, None)
+                    .await;
+                self.queue_desktop_notice(msg.clone(), None);
+                fc::FcDispatch::Blocked(msg)
             }
             Err(e) => {
                 self.push_system_activity(SystemActivityKind::Extension, e.into(), None, None)
                     .await;
                 self.queue_desktop_notice(e.into(), None);
-                fc::FcDispatch::Handled(e)
+                fc::FcDispatch::Blocked(e.into())
             }
         }
     }
@@ -971,7 +995,9 @@ async fn mc_dispatch_replay() {
             arguments: serde_json::json!({"query":query}).to_string(),
         };
         let result = rt.handle_fc_calls(&[call], &specs, original, &fence).await;
-        if original.ends_with("杯") {
+        if original == "不要装光影" {
+            assert!(matches!(result, fc::FcDispatch::Blocked(_)));
+        } else {
             assert!(matches!(result, fc::FcDispatch::Handled(_)));
             let pending = rt.agent_gate.lock().await.pending().unwrap();
             assert!(
@@ -979,8 +1005,6 @@ async fn mc_dispatch_replay() {
                     .await
                     .is_ok()
             );
-        } else {
-            assert_eq!(result, fc::FcDispatch::Invalid)
         }
     }
     let mut other = state.clone();

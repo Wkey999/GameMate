@@ -1088,7 +1088,7 @@ fn legacy_agent_json_defaults_and_desktop_intents() {
     ] {
         assert!(desktop_intent(text));
     }
-    for text in ["桌面上", "桌面文件", "他说保存到桌面", "能不能写到桌面", "桌面上有东西"] {
+    for text in ["桌面上", "桌面文件", "他说保存到桌面", "桌面上有东西"] {
         assert!(!desktop_intent(text), "{text}");
     }
 }

@@ -7,7 +7,8 @@ use crate::tools::fc::{BuiltinCall, ToolCall, ToolSpec, builtin_tool_specs, firs
 fn explicit_action_veto(text: &str) -> bool {
     if [
         "别播放", "不要播放", "不用播放", "别保存", "不要保存", "不用保存",
-        "别放", "不要放", "不用放", "别播", "不要播", "别切歌", "不要切歌", "取消",
+        "别放", "不要放", "不用放", "别播", "不要播", "别切歌", "不要切歌",
+        "别让", "不要让", "别叫", "不要叫", "别装", "不要装", "别下载", "不要下载", "取消",
     ]
     .iter()
     .any(|veto| text.contains(veto))
@@ -24,41 +25,31 @@ fn explicit_action_veto(text: &str) -> bool {
         })
 }
 
-fn explicitly_requests_delegation(text: &str, agent: crate::tools::Agent) -> bool {
-    if let Some(explicit) = tools::delegation(text) {
-        return explicit.agent == agent;
-    }
-    if ["他说", "她说", "我说过", "比如", "例如", "怎么", "如何", "为什么", "是什么",
-        "什么意思", "什么是", "怎样", "会不会", "已经整理", "上次让", "之前让"]
-        .iter().any(|phrase| text.contains(phrase))
-    {
-        return false;
-    }
-    let lower = text.to_ascii_lowercase();
-    if crate::tools::desktop_intent(text) || ["写文件", "写文档", "写一份文档", "整理文档",
-        "整理成文档", "导出", "保存文件", "保存到", "保存为", "write a file", "export to", "save to"]
-        .iter().any(|phrase| lower.contains(phrase))
-    {
+/// Only blocks clear non-action discussion: reported quotes/examples or pure concept/how-to questions.
+/// Never blocks polite requests with `？`/`?` or `你能`/`你可以`.
+fn is_non_action_discussion(text: &str) -> bool {
+    let trimmed = text.trim();
+    let reported = ["他说", "她说", "我说过", "比如", "例如", "上次让", "之前让", "已经整理", "你之前", "哪份"]
+        .iter()
+        .any(|s| trimmed.contains(s));
+    if reported {
         return true;
     }
-    if !["整理", "总结", "处理", "检查", "分析", "执行", "翻译", "修改", "写", "查", "搜", "看",
-        "整点", "整一份", "review", "summarize", "check", "research"].iter().any(|verb| lower.contains(verb))
-    {
-        return false;
-    }
-    if crate::tools::document_delivery_intent(text) {
+    let quoted = [('“', '”'), ('‘', '’'), ('「', '」'), ('"', '"'), ('\'', '\'')]
+        .iter()
+        .any(|&(open, close)| {
+            let Some((_, rest)) = trimmed.split_once(open) else { return false; };
+            rest.contains(close) && trimmed.starts_with(open)
+        });
+    if quoted {
         return true;
     }
-    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
-    let mut named = tools::AGENT_ALIASES.iter()
-        .filter(|(alias, _)| compact.contains(alias)).peekable();
-    if named.peek().is_some() {
-        return named.any(|(_, named)| *named == agent);
-    }
-    ["外部", "外面", "助手", "帮手", "external agent"]
-        .iter().any(|cue| lower.contains(cue))
-        && ["派", "让", "叫", "交给", "找", "去", "请", "用", "delegate", "ask"]
-            .iter().any(|verb| lower.contains(verb))
+    [
+        "怎么用", "如何使用", "怎么使用", "怎么安装", "如何安装", "怎么装", "怎么配置", "怎么写",
+        "为什么", "是什么", "什么意思", "什么是",
+    ]
+    .iter()
+    .any(|phrase| trimmed.contains(phrase))
 }
 
 #[derive(Clone)]
@@ -186,22 +177,22 @@ mod tests {
     async fn fc_cannot_downgrade_explicit_download_desktop_or_orca() {
         let (rt, fake, fence, specs) = fixture().await;
         for original in ["musicdl里整首梨花香", "给桌面整点日报"] {
-            assert_eq!(
+            assert!(matches!(
                 rt.handle_fc_calls(&[play()], &specs, original, &fence)
                     .await,
-                FcDispatch::Invalid
-            );
+                FcDispatch::Blocked(_)
+            ));
         }
         let downgrade = call(
             "a",
             "delegate_external_agent",
             r#"{"agent":"codebuddy","task":"整理日报"}"#,
         );
-        assert_eq!(
+        assert!(matches!(
             rt.handle_fc_calls(&[downgrade], &specs, "Orca那里整理一份日报", &fence)
                 .await,
-            FcDispatch::Invalid
-        );
+            FcDispatch::Blocked(_)
+        ));
         assert!(fake.calls.lock().unwrap().is_empty());
         assert!(rt.agent_gate.lock().await.tasks().is_empty());
     }
@@ -245,28 +236,35 @@ mod tests {
                 .await,
             FcReply::Text
         );
-        assert_eq!(outcome.answer, "这次工具请求无效或当前不可用，未执行操作。");
+        assert_ne!(outcome.answer, "这次工具请求无效或当前不可用，未执行操作。");
+        assert!(outcome.answer.contains("工具参数不完整或当前扩展未就绪"));
         assert!(fake.calls.lock().unwrap().is_empty());
         assert!(rt.state.read().await.recent_qa.is_empty());
     }
 
     #[tokio::test]
-    async fn fc_delegation_ignores_previous_topics_and_capability_questions() {
+    async fn fc_delegation_blocks_quotes_and_concept_questions_but_allows_polite_requests() {
         let (rt, _, fence, specs) = fixture().await;
         let invented = call("delegate", "delegate_external_agent",
             r#"{"agent":"orca","task":"整理 NBA 早报"}"#);
-        for original in ["早啊，你在吗？", "今天打几局", "让我们复习", "Orca 会不会整理日报？",
-            "他说让 Orca 整理 NBA 早报", "你之前整理了哪份日报？"]
+        for original in ["他说让 Orca 整理 NBA 早报", "你之前整理了哪份日报？", "Orca 怎么用？", "什么是 Orca"]
         {
-            assert_eq!(rt.handle_fc_calls(&[invented.clone()], &specs, original, &fence).await,
-                FcDispatch::Invalid, "{original}");
+            assert!(matches!(rt.handle_fc_calls(&[invented.clone()], &specs, original, &fence).await,
+                FcDispatch::Blocked(_)), "{original}");
             assert!(rt.agent_gate.lock().await.tasks().is_empty());
             assert!(rt.state.read().await.pending_tool_approval.is_none());
         }
-        for original in ["派个助手整理日报", "Orca那里整理一份日报", "去外面帮我整理日报", "请整理成文档"] {
-            assert!(explicitly_requests_delegation(original, Agent::Orca), "{original}");
+        // Polite question form with `你能` / `？` is no longer falsely blocked!
+        let doubao = call("doubao-1", "delegate_external_agent",
+            r#"{"agent":"doubao","task":"去 GitHub 找 DLSS5"}"#);
+        for ok_msg in ["你上豆包去帮我下一下", "你能让豆包去GitHub找DLSS5吗？", "你可以帮我叫豆包装一下吗？"] {
+            let (rt2, _, fence2, specs2) = fixture().await;
+            let res = rt2.handle_fc_calls(&[doubao.clone()], &specs2, ok_msg, &fence2).await;
+            assert!(matches!(res, FcDispatch::Handled(_)), "expected Handled for {ok_msg}, got {res:?}");
+            let pending = rt2.agent_gate.lock().await.pending().expect("expected L1 approval");
+            assert_eq!(pending.agent, Agent::Doubao);
+            assert!(pending.task_preview.contains("DLSS5"));
         }
-        assert!(explicitly_requests_delegation("让 CodeBuddy 检查代码", Agent::Codebuddy));
     }
 
     #[tokio::test]
@@ -369,11 +367,10 @@ mod tests {
             "“播放晴天”", "'暂停音乐'",
         ] {
             for proposal in [play(), call("save", "save_last_reply_to_desktop", "{}")] {
-                assert_eq!(
+                assert!(matches!(
                     rt.handle_fc_calls(&[proposal], &specs, original, &fence).await,
-                    FcDispatch::Invalid,
-                    "{original}"
-                );
+                    FcDispatch::Blocked(_)
+                ), "{original}");
             }
         }
         assert!(fake.calls.lock().unwrap().is_empty());
@@ -408,29 +405,29 @@ mod tests {
     async fn fc_unexposed_disabled_and_duplicate_are_not_actions() {
         let (rt, fake, fence, mut specs) = fixture().await;
         specs.retain(|s| s.name != "media_play");
-        assert_eq!(
+        assert!(matches!(
             rt.handle_fc_calls(&[play()], &specs, "来点梨花香", &fence)
                 .await,
-            FcDispatch::Invalid
-        );
+            FcDispatch::Blocked(_)
+        ));
         let bad = call(
             "dup",
             "media_control",
             r#"{"action":"pause","accept":true}"#,
         );
         let dup = call("dup", "media_control", r#"{"action":"pause"}"#);
-        assert_eq!(
+        assert!(matches!(
             rt.handle_fc_calls(&[bad, dup], &specs, "让音乐歇歇", &fence)
                 .await,
-            FcDispatch::Invalid
-        );
+            FcDispatch::Blocked(_)
+        ));
         rt.state
             .write()
             .await
             .advanced_settings
             .media_control
             .enabled = false;
-        assert_eq!(
+        assert!(matches!(
             rt.handle_fc_calls(
                 &[call("x", "media_control", r#"{"action":"pause"}"#)],
                 &specs,
@@ -438,8 +435,8 @@ mod tests {
                 &fence
             )
             .await,
-            FcDispatch::Invalid
-        );
+            FcDispatch::Blocked(_)
+        ));
         assert!(fake.calls.lock().unwrap().is_empty());
         assert!(rt.state.read().await.recent_qa.is_empty());
     }
@@ -540,7 +537,7 @@ mod tests {
         assert_eq!(
             rt.handle_fc_calls(&[orca], &specs, "派个助手整理日报", &fence)
                 .await,
-            FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。")
+            FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。".into())
         );
         let pending = rt.agent_gate.lock().await.pending().unwrap();
         assert_eq!(pending.agent, Agent::Orca);
@@ -549,11 +546,11 @@ mod tests {
             crate::tools::TaskState::PendingApproval
         );
         let fake_approval = call("approval", "resolve_tool_approval", r#"{"accept":true}"#);
-        assert_eq!(
+        assert!(matches!(
             rt.handle_fc_calls(&[fake_approval], &specs, "确认执行", &fence)
                 .await,
-            FcDispatch::Invalid
-        );
+            FcDispatch::Blocked(_)
+        ));
         assert!(rt.agent_gate.lock().await.pending().is_some());
         rt.resolve_tool_approval(&pending.task_id, false)
             .await
@@ -681,9 +678,9 @@ impl FcFence {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FcDispatch {
-    Handled(&'static str),
+    Handled(String),
     MediaReceipt,
-    Invalid,
+    Blocked(String),
     Cancelled,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -721,7 +718,7 @@ impl JarvisRuntime {
                         id: format!("tool-chat-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
                         timestamp_ms: now_epoch_ms(),
                         question: original.into(),
-                        answer: receipt.into(),
+                        answer: receipt,
                         screenshot_thumb_path: None,
                         evidence_sources: vec!["本地回执".into()],
                         first_token_ms: 0,
@@ -733,11 +730,8 @@ impl JarvisRuntime {
                     });
                     return FcReply::NativeReceipt;
                 }
-                FcDispatch::Invalid if outcome.tool_calls.iter().any(|c| c.name == "install_minecraft_shader") => {
-                    outcome.answer = "没有核对到当前实例的光影安装请求，未下载。请直接说「帮我装个轻量光影」或指定光影名。".into()
-                }
-                FcDispatch::Invalid if outcome.answer.trim().is_empty() => {
-                    outcome.answer = "这次工具请求无效或当前不可用，未执行操作。".into()
+                FcDispatch::Blocked(reason) => {
+                    outcome.answer = reason;
                 }
                 _ => {}
             }
@@ -755,6 +749,17 @@ impl JarvisRuntime {
     pub(super) async fn fc_fence_valid(&self, fence: &FcFence) -> bool {
         self.fc_state_valid(&*self.state.read().await, fence)
     }
+    pub(super) async fn pending_approval_blocked_msg(&self) -> String {
+        if let Some(prev) = self.agent_gate.lock().await.pending() {
+            format!(
+                "当前还有一条待确认操作：「{}」。请先说「确认执行」或「取消」，处理完再发起新请求。",
+                prev.task_preview
+            )
+        } else {
+            "当前还有一条待确认操作，请先说「确认执行」或「取消」，处理完再发起新请求。".into()
+        }
+    }
+
     pub(super) async fn handle_fc_calls(
         &self,
         calls: &[ToolCall],
@@ -773,7 +778,7 @@ impl JarvisRuntime {
             .find_map(|suffix| stop_command.strip_suffix(suffix)).unwrap_or(stop_command);
         let stopping_music = crate::tools::media::is_music_stop_command(stop_command);
         if explicit_action_veto(original) && !stopping_music {
-            return FcDispatch::Invalid;
+            return FcDispatch::Blocked("已按你的要求取消，未执行操作。".into());
         }
         let settings = self.state.read().await.advanced_settings.clone();
         let available = builtin_tool_specs(&settings, self.latest_substantive().await.is_some());
@@ -793,36 +798,65 @@ impl JarvisRuntime {
             }
         }
         let Some(call) = legal else {
-            return FcDispatch::Invalid;
+            let reason = if calls.iter().any(|c| c.name == "delegate_external_agent")
+                && !settings.external_agents.enabled
+            {
+                "外部帮手功能未开启，请先在「扩展与插件」中启用后再试。"
+            } else if calls.iter().any(|c| matches!(c.name.as_str(), "media_control" | "media_play"))
+                && !settings.media_control.enabled
+            {
+                "音乐播控功能未开启，请先在「扩展与插件」中启用后再试。"
+            } else if calls.iter().any(|c| matches!(c.name.as_str(), "video_search_play" | "video_download" | "trigger_desktop_tool"))
+                && !settings.desktop_plugins.enabled
+            {
+                "实用与娱乐插件功能未开启，请先在「扩展与插件」中启用后再试。"
+            } else {
+                "工具参数不完整或当前扩展未就绪，请检查配置或换种说法再试。"
+            };
+            return FcDispatch::Blocked(reason.into());
         };
         if stopping_music && !matches!(&call, BuiltinCall::Control(crate::tools::media::MediaAction::Stop)) {
-            return FcDispatch::Invalid;
+            return FcDispatch::Blocked("已优先处理停止播放请求，未执行其他操作。".into());
         }
         // A model cannot demote a protected request into a different L0 action.
         let lower = original.to_ascii_lowercase();
         if lower.contains("musicdl") && !matches!(&call, BuiltinCall::Download(_)) {
-            return FcDispatch::Invalid;
+            return FcDispatch::Blocked("检测到 musicdl 下载请求，未执行无关播放操作。".into());
         }
         if (original.contains("桌面") || lower.contains("desktop"))
             && matches!(&call, BuiltinCall::Play { .. } | BuiltinCall::Control(_))
         {
-            return FcDispatch::Invalid;
+            return FcDispatch::Blocked("检测到桌面保存意图，未执行音乐播放。".into());
         }
         let receipt = match call {
             BuiltinCall::Shader(q) => {
-                let state=self.state.read().await.clone();
-                if !fence.same_minecraft(&state){return FcDispatch::Cancelled}
-                let Some(user_query)=self.shader_intent(original,&state) else{return FcDispatch::Invalid};
-                if !q.trim().eq_ignore_ascii_case(user_query)
-                    && !(user_query=="轻量" && matches!(q.trim(),"轻量光影"|"lightweight"|"轻量化")){
-                    return FcDispatch::Invalid
+                let state = self.state.read().await.clone();
+                if !fence.same_minecraft(&state) {
+                    return FcDispatch::Cancelled;
                 }
-                self.propose_shader(user_query, fence).await
+                if is_non_action_discussion(original) {
+                    return FcDispatch::Blocked(
+                        "听起来你只是在讨论或询问光影用法，暂未执行安装；如需安装，直接说「帮我装个轻量光影」即可。".into(),
+                    );
+                }
+                let trimmed = q.trim();
+                let norm_q = if trimmed.is_empty() { "推荐" } else { trimmed };
+                self.propose_shader(norm_q, fence).await
             }
             BuiltinCall::InstallMod(q) => {
+                if is_non_action_discussion(original) {
+                    return FcDispatch::Blocked(
+                        "听起来你只是在讨论或询问 Mod 用法，暂未执行安装；如需安装，直接说「帮我装个小地图」即可。".into(),
+                    );
+                }
                 self.propose_mod_install(&q, fence).await
             }
             BuiltinCall::ToggleMod { name, enable } => {
+                if is_non_action_discussion(original) {
+                    return FcDispatch::Blocked(
+                        "听起来你只是在讨论 Mod，暂未切换状态；如需停用或恢复，直接说让我操作就行。".into(),
+                    );
+                }
                 self.propose_mod_toggle(&name, enable, fence).await
             }
             BuiltinCall::Control(action) => {
@@ -837,7 +871,7 @@ impl JarvisRuntime {
             BuiltinCall::Play { query, artist, refetch, platform } => {
                 // An explicit desktop requirement must not turn into playback.
                 if crate::tools::desktop_intent(original) {
-                    return FcDispatch::Invalid;
+                    return FcDispatch::Blocked("检测到桌面保存意图，未执行音乐播放。".into());
                 }
                 self.run_conversational_media(
                     media::MediaRequest::Search {
@@ -868,7 +902,7 @@ impl JarvisRuntime {
                 .unwrap_or_else(|e| e);
                 self.record_agent_reply(original, msg.clone()).await;
                 self.queue_agent_notice(msg, None).await;
-                FcDispatch::Handled("已处理视频搜索播放请求。")
+                FcDispatch::Handled("已处理视频搜索播放请求。".into())
             }
             BuiltinCall::VideoDownload { target, tool } => {
                 let preview = format!("下载视频：{target}（保存至 Downloads 目录）");
@@ -881,9 +915,9 @@ impl JarvisRuntime {
                 match res {
                     Ok(_) => {
                         self.publish_agent_state().await;
-                        FcDispatch::Handled("视频下载需要确认，请查看上方确认条。")
+                        FcDispatch::Handled("视频下载需要确认，请查看上方确认条。".into())
                     }
-                    Err(_) => FcDispatch::Handled("当前已有待确认任务，请先处理后再发起视频下载。"),
+                    Err(_) => FcDispatch::Blocked(self.pending_approval_blocked_msg().await),
                 }
             }
             BuiltinCall::TriggerDesktopTool(action) => {
@@ -897,32 +931,44 @@ impl JarvisRuntime {
                 match res {
                     Ok(_) => {
                         self.publish_agent_state().await;
-                        FcDispatch::Handled("桌面工具操作需要确认，请查看上方确认条。")
+                        FcDispatch::Handled("桌面工具操作需要确认，请查看上方确认条。".into())
                     }
-                    Err(_) => FcDispatch::Handled("当前已有待确认任务，请先处理后再触发桌面工具。"),
+                    Err(_) => FcDispatch::Blocked(self.pending_approval_blocked_msg().await),
                 }
             }
             BuiltinCall::SaveLast => {
                 match self.save_last_answer_fenced(original, fence.generation, Some(fence)).await {
-                    Some(receipt) => FcDispatch::Handled(receipt),
+                    Some(receipt) => FcDispatch::Handled(receipt.into()),
                     None => return FcDispatch::Cancelled,
                 }
             }
             BuiltinCall::Delegate(mut request) => {
-                let custom=request.agent==crate::tools::Agent::Custom;
-                if custom {
-                    let Some(spec)=settings.external_agents.custom_agents.iter().find(|s|Some(&s.id)==request.target.as_ref()) else{return FcDispatch::Invalid};
-                    if !["请","用","让","叫","交给","派","ask ","delegate "].iter().any(|v|lower.contains(v))
-                        || !(lower.contains(&spec.display_name.to_ascii_lowercase()) || lower.contains(&spec.id))
-                        || ["如何","怎么","比如","为什么","上次"].iter().any(|v|lower.contains(v)) {return FcDispatch::Invalid}
-                } else if !explicitly_requests_delegation(original, request.agent) { return FcDispatch::Invalid; }
+                if is_non_action_discussion(original) {
+                    return FcDispatch::Blocked(
+                        "听起来你只是在讨论或询问帮手用法，暂未执行操作；如需实际执行，直接说让我动手就行。".into(),
+                    );
+                }
+                let custom = request.agent == crate::tools::Agent::Custom;
+                if custom
+                    && !settings
+                        .external_agents
+                        .custom_agents
+                        .iter()
+                        .any(|s| Some(&s.id) == request.target.as_ref())
+                {
+                    return FcDispatch::Blocked(
+                        "未找到指定的自定义 CLI 帮手，请先在「扩展与插件」中确认配置。".into(),
+                    );
+                }
                 if (lower.contains("orca")
                     || ["龙娘", "奥卡", "欧卡"]
                         .iter()
                         .any(|name| original.contains(name)))
                     && request.agent != crate::tools::Agent::Orca
                 {
-                    return FcDispatch::Invalid;
+                    return FcDispatch::Blocked(
+                        "检测到你点名了 Orca（龙娘），但模型误选了其他帮手，已拦截以防错派，请重说一次。".into(),
+                    );
                 }
                 let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
                 let explicitly_named = tools::AGENT_ALIASES.iter().any(|(alias, _)| compact.contains(alias));
@@ -952,17 +998,28 @@ impl JarvisRuntime {
                     Ok(id) => {
                         let pending = self.agent_gate.lock().await.pending().is_some_and(|p| p.task_id == id);
                         FcDispatch::Handled(if pending {
-                            "帮手任务等待确认，请查看上方确认条。"
+                            "帮手任务等待确认，请查看上方确认条。".into()
                         } else {
-                            "已提交帮手任务，进度和结果见系统动态。"
+                            "已提交帮手任务，进度和结果见系统动态。".into()
                         })
                     }
                     Err("agent_cancelled") => return FcDispatch::Cancelled,
-                    Err(_) => {
-                        let text = "未能提交帮手任务，请检查启用状态、本机可用性或待审批任务。";
+                    Err("agent_approval_pending") => {
+                        let msg = self.pending_approval_blocked_msg().await;
+                        self.record_agent_reply(original, msg.clone()).await;
+                        self.queue_agent_notice(msg.clone(), None).await;
+                        FcDispatch::Blocked(msg)
+                    }
+                    Err(code) => {
+                        let text = match code {
+                            "agents_disabled" => "外部帮手功能未开启，请先在「扩展与插件」中启用。",
+                            "agent_unavailable" | "agent_custom_not_found" => "所选外部帮手当前未安装或未检测到可执行文件，请在「扩展与插件」中检查。",
+                            "agent_queue_full" => "外部帮手队列已满，请等待当前任务完成后再试。",
+                            _ => "未能提交帮手任务，请检查启用状态、本机可用性或待审批任务。",
+                        };
                         self.record_agent_reply(original, text.into()).await;
                         self.queue_agent_notice(text.into(), None).await;
-                        FcDispatch::Handled(text)
+                        FcDispatch::Blocked(text.into())
                     }
                 }
             }
@@ -990,46 +1047,92 @@ mod shader_gate_tests {
         let fence = FcFence::new(&state, rt.speech_generation.load(Ordering::SeqCst));
         let specs = builtin_tool_specs(&state.advanced_settings, false);
 
-        // No shader context -> blocked.
+        // No MC instance bound -> Blocked with clear reason.
         for q in ["轻量", "轻量光影", "lightweight"] {
             let res = rt
                 .handle_fc_calls(&shader_call(q), &specs, "你装个轻量化的呗。", &fence)
                 .await;
-            assert!(matches!(res, FcDispatch::Invalid), "expected Invalid without context for {q}");
+            assert!(matches!(res, FcDispatch::Blocked(_)), "expected Blocked without MC instance for {q}");
         }
 
-        // Unscoped or stale QA text must never grant permission.
-        rt.state.write().await.recent_qa.insert(
-            0,
-            QaEvidenceRecord {
-                id: "qa-shader".into(),
-                timestamp_ms: 1,
-                question: "我这包能加光影吗？".into(),
-                answer: "检测到 Iris + Sodium，可以加光影。".into(),
-                screenshot_thumb_path: None,
-                evidence_sources: vec![],
-                first_token_ms: 0,
-                refused: false,
-                failure: None,
-                news_references: vec![],
-                persona_tone: None,
-                latency: None,
-            },
-        );
-
-        for q in ["轻量", "轻量光影", "lightweight"] {
-            let res = rt
-                .handle_fc_calls(&shader_call(q), &specs, "你装个轻量化的呗。", &fence)
-                .await;
-            assert!(matches!(res, FcDispatch::Invalid), "stale context for {q}");
-        }
-
-        // Negation and question forms remain blocked even with shader context.
-        for blocked in ["不要装轻量化的", "怎么装轻量化的？", "如何安装轻量光影"] {
+        // Negation and concept question forms remain blocked even with shader context.
+        for blocked in ["不要装轻量化的", "怎么装轻量化的？", "如何安装轻量光影", "别装光影"] {
             let res = rt
                 .handle_fc_calls(&shader_call("轻量"), &specs, blocked, &fence)
                 .await;
-            assert!(matches!(res, FcDispatch::Invalid), "expected Invalid for {blocked}");
+            assert!(matches!(res, FcDispatch::Blocked(_)), "expected Blocked for {blocked}");
         }
+    }
+
+    #[tokio::test]
+    async fn fc_spoken_typos_shader_and_security_counterexamples_and_slot_full() {
+        let dir_path = std::env::temp_dir().join(format!("gamemate-fc-shader-1.21.1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir_path);
+        std::fs::create_dir_all(dir_path.join("mods")).unwrap();
+        std::fs::write(dir_path.join("mods/iris-mc1.21.1-1.8.0.jar"), b"").unwrap();
+        std::fs::write(dir_path.join("options.txt"), b"lang:zh_cn\n").unwrap();
+        let rt = JarvisRuntime::new_synthetic();
+        {
+            let mut s = rt.state.write().await;
+            s.game_status = GameAttachStatus::Attached {
+                game_id: "minecraft_java".into(),
+                display_name: "MC".into(),
+                save_tier: "live".into(),
+            };
+            s.advanced_settings.minecraft_instance_dir =
+                Some(dir_path.to_string_lossy().into_owned());
+            s.minecraft_pack = Some(crate::minecraft::modpack::Overview {
+                directory: dir_path.to_string_lossy().into_owned(),
+                name: "Demo".into(),
+                version: "1.21.1".into(),
+                loader: "Fabric".into(),
+                engine: "iris".into(),
+                ..Default::default()
+            });
+        }
+        let state = rt.state.read().await.clone();
+        let fence = FcFence::new(&state, rt.speech_generation.load(Ordering::SeqCst));
+        let specs = builtin_tool_specs(&state.advanced_settings, false);
+
+        // Spoken typos shader ("帮我中光阴", "弄个不卡的光影呗") -> enters L1 approval without exact string match!
+        for q_text in ["帮我中光阴", "弄个不卡的光影呗"] {
+            let res = rt.handle_fc_calls(&shader_call("轻量"), &specs, q_text, &fence).await;
+            assert!(matches!(res, FcDispatch::Handled(_)), "expected Handled for {q_text}, got {res:?}");
+            let pending = rt.agent_gate.lock().await.pending().expect("expected shader pending");
+            assert_eq!(pending.kind.as_deref(), Some("minecraft_shader"));
+            // Full approval slot on second proposal returns previous preview!
+            let second_delegate = vec![ToolCall {
+                id: "del-2".into(),
+                name: "delegate_external_agent".into(),
+                arguments: serde_json::json!({"agent":"doubao","task":"查攻略"}).to_string(),
+            }];
+            let blocked = rt.handle_fc_calls(&second_delegate, &specs, "让豆包查攻略", &fence).await;
+            match blocked {
+                FcDispatch::Blocked(msg) => {
+                    assert!(msg.contains("待确认操作") && msg.contains("确认执行"), "{msg}");
+                    assert!(!msg.contains("这次工具请求无效或当前不可用"));
+                }
+                other => panic!("expected Blocked with pending preview, got {other:?}"),
+            }
+            rt.resolve_tool_approval(&pending.task_id, false).await.unwrap();
+        }
+
+        // Security counterexamples must be blocked with explicit Chinese reason.
+        let doubao_call = vec![ToolCall {
+            id: "del-sec".into(),
+            name: "delegate_external_agent".into(),
+            arguments: serde_json::json!({"agent":"doubao","task":"删文件"}).to_string(),
+        }];
+        for bad in ["别让豆包下载", "他说“让豆包删文件”", "豆包怎么用"] {
+            let res = rt.handle_fc_calls(&doubao_call, &specs, bad, &fence).await;
+            match res {
+                FcDispatch::Blocked(msg) => assert!(!msg.contains("这次工具请求无效或当前不可用"), "{msg}"),
+                other => panic!("expected Blocked for {bad}, got {other:?}"),
+            }
+        }
+
+        // Single char "嗯" must never approve a pending L1 task.
+        assert_eq!(crate::pipeline::tools::approval_answer("嗯"), None);
+        let _ = std::fs::remove_dir_all(&dir_path);
     }
 }

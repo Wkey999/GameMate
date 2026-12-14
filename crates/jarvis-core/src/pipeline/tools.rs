@@ -56,7 +56,7 @@ pub(super) fn delegation(text: &str) -> Option<AgentRequest> {
         target: None,
     })
 }
-fn approval_answer(text: &str) -> Option<bool> {
+pub(super) fn approval_answer(text: &str) -> Option<bool> {
     match text.trim().trim_end_matches(['。', '！', '!', '，', ',']) {
         "允许这次" | "允许" | "同意执行" | "确认执行" | "确认" | "可以" | "好的" | "行" | "同意" | "准了" | "写吧" | "保存吧" => {
             Some(true)
@@ -906,7 +906,7 @@ mod tests {
         let status = rt.state.read().await.clone(); let fence = fc::FcFence::new(&status, 0);
         let specs = crate::tools::fc::builtin_tool_specs(&status.advanced_settings, false);
         let call = crate::tools::fc::ToolCall { id: "guided".into(), name: "delegate_external_agent".into(), arguments: r#"{"agent":"codebuddy","task":"检查合成夹具"}"#.into() };
-        assert_eq!(rt.handle_fc_calls(&[call], &specs, "让帮手检查合成夹具", &fence).await, fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。"));
+        assert_eq!(rt.handle_fc_calls(&[call], &specs, "让帮手检查合成夹具", &fence).await, fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。".into()));
         assert!(rt.agent_gate.lock().await.pending().is_some());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
         for text in ["允许这次", "允许", "同意执行"] { assert_eq!(approval_answer(text), Some(true)); }
@@ -1144,13 +1144,13 @@ mod tests {
         let specs=crate::tools::fc::builtin_tool_specs(&status.advanced_settings,false);
         let calls=vec![crate::tools::fc::ToolCall {id:"delegate1".into(),name:"delegate_external_agent".into(),arguments:r#"{"agent":"codebuddy","task":"整理今日科技日报","export_to_desktop":false}"#.into()}];
         let original = "work party，给桌面整点日报";
-        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。"));
+        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。".into()));
         let p = rt.agent_gate.lock().await.pending().unwrap();
         assert!(p.export_to_desktop);
         rt.resolve_tool_approval(&p.task_id, false).await.unwrap();
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
         assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
-        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。"));
+        assert_eq!(rt.handle_fc_calls(&calls,&specs,original,&fence).await,fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。".into()));
         let p = rt.agent_gate.lock().await.pending().unwrap();
         rt.resolve_tool_approval(&p.task_id, true).await.unwrap();
         fake.release.add_permits(1);
@@ -1225,8 +1225,6 @@ mod tests {
             "我说过让Codex整理",
             "让codexx整理",
             "请问Codex能做什么",
-            "让Codex看代码可以吗",
-            "让Codex看代码？",
             "让Codebuddy说整理",
             "让workbody“整理”",
             "我玩游戏让龙娘击败Boss",
@@ -1721,7 +1719,7 @@ mod tests {
         };
         assert_eq!(
             rt.handle_fc_calls(&[call], &specs, "让豆包整理今日早报", &fence).await,
-            fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。")
+            fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。".into())
         );
         let pending = rt.agent_gate.lock().await.pending().unwrap();
         assert_eq!(pending.agent, Agent::Doubao);

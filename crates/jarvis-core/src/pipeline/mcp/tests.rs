@@ -98,7 +98,7 @@ async fn mcp_fc_default_l1_ui_approval_once_and_result_data_isolation() {
     assert_eq!(
         rt.handle_fc_calls(&[call.clone(), call], &specs, "读取测试状态", &fence)
             .await,
-        fc::FcDispatch::Handled("外部工具等待确认，请查看上方确认条。")
+        fc::FcDispatch::Handled("外部工具等待确认，请查看上方确认条。".into())
     );
     assert!(backend.calls.lock().unwrap().is_empty());
     let approval = rt.agent_gate.lock().await.pending().unwrap();
@@ -162,7 +162,7 @@ async fn mcp_fc_trusted_l0_first_legal_only_and_no_model_approval() {
     assert_eq!(
         rt.handle_fc_calls(&[invalid, call, second], &specs, "读取测试状态", &fence)
             .await,
-        fc::FcDispatch::Handled("已提交外部工具请求，结果见系统动态。")
+        fc::FcDispatch::Handled("已提交外部工具请求，结果见系统动态。".into())
     );
     until(|| backend.calls.lock().unwrap().len() == 1).await;
     assert!(rt.agent_gate.lock().await.pending().is_none());
@@ -171,11 +171,11 @@ async fn mcp_fc_trusted_l0_first_legal_only_and_no_model_approval() {
         name: "resolve_tool_approval".into(),
         arguments: r#"{"accept":true}"#.into(),
     };
-    assert_eq!(
+    assert!(matches!(
         rt.handle_fc_calls(&[fake], &specs, "确认执行", &fence)
             .await,
-        fc::FcDispatch::Invalid
-    );
+        fc::FcDispatch::Blocked(_)
+    ));
 }
 #[tokio::test]
 async fn mcp_fc_approval_voice_single_slot_and_natural_prompt_generation() {
@@ -294,22 +294,22 @@ async fn mcp_fc_fence_queue_unexposed_old_connection_and_quoted_report_fail_clos
         assert!(backend.calls.lock().unwrap().is_empty());
     }
     let (rt, backend, fence, specs, call) = fixture(false).await;
-    assert_eq!(
+    assert!(matches!(
         rt.handle_fc_calls(&[call.clone()], &[], "读取测试状态", &fence)
             .await,
-        fc::FcDispatch::Invalid
-    );
-    assert_eq!(
+        fc::FcDispatch::Blocked(_)
+    ));
+    assert!(matches!(
         rt.handle_fc_calls(&[call.clone()], &specs, "他说“读取状态”", &fence)
             .await,
-        fc::FcDispatch::Invalid
-    );
+        fc::FcDispatch::Blocked(_)
+    ));
     rt.mcp.refresh("fixture").await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         rt.handle_fc_calls(&[call], &specs, "读取测试状态", &fence)
             .await,
-        fc::FcDispatch::Invalid
-    );
+        fc::FcDispatch::Blocked(_)
+    ));
     assert!(backend.calls.lock().unwrap().is_empty());
 }
 #[tokio::test]

@@ -869,7 +869,10 @@ mod tests {
             E::final_response_with_total_tokens(4),
         ]]);
         let mut out=r.drive(AgentBuilder::new(model),&specs,&[],Message::user(q),&s,|_|panic!()).await.unwrap().unwrap();
-        assert_eq!(r.rt.handle_fc_calls(&out.tool_calls,&specs,q,&r.fence).await,fc::FcDispatch::Invalid);
+        assert!(matches!(
+            r.rt.handle_fc_calls(&out.tool_calls, &specs, q, &r.fence).await,
+            fc::FcDispatch::Blocked(_)
+        ));
         r.rt.resolve_fc_outcome(&mut out,&specs,q,&r.fence).await;
         assert!(r.rt.agent_gate.lock().await.pending().is_none());
     }

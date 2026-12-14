@@ -100,7 +100,8 @@ impl JarvisRuntime {
                 preview.clone(),
                 now_epoch_ms(),
             ) else {
-                return fc::FcDispatch::Invalid;
+                drop(gate);
+                return fc::FcDispatch::Blocked(self.pending_approval_blocked_msg().await);
             };
             drop(gate);
             self.publish_agent_state().await;
@@ -108,11 +109,11 @@ impl JarvisRuntime {
             self.record_mcp_receipt("MCP 工具审批", text.clone()).await;
             self.queue_agent_notice(text, Some((id, crate::tools::TaskState::PendingApproval)))
                 .await;
-            fc::FcDispatch::Handled("外部工具等待确认，请查看上方确认条。")
+            fc::FcDispatch::Handled("外部工具等待确认，请查看上方确认条。".into())
         } else {
             drop(gate);
             self.launch_mcp_call(candidate, fence.clone());
-            fc::FcDispatch::Handled("已提交外部工具请求，结果见系统动态。")
+            fc::FcDispatch::Handled("已提交外部工具请求，结果见系统动态。".into())
         }
     }
     pub(super) async fn resolve_mcp_approval(
