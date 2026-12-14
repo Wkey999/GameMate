@@ -1738,17 +1738,47 @@ async fn allow_debounced(slot: &Mutex<Option<Instant>>, cooldown_secs: u64) -> b
     ok
 }
 
+fn is_opaque_voice_id(voice: &str) -> bool {
+    let trimmed = voice.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("cosyvoice-") || lower.starts_with("speech-") {
+        return true;
+    }
+    let hex_count = trimmed.bytes().filter(|b| b.is_ascii_hexdigit()).count();
+    trimmed.len() >= 20
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && hex_count >= 12
+}
+
 // Resolve the same persona mapping and voice defaults as playback. Never serialize
 // the request itself: it can contain credentials and provider URLs.
 fn refresh_voice_label(status: &mut SnapshotStatus) {
     let persona = &status.persona_config;
     let api = companion_tts_config(status.advanced_settings.api.clone(), persona);
     let request = make_tts_request_from_config(api, persona.tone.clone(), "", false);
+    let trimmed_voice = request.voice.trim();
     let label = match request.provider.as_str() {
         "local-sapi" | "local-sherpa" => "Windows SAPI 5 · 系统默认声线".into(),
-        crate::audio::bailian::PROVIDER => format!("百炼 · {}", if request.voice.is_empty() {
-            "尚未映射声线"
-        } else { &request.voice }),
+        crate::audio::bailian::PROVIDER => if trimmed_voice.is_empty() {
+            "百炼 · 尚未映射声线".into()
+        } else {
+            "百炼 · CosyVoice Plus".into()
+        },
+        "fish-tts" if is_opaque_voice_id(trimmed_voice) => "Fish Audio · 专属声线".into(),
+        "fish-tts"
+            if (trimmed_voice.is_empty() || trimmed_voice.eq_ignore_ascii_case("auto"))
+                && crate::audio::resolve_master_wav(&persona.tone).is_some() =>
+        {
+            "Fish Audio · 声线就绪".into()
+        }
+        "mimo-tts" if crate::audio::resolve_master_wav(&persona.tone).is_some() => {
+            "小米 MiMo · 预置声线".into()
+        }
         _ => describe_tts_engine(&request.provider, &request.voice, &request.model, &persona.tone),
     };
     status.effective_voice = Some(label);

@@ -671,6 +671,17 @@ pub(super) fn answer(raw: &str, last: Option<&crate::brain::ChatTurn>) -> Option
             "对比",
             "哪个好",
             "换掉",
+            "强不强",
+            "后期",
+            "值不值得",
+            "值得用",
+            "值得练",
+            "强度",
+            "评价",
+            "评测",
+            "口碑",
+            "t度",
+            "排行",
         ],
     ) || gear_scene(q)
         || (!guide_question(q) && !clarifying)

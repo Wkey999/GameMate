@@ -4217,7 +4217,64 @@ async fn voice_summary_uses_the_persona_override_for_playback() {
     refresh_voice_label(&mut status);
     assert!(status.effective_voice.as_ref().unwrap().contains("SAPI"));
     status.advanced_settings.api.character_voice_providers.insert(tone.clone(), crate::protocol::CompanionVoiceProvider::Fish);
-    status.advanced_settings.api.character_voice_overrides.insert(tone, "fixture-voice".into());
+    status.advanced_settings.api.character_voice_overrides.insert(tone.clone(), "fixture-voice".into());
     refresh_voice_label(&mut status);
     assert_eq!(status.effective_voice.as_deref(), Some("Fish Audio(fixture-voice)"));
+    // Opaque Bailian cloned IDs and 32-hex Fish IDs must never leak onto UI companion cards.
+    status.advanced_settings.api.character_voice_overrides.insert(
+        tone.clone(),
+        "7f92f8afb8ec43bf81429cc1c9199cb1".into(),
+    );
+    refresh_voice_label(&mut status);
+    assert_eq!(status.effective_voice.as_deref(), Some("Fish Audio · 专属声线"));
+    status.advanced_settings.api.character_voice_providers.insert(
+        tone.clone(),
+        crate::protocol::CompanionVoiceProvider::Bailian,
+    );
+    status.advanced_settings.api.bailian_voice_ids.insert(
+        tone,
+        "cosyvoice-v3.5-plus-gm75e02acf-39dbe8af8ea1485eb2c3468abc4c2fae".into(),
+    );
+    refresh_voice_label(&mut status);
+    assert_eq!(status.effective_voice.as_deref(), Some("百炼 · CosyVoice Plus"));
+}
+
+#[test]
+fn weapon_evaluation_scene_allows_public_lookup_and_prompt_guides_community_verdict() {
+    assert!(qa::asks_equipment_evaluation("这把武器问你他后期强不强？"));
+    assert!(qa::asks_equipment_evaluation("这件装备值不值得练？"));
+    assert!(!qa::asks_equipment_evaluation("我还剩多少血？"));
+
+    // Looking at a weapon and asking late-game strength must NOT be treated as a private scene.
+    assert!(!qa::is_private_scene_request(
+        true,
+        false,
+        false,
+        "这把武器问你他后期强不强？",
+    ));
+    assert!(!qa::is_private_scene_request(
+        true,
+        false,
+        false,
+        "我这把刀值不值得用？",
+    ));
+    // Private HUD/status questions remain blocked from public search.
+    assert!(qa::is_private_scene_request(true, false, false, "我还剩多少血？"));
+
+    // Local PBZ wiki stub must not short-circuit late-game weapon strength evaluation.
+    assert!(pbz_wiki::answer("别离残钩后期强不强？", None).is_none());
+
+    // Frame and FC prompts explicitly forbid leading with un-upgraded raw panel stats.
+    let pbz_frame = companion::Adapter::PhantomBlade.frame_instruction();
+    assert!(pbz_frame.contains("未强化面板数值"));
+    assert!(pbz_frame.contains("web_search"));
+    let hint = crate::brain::prompt::function_calling_hint(&[crate::tools::fc::ToolSpec {
+        name: "web_search".into(),
+        description: "search".into(),
+        parameters: serde_json::json!({}),
+        source: crate::tools::fc::ToolSource::Builtin,
+        default_approval: crate::tools::ApprovalLevel::L0,
+    }]);
+    assert!(hint.contains("玩家社区评价"));
+    assert!(hint.contains("未强化面板数值"));
 }

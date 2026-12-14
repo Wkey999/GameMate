@@ -183,6 +183,14 @@ function readFirstRunDone(): boolean {
   }
 }
 
+function sanitizeVoiceDisplayLabel(raw: string | null | undefined, fallback: string): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return fallback;
+  if (/cosyvoice-[\w-]+/i.test(trimmed)) return '百炼 · CosyVoice Plus';
+  if (/[0-9a-f]{16,}/i.test(trimmed) || /\.wav\b/i.test(trimmed)) return fallback;
+  return trimmed;
+}
+
 function formatTtsBadgeLabel(provider: string, voice: string, mimoReady: boolean, hasFishOption: boolean, bailianReady: boolean): string {
   if (provider === 'bailian-tts') return bailianReady ? '百炼 · CosyVoice Plus' : '百炼待配置 · Windows 备用';
   if (provider === 'fish-tts') {
@@ -512,8 +520,6 @@ export function ControlDeck({
   const [check, setCheck] = useState('');
   const api = status.advanced_settings.api;
   const tone = status.persona_config.tone;
-  const voice = activeTtsProvider === 'bailian-tts' ? api.bailian_voice_ids?.[tone]
-    : activeCustom?.fish_voice_id ?? effectiveVoiceForBadge;
   const overrides = activeCustom || api.character_voice_providers?.[tone] || activeCharVoiceOverride;
   const tts = status.last_tts_notice ? '查看提示' : activeTtsProvider === 'local-sapi' ? '系统语音'
     : activeTtsProvider === 'edge-tts' ? '需联网'
@@ -995,12 +1001,15 @@ export function ControlDeck({
                         <VStack gap={0}>
                           <Text weight="semibold" color="inherit">{activeCharacter.name}</Text>
                           <Text type="supporting" size="xsm" color="inherit">
-                            {status.effective_voice || formatTtsBadgeLabel(
-                              activeTtsProvider,
-                              activeCustom?.fish_voice_id ?? effectiveVoiceForBadge,
-                              activeMimoReady,
-                              activeFishOptions.some((option) => option.id === effectiveVoiceForBadge),
-                              activeBailianReady,
+                            {sanitizeVoiceDisplayLabel(
+                              status.effective_voice,
+                              formatTtsBadgeLabel(
+                                activeTtsProvider,
+                                activeCustom?.fish_voice_id ?? effectiveVoiceForBadge,
+                                activeMimoReady,
+                                activeFishOptions.some((option) => option.id === effectiveVoiceForBadge),
+                                activeBailianReady,
+                              ),
                             )}
                           </Text>
                         </VStack>
@@ -1332,7 +1341,16 @@ export function ControlDeck({
           {activeTab === 'models' && (
             <ModelsAndVoicePanel target={target} leaveGuard={leaveGuard}
               onPreview={onPreviewVoice ?? onTestDeathTease}
-              voiceSummary={`当前生效 · ${status.effective_voice || [activeTtsProvider, voice || '自动选声'].join(' · ')} · ${overrides ? '搭档专属覆盖' : '全局设置'} · ${tts}`}
+              voiceSummary={`当前生效 · ${sanitizeVoiceDisplayLabel(
+                status.effective_voice,
+                formatTtsBadgeLabel(
+                  activeTtsProvider,
+                  activeCustom?.fish_voice_id ?? effectiveVoiceForBadge,
+                  activeMimoReady,
+                  activeFishOptions.some((option) => option.id === effectiveVoiceForBadge),
+                  activeBailianReady,
+                ),
+              )} · ${overrides ? '搭档专属覆盖' : '全局设置'} · ${tts}`}
               onOpenExtensions={() => setActiveTab('extensions')}
               status={status}
               bailianSetupPersona={bailianSetupPersona}

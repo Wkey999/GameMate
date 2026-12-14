@@ -1441,6 +1441,69 @@ pub(super) fn is_followup_rag_query(question: &str) -> bool {
     FOLLOWUP_CUES.iter().any(|cue| question.contains(cue))
 }
 
+pub(super) fn asks_equipment_evaluation(question: &str) -> bool {
+    let lower = question.to_ascii_lowercase();
+    [
+        "强不强",
+        "强吗",
+        "厉害吗",
+        "好用吗",
+        "好不好用",
+        "值不值得",
+        "值得用",
+        "值得练",
+        "值得养",
+        "值得升",
+        "值得换",
+        "值得做",
+        "后期",
+        "毕业",
+        "强度",
+        "评价",
+        "评测",
+        "口碑",
+        "实用",
+        "性能",
+        "推荐用",
+        "推不推荐",
+        "t度",
+        "排行",
+        "行不行",
+        "能用吗",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+}
+
+pub(super) fn is_private_scene_request(
+    scene_request: bool,
+    build_review: bool,
+    explicit_lookup: bool,
+    question: &str,
+) -> bool {
+    scene_request
+        && !build_review
+        && !explicit_lookup
+        && !asks_equipment_evaluation(question)
+        && ![
+            "怎么打",
+            "什么掉落",
+            "怎么合成",
+            "机制",
+            "弱点",
+            "怎么获取",
+            "在哪里刷",
+            "配队",
+            "怎么获得",
+            "攻略",
+            "怎么配",
+            "怎么刷",
+            "属性加成",
+        ]
+        .iter()
+        .any(|cue| question.contains(cue))
+}
+
 pub(super) fn asks_for_game_guide(question: &str) -> bool {
     [
         "攻略",
@@ -2537,10 +2600,13 @@ impl JarvisRuntime {
             && include_screenshot
             && in_wuthering
             && (cloud_pid.is_none() || build_review.is_some() || frame_changed_upgrade || scene_request || follow.screen);
-        let private_scene = scene_request && build_review.is_none()
-            && !explicit_news_lookup(&cleaned_question)
-            && !["怎么打","什么掉落","怎么合成","机制","弱点","怎么获取","在哪里刷","配队","怎么获得","攻略","怎么配","怎么刷","属性加成"]
-                .iter().any(|cue|cleaned_question.contains(cue));
+        let equipment_eval = asks_equipment_evaluation(&cleaned_question);
+        let private_scene = is_private_scene_request(
+            scene_request,
+            build_review.is_some(),
+            explicit_news_lookup(&cleaned_question),
+            &cleaned_question,
+        );
         let elden_identity = elden && attached_image.is_none()
             && (follow.boss || crate::brain::elden_ring_guide::asks_boss_identity(&cleaned_question));
         let elden_live = elden && !casual_redirect && attached_image.is_none()
@@ -3247,7 +3313,10 @@ impl JarvisRuntime {
                 .any(|item| item.snippet.contains("无法确认冠军"));
         // DeflectDaily 只退出鸣潮上下文，不是全局禁网；普通显式联网照走通用检索。
         let generic_allowed = !declined_lookup
-            && (!attach_screenshot || wuthering_lookup || explicit_lookup || (scene_request && !private_scene && fresh_capture.is_some()))
+            && (!attach_screenshot
+                || wuthering_lookup
+                || explicit_lookup
+                || ((scene_request || equipment_eval) && !private_scene && fresh_capture.is_some()))
             && !matches!(
                 snapshot_before.game_status,
                 GameAttachStatus::PausedForPvp { .. }
@@ -3257,6 +3326,11 @@ impl JarvisRuntime {
                     .advanced_settings
                     .save
                     .live_search_whitelist_enabled);
+        let equipment_eval_lookup = !casual_redirect
+            && !private_scene
+            && !in_wuthering
+            && equipment_eval
+            && (scene_request || (game_context_requested && rag_hits.is_empty()));
         let must_lookup = npc_lookup
             || external_fact
             || news_topic.is_some()
@@ -3265,7 +3339,9 @@ impl JarvisRuntime {
             .as_ref()
             .is_none_or(|request| request.name.is_some())
             && review_result.as_ref().map_or(
-                must_lookup || (no_game && may_need_web_evidence(&cleaned_question)),
+                must_lookup
+                    || equipment_eval_lookup
+                    || (no_game && may_need_web_evidence(&cleaned_question)),
                 |_| review_lookup.is_some(),
             );
         // 缓存命中不吞掉显式查证：只有 10 分钟内真实抓取的结果才可免于重复通用调用。
@@ -3285,6 +3361,7 @@ impl JarvisRuntime {
             && lore_request
                 .as_ref()
                 .is_none_or(|request| request.name.is_some());
+        let mut equipment_lookup_no_verdict = false;
         let general_lookup = if pbz_tip.is_none() && lore_subject_ready && !private_scene && (!scene_request || fresh_capture.is_some())
             && general_lookup_entry_allowed(
                 explicit_lookup,
@@ -3304,7 +3381,10 @@ impl JarvisRuntime {
             let lookup = async {
                 let api = &snapshot_before.advanced_settings.api;
                 let lookup_image = attached_image.as_deref().or_else(|| {
-                    fresh_capture.as_ref().filter(|_| wuthering_lookup || scene_request).map(|cap| cap.bytes.as_slice())
+                    fresh_capture
+                        .as_ref()
+                        .filter(|_| wuthering_lookup || scene_request || equipment_eval_lookup)
+                        .map(|cap| cap.bytes.as_slice())
                 });
                 let image_subject = if review_result.is_none() && let Some(image) = lookup_image
                     && !declined_lookup
@@ -3384,7 +3464,7 @@ impl JarvisRuntime {
                     crate::brain::web_lookup::LookupPurpose::WutheringWaves
                 } else if npc_lookup {
                     crate::brain::web_lookup::LookupPurpose::NpcGuide
-                } else if must_lookup {
+                } else if must_lookup || equipment_eval_lookup {
                     crate::brain::web_lookup::LookupPurpose::Required
                 } else {
                     crate::brain::web_lookup::LookupPurpose::Auto
@@ -3409,6 +3489,15 @@ impl JarvisRuntime {
                 Ok(None) => None,
                 Ok(Some(answer)) => Some(Ok(answer)),
                 Err(error) if must_lookup => Some(Err(error)),
+                Err(
+                    LookupError::NoResults
+                    | LookupError::NoReadablePages
+                    | LookupError::NoEvidence
+                    | LookupError::NoEvidenceForQuery(_),
+                ) if equipment_eval_lookup => {
+                    equipment_lookup_no_verdict = true;
+                    None
+                }
                 Err(_) => None,
             }
         } else {
@@ -3817,6 +3906,14 @@ impl JarvisRuntime {
         }
         if screenshot_bytes.is_some() && (scene_request || follow.screen || adapter.foreground_only()) {
             q_clone.push_str(scene_adapter.frame_instruction());
+        }
+        if equipment_eval && !casual_redirect && !no_game {
+            q_clone.push_str("\n[武器与装备强度评价原则] 玩家问强不强、后期如何或值不值得用时，不要先念当前未强化面板白字数值（面板可升级），直接从玩家社区评价、中后期实用度、核心机制优缺点和值不值得培养给结论。");
+            if equipment_lookup_no_verdict {
+                q_clone.push_str("刚才已联网公开检索但暂未找到明确社区定论，请如实说明已联网查过暂无定论，再基于机制简短判断。");
+            } else if generic_allowed && !private_scene {
+                q_clone.push_str("本地资料若没有该装备的强度评价，且可用 web_search，必须先主动联网查公开玩家社区口碑，不要直接说不知道或百科里没查到。");
+            }
         }
         if elden_identity && screenshot_bytes.is_some() {
             q_clone.push_str("\n这次要识别画面中的Boss。优先读本帧下方血条上方的名字，仅说能确认的名字。看不清就直说，不能用附近怪物或上次的名字代替。");
