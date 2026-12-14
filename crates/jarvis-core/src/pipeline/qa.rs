@@ -1868,6 +1868,10 @@ impl JarvisRuntime {
         }
         if attached_image.is_none() {
             if let UtteranceDecision::Ask(question) = &decision {
+                if perf_check::requested(question) {
+                    self.performance_reply(question, &snapshot_before, initial_speech_gen, input_ended_at).await;
+                    return;
+                }
                 let offer = self.take_companion_offer(question);
                 // Never interpret a quoted reminder body as a delegation or desktop command.
                 if question.contains("提醒我") {
