@@ -57,6 +57,7 @@ pub fn prepare_for_tts(display_text: &str, style: SpokenStyle) -> PreparedSpeech
     text = strip_source_citations(&text);
     text = simplify_windows_paths(&text);
     text = strip_markdown_decorations(&text);
+    text = strip_filename_noise(&text);
     let spoken_text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     PreparedSpeech {
         spoken_text,
@@ -200,6 +201,17 @@ fn strip_markdown_decorations(input: &str) -> String {
     lines.join(" ")
 }
 
+fn strip_filename_noise(input: &str) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static STAMP_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[-_]?\b\d{8,}(?:[-_]\d{4,6})?\b").unwrap());
+    static EXT_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\.(?:md|txt|json|log|exe|zip|jar)(?:\b|$)").unwrap());
+    let no_stamp = STAMP_RE.replace_all(input, "");
+    EXT_RE.replace_all(&no_stamp, "").into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,7 +229,8 @@ mod tests {
         assert!(!prepared.spoken_text.contains("C:\\Users"));
         assert!(prepared.spoken_text.contains("攻略页面"));
         assert!(prepared.spoken_text.contains("桌面文件"));
-        assert!(prepared.spoken_text.contains("notes.txt"));
+        assert!(prepared.spoken_text.contains("notes"));
+        assert!(!prepared.spoken_text.contains(".txt"));
         assert_eq!(prepared.style_instruction, Some("语气明快欣喜、带笑意"));
     }
 
@@ -257,11 +270,31 @@ mod tests {
     fn simplifies_various_windows_paths_and_handles_empty_input() {
         let text = "已导出到 D:\\Games\\Desktop\\summary.md 与 E:/logs/crash-2026.txt";
         let prepared = prepare_for_tts(text, SpokenStyle::GentleReminder);
-        assert_eq!(prepared.spoken_text, "已导出到 桌面文件 与 crash-2026.txt");
+        assert_eq!(prepared.spoken_text, "已导出到 桌面文件 与 crash-2026");
         assert_eq!(prepared.style_instruction, Some("语气温和舒缓、亲切提醒"));
 
         let empty = prepare_for_tts("   \n  ", SpokenStyle::PlayfulTease);
         assert!(empty.spoken_text.is_empty());
         assert_eq!(empty.style_instruction, Some("语气俏皮打趣、轻松自然"));
+    }
+
+    #[test]
+    fn strips_numeric_timestamps_and_extensions_without_touching_versions() {
+        let a = prepare_for_tts(
+            "已保存桌面文件 GameMate-整理-20261214-210147.md",
+            SpokenStyle::Normal,
+        );
+        assert!(!a.spoken_text.contains("20261214"));
+        assert!(!a.spoken_text.contains("210147"));
+        assert!(!a.spoken_text.contains(".md"));
+
+        let b = prepare_for_tts(
+            "已保存 鸣潮DLSS5适配.md，当前版本 2.3.0 支持 DLSS 4.5",
+            SpokenStyle::Normal,
+        );
+        assert!(!b.spoken_text.contains(".md"));
+        assert!(b.spoken_text.contains("鸣潮DLSS5适配"));
+        assert!(b.spoken_text.contains("2.3.0"));
+        assert!(b.spoken_text.contains("DLSS 4.5"));
     }
 }

@@ -695,6 +695,7 @@ struct DesktopPending {
     approval: PendingToolApproval,
     scope: String,
     output: Vec<u8>,
+    title_hint: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub(crate) enum DesktopPluginPendingAction {
@@ -785,17 +786,35 @@ impl ActionGate {
         Ok(id)
     }
     pub(crate) fn invalidate_mcp(&mut self) { self.mcp_pending = None; }
-    pub(crate) fn register_desktop(&mut self, markdown: &str, scope: String, now: u64) -> Result<String, &'static str> {
+    pub(crate) fn register_desktop(
+        &mut self,
+        markdown: &str,
+        title_hint: Option<&str>,
+        scope: String,
+        now: u64,
+    ) -> Result<String, &'static str> {
         self.expire(now);
         if self.pending().is_some() { return Err("agent_approval_pending"); }
         if markdown.trim().is_empty() || markdown.len() > OUTPUT_LIMIT { return Err("desktop_invalid_content"); }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = format!("desktop-save-{now}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let title = derive_desktop_title(title_hint, markdown.as_bytes());
+        let snippet: String = markdown
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let snippet_src = if snippet.is_empty() { markdown.trim() } else { snippet.as_str() };
+        let short_snippet: String = snippet_src.chars().take(40).collect();
+        let ellipsis = if snippet_src.chars().count() > 40 { "…" } else { "" };
+        let preview = format!("保存上一轮回答为《{title}》（不生成新内容）：{short_snippet}{ellipsis}");
         self.desktop_pending = Some(DesktopPending {
             approval: PendingToolApproval { kind: Some("desktop_save".into()), markdown_preview: Some(markdown.into()),
-                export_to_desktop: true, task_preview: "保存已预览的上一轮回答，不生成新内容".into(), target: None,
+                export_to_desktop: true, task_preview: preview, target: None,
                 task_id: id.clone(), agent: Agent::Codebuddy, expires_at_ms: now.saturating_add(120_000) },
             scope, output: markdown.as_bytes().to_vec(),
+            title_hint: title_hint.map(str::to_owned),
         });
         Ok(id)
     }
@@ -803,7 +822,11 @@ impl ActionGate {
         if !self.desktop_pending.as_ref().is_some_and(|p| p.approval.task_id == id) { return Ok(None); }
         let pending = self.desktop_pending.take().unwrap();
         if now >= pending.approval.expires_at_ms || pending.scope != scope { return Err("desktop_approval_expired"); }
-        Ok(accept.then(|| DesktopExport { desktop: self.desktop_dir(), output: pending.output, now }))
+        Ok(accept.then(|| DesktopExport {
+            desktop: self.desktop_dir(),
+            output: pending.output,
+            title_hint: pending.title_hint,
+        }))
     }
     pub(crate) fn register_musicdl(&mut self, query: String, now: u64) -> Result<String, &'static str> {
         self.expire(now);
@@ -1181,7 +1204,7 @@ impl ActionGate {
         Ok(true)
     }
     // The successful event commits once under the gate; filesystem I/O runs after releasing it.
-    pub(crate) fn take_export(&mut self, id: &str, now: u64) -> Option<DesktopExport> {
+    pub(crate) fn take_export(&mut self, id: &str, _now: u64) -> Option<DesktopExport> {
         let desktop = self.desktop_dir();
         let e = self.entries.iter_mut().find(|e| {
             e.task.id == id
@@ -1194,7 +1217,7 @@ impl ActionGate {
         Some(DesktopExport {
             desktop,
             output: e.output.clone(),
-            now,
+            title_hint: Some(e.task.task_preview.clone()),
         })
     }
     pub(crate) fn finish_export(&mut self, id: &str, saved: Result<PathBuf, &'static str>) {
@@ -1208,10 +1231,8 @@ impl ActionGate {
         e.exporting = false;
         match saved {
             Ok(path) => {
-                e.task.summary = Some(format!(
-                    "已保存桌面文件 {}",
-                    path.file_name().unwrap().to_string_lossy()
-                ));
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                e.task.summary = Some(format!("已保存桌面文件《{stem}》"));
                 e.task.output_path = Some(path.to_string_lossy().into_owned());
             }
             Err(error) => {
@@ -1227,7 +1248,7 @@ impl ActionGate {
         }
     }
     /// One-click save of a finished task's own output. Never overwrites and never writes twice.
-    pub(crate) fn take_manual_export(&mut self, id: &str, now: u64) -> Result<DesktopExport, &'static str> {
+    pub(crate) fn take_manual_export(&mut self, id: &str, _now: u64) -> Result<DesktopExport, &'static str> {
         let desktop = self.desktop_dir().ok_or("系统桌面目录不可用")?;
         let e = self
             .entries
@@ -1241,7 +1262,11 @@ impl ActionGate {
         if output.trim().is_empty() {
             return Err("输出为空");
         }
-        Ok(DesktopExport { desktop: Some(desktop), output: output.into_bytes(), now })
+        Ok(DesktopExport {
+            desktop: Some(desktop),
+            output: output.into_bytes(),
+            title_hint: Some(e.task.task_preview.clone()),
+        })
     }
     pub(crate) fn finish_manual_export(&mut self, id: &str, saved: Result<PathBuf, &'static str>) {
         if let Ok(path) = saved
@@ -1277,11 +1302,11 @@ impl ActionGate {
 pub(crate) struct DesktopExport {
     desktop: Option<PathBuf>,
     output: Vec<u8>,
-    now: u64,
+    title_hint: Option<String>,
 }
 impl DesktopExport {
     pub(crate) fn save(self) -> Result<PathBuf, &'static str> {
-        save_markdown(self.desktop.as_deref(), &self.output, self.now)
+        save_markdown(self.desktop.as_deref(), &self.output, self.title_hint.as_deref())
     }
     /// Same non-overwriting write, then the shared link/ADS/desktop validation.
     pub(crate) fn save_checked(self) -> Result<PathBuf, &'static str> {
@@ -1414,59 +1439,114 @@ pub(crate) fn truncate_utf8(text: &str, limit: usize) -> &str {
     }
     &text[..end]
 }
-fn save_markdown(desktop: Option<&Path>, output: &[u8], now: u64) -> Result<PathBuf, &'static str> {
+fn sanitize_desktop_filename(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let capped: String = trimmed.chars().take(24).collect();
+    let final_name = capped.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let upper = final_name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.as_bytes()[3].is_ascii_digit());
+    if reserved || final_name.chars().count() < 2 {
+        String::new()
+    } else {
+        final_name.to_owned()
+    }
+}
+
+pub fn derive_desktop_title(title_hint: Option<&str>, markdown: &[u8]) -> String {
+    let text = String::from_utf8_lossy(markdown);
+    for line in text.lines().take(20) {
+        let t = line.trim();
+        if t.starts_with('#') {
+            let heading = t.trim_start_matches('#').trim();
+            let plain = heading.replace("**", "").replace("__", "").replace('`', "");
+            let cand = sanitize_desktop_filename(plain.trim_matches(|c: char| {
+                matches!(c, '*' | '_' | '「' | '」' | '《' | '》' | '：' | ':' | '。' | '，')
+            }));
+            if cand.chars().count() >= 2 {
+                return cand;
+            }
+        }
+    }
+    if let Some(hint) = title_hint {
+        let mut s = hint.trim().to_owned();
+        loop {
+            let before = s.clone();
+            for prefix in [
+                "请", "帮我", "给我", "麻烦", "整理一份关于", "整理一份", "整理下",
+                "整理一下", "整理", "写一份关于", "写一份", "写一篇", "生成一份",
+                "总结一下", "总结", "查一下", "找一下", "关于",
+            ] {
+                if let Some(rest) = s.trim_start().strip_prefix(prefix) {
+                    s = rest.trim_start().to_owned();
+                }
+            }
+            for suffix in [
+                "的 Markdown 文档", "的markdown文档", "Markdown 文档", "markdown文档",
+                "的文档", "存到桌面", "保存到桌面", "导出到桌面", "放到桌面", "到桌面",
+                "吧", "啊", "呢", "吗",
+            ] {
+                if let Some(rest) = s.trim_end().strip_suffix(suffix) {
+                    s = rest.trim_end().to_owned();
+                }
+            }
+            s = s
+                .trim_matches(|c: char| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            '，' | ',' | '。' | '.' | '！' | '!' | '？' | '?' | ':' | '：' | ';' | '；'
+                        )
+                })
+                .to_owned();
+            if s == before {
+                break;
+            }
+        }
+        let cand = sanitize_desktop_filename(&s);
+        if cand.chars().count() >= 2 {
+            return cand;
+        }
+    }
+    "GameMate-笔记".into()
+}
+
+fn save_markdown(desktop: Option<&Path>, output: &[u8], title_hint: Option<&str>) -> Result<PathBuf, &'static str> {
     use std::io::Write;
     if String::from_utf8_lossy(output).trim().is_empty() {
         return Err("输出为空");
     }
     let desktop = desktop.filter(|p| p.is_dir()).ok_or("系统桌面目录不可用")?;
-    // UTC calendar name, independent of locale and never supplied by an agent.
-    let seconds = now / 1000;
-    let mut days = seconds / 86400;
-    let mut year = 1970u64;
-    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
-    loop {
-        let length = if leap(year) { 366 } else { 365 };
-        if days < length {
-            break;
-        }
-        days -= length;
-        year += 1;
-    }
-    let months = [
-        31,
-        if leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut month = 0;
-    while days >= months[month] {
-        days -= months[month];
-        month += 1;
-    }
-    let stamp = format!(
-        "{year:04}{:02}{:02}-{:02}{:02}{:02}",
-        month + 1,
-        days + 1,
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60
-    );
+    let title = derive_desktop_title(title_hint, output);
     for slot in 1..=99 {
         let suffix = if slot == 1 {
             String::new()
         } else {
             format!("-{slot}")
         };
-        let path = desktop.join(format!("GameMate-整理-{stamp}{suffix}.md"));
+        let path = desktop.join(format!("{title}{suffix}.md"));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

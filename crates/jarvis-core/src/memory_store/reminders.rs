@@ -33,7 +33,7 @@ impl MemoryStore {
         let text = clean.trim();
         if !(1..=80).contains(&text.chars().count())
             || !crate::memory_suggestion::safe_for_quote(text)
-            || !(60_000..=7 * DAY).contains(&due.saturating_sub(now))
+            || !(30_000..=7 * DAY).contains(&due.saturating_sub(now))
         {
             return Err("invalid_reminder");
         }

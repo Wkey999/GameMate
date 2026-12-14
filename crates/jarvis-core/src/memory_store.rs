@@ -397,7 +397,7 @@ mod tests {
         let f = Fixture::new();
         let db = &f.store;
         let start = 1_800_000_000_000;
-        for delta in [59_999, 604_800_001] {
+        for delta in [29_999, 604_800_001] {
             assert!(
                 db.schedule_reminder(7, "喝水", start + delta, start, None)
                     .is_err()

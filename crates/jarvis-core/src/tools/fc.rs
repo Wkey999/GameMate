@@ -69,7 +69,7 @@ pub fn builtin_tool_specs(
     if has_substantive_last_reply {
         add(
             "save_last_reply_to_desktop",
-            "Request approval to save the last substantive reply as desktop Markdown.",
+            "ONLY call when the user explicitly asks to save the existing previous reply verbatim as-is (e.g. '把刚才这段回答存桌面'). NEVER call when the user asks to organize, research, write, or generate a new structured document/report — use delegate_external_agent with export_to_desktop=true instead.",
             json!({}),
             json!([]),
             ApprovalLevel::L1,

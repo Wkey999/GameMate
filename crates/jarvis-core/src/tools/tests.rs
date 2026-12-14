@@ -984,35 +984,36 @@ fn desktop_export_l1_exact_bytes_collision_errors_and_duplicate_completion() {
             task.summary
                 .as_ref()
                 .unwrap()
-                .contains(Path::new(path).file_name().unwrap().to_str().unwrap())
+                .contains(Path::new(path).file_stem().unwrap().to_str().unwrap())
         );
     }
     assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), Agent::ALL.len());
     assert_eq!(
-        std::fs::read(desktop.join("GameMate-整理-19700101-000000.md")).unwrap(),
+        std::fs::read(desktop.join("离线早报.md")).unwrap(),
         output.as_bytes()
     );
-    assert!(desktop.join("GameMate-整理-19700101-000000-4.md").exists());
-    assert_eq!(save_markdown(Some(&desktop), b" \r\n", 0), Err("输出为空"));
+    assert!(desktop.join("离线早报-4.md").exists());
+    assert_eq!(save_markdown(Some(&desktop), b" \r\n", None), Err("输出为空"));
     assert_eq!(
-        save_markdown(None, b"content", 0),
+        save_markdown(None, b"content", None),
         Err("系统桌面目录不可用")
     );
     let blocker = desktop.join("file-not-directory");
     std::fs::write(&blocker, b"keep").unwrap();
     assert_eq!(
-        save_markdown(Some(&blocker), b"content", 0),
+        save_markdown(Some(&blocker), b"content", None),
         Err("系统桌面目录不可用")
     );
-    for slot in 5..=99 {
+    std::fs::write(desktop.join("GameMate-笔记.md"), b"keep").unwrap();
+    for slot in 2..=99 {
         std::fs::write(
-            desktop.join(format!("GameMate-整理-19700101-000000-{slot}.md")),
+            desktop.join(format!("GameMate-笔记-{slot}.md")),
             b"keep",
         )
         .unwrap();
     }
     assert_eq!(
-        save_markdown(Some(&desktop), b"new", 0),
+        save_markdown(Some(&desktop), b"new", None),
         Err("同一时间的文件名已用完")
     );
     std::fs::remove_dir_all(desktop).unwrap();
@@ -1142,7 +1143,7 @@ fn deferred_export_releases_gate_and_never_announces_before_disk_commit() {
     assert_eq!(std::fs::read(&path).unwrap(), bounded_utf8(&raw).as_bytes());
     assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 1);
     let (notice, notice_path) = gate.take_announcement_with_path().unwrap();
-    assert!(notice.contains(Path::new(&path).file_name().unwrap().to_str().unwrap()));
+    assert!(notice.contains(Path::new(&path).file_stem().unwrap().to_str().unwrap()));
     assert_eq!(notice_path.as_deref(), Some(path.as_str()));
     assert!(gate.take_announcement().is_none());
     std::fs::remove_dir_all(desktop).unwrap();
@@ -1189,11 +1190,15 @@ fn document_delivery_intent_and_manual_export_safety() {
     );
     let now = 5_000;
     // Pre-create the first candidate name to prove create_new(true) picks a fresh suffix without overwriting.
-    let existing = desktop.join("GameMate-整理-19700101-0000.md");
+    let existing = desktop.join("NBA Morning Brief.md");
     std::fs::write(&existing, b"keep-existing").unwrap();
     let job = gate.take_manual_export(&id, now).unwrap();
     let path = job.save_checked().unwrap();
     assert_ne!(path, existing);
+    assert_eq!(
+        path.file_name().unwrap().to_str().unwrap(),
+        "NBA Morning Brief-2.md"
+    );
     assert_eq!(std::fs::read(&existing).unwrap(), b"keep-existing");
     assert_eq!(std::fs::read(&path).unwrap(), b"# NBA Morning Brief");
     gate.finish_manual_export(&id, Ok(path.clone()));
@@ -1404,4 +1409,25 @@ fn custom_cli_l1_frozen_invocation_and_no_shell() {
         cfg.custom_agents[0].executable=path.display().to_string();
         assert!(cfg.validate().is_err());
     }
+}
+
+#[test]
+fn derive_desktop_title_extracts_headings_hints_and_sanitizes() {
+    assert_eq!(
+        derive_desktop_title(None, "# DLSS 5 与鸣潮适配方案\n\nbody".as_bytes()),
+        "DLSS 5 与鸣潮适配方案"
+    );
+    assert_eq!(
+        derive_desktop_title(
+            Some("帮我整理一份关于鸣潮 DLSS 5 适配情况的 Markdown 文档"),
+            b"no heading body"
+        ),
+        "鸣潮 DLSS 5 适配情况"
+    );
+    assert_eq!(
+        derive_desktop_title(Some("A/B:C*D?"), b"plain"),
+        "A B C D"
+    );
+    assert_eq!(derive_desktop_title(Some("CON"), b"plain"), "GameMate-笔记");
+    assert_eq!(derive_desktop_title(None, b"x"), "GameMate-笔记");
 }

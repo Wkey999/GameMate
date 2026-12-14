@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 const NAME: &str = "schedule_companion_reminder";
 const INVALID: &str =
-    "没有设置提醒。请指定未来1分钟到7天内的本地时间和80字内的事项，不要包含敏感信息。";
+    "没有设置提醒。请指定未来30秒到7天内的本地时间和80字内的事项，不要包含敏感信息。";
 const FAILED: &str = "这次没有确认提醒，请在记忆设置里查看。";
 
 fn parse(q: &str, now: NaiveDateTime) -> Option<Value> {
@@ -25,8 +25,31 @@ fn parse(q: &str, now: NaiveDateTime) -> Option<Value> {
     let (when, text) = q.split_once("提醒我")?;
     let when = when.trim_end_matches(['，', ',', ' ']);
     let text: String = text.trim().chars().filter(|c| !c.is_control()).collect();
+    if when.trim() == "半分钟后" {
+        return Some(json!({"text":text,"delay_seconds":30}));
+    }
+    if let Some(seconds) = when
+        .strip_suffix("秒钟后")
+        .or_else(|| when.strip_suffix("秒后"))
+        .and_then(|n| match n.trim() {
+            "十" => Some(10),
+            "十五" => Some(15),
+            "二十" => Some(20),
+            "三十" => Some(30),
+            "四十" => Some(40),
+            "四十五" => Some(45),
+            "五十" => Some(50),
+            "六十" => Some(60),
+            "九十" => Some(90),
+            n => n.parse::<i64>().ok(),
+        })
+    {
+        return Some(json!({"text":text,"delay_seconds":seconds}));
+    }
     if let Some(minutes) = when.strip_suffix("分钟后").and_then(|n| match n.trim() {
         "一" => Some(1),
+        "两" | "二" => Some(2),
+        "三" => Some(3),
         "五" => Some(5),
         "十" => Some(10),
         "十五" => Some(15),
@@ -55,16 +78,21 @@ fn parse(q: &str, now: NaiveDateTime) -> Option<Value> {
 }
 
 fn due(args: &Value, now: i64) -> Option<i64> {
-    let ms = match (args.get("delay_minutes"), args.get("target_local_time")) {
-        (Some(v), None) => now.checked_add(v.as_i64()?.checked_mul(60_000)?)?,
-        (None, Some(v)) => NaiveDateTime::parse_from_str(v.as_str()?, "%Y-%m-%d %H:%M")
+    let ms = match (
+        args.get("delay_seconds"),
+        args.get("delay_minutes"),
+        args.get("target_local_time"),
+    ) {
+        (Some(v), None, None) => now.checked_add(v.as_i64()?.checked_mul(1_000)?)?,
+        (None, Some(v), None) => now.checked_add(v.as_i64()?.checked_mul(60_000)?)?,
+        (None, None, Some(v)) => NaiveDateTime::parse_from_str(v.as_str()?, "%Y-%m-%d %H:%M")
             .ok()?
             .and_local_timezone(Local)
             .single()?
             .timestamp_millis(),
         _ => return None,
     };
-    (60_000..=604_800_000)
+    (30_000..=604_800_000)
         .contains(&ms.checked_sub(now)?)
         .then_some(ms)
 }
@@ -129,9 +157,10 @@ impl JarvisRuntime {
         let mut set = ToolSet::default();
         let schema = json!({"type":"object","required":["text"],"properties":{
           "text":{"type":"string","minLength":1,"maxLength":80},
+          "delay_seconds":{"type":"integer","minimum":30,"maximum":604800},
           "delay_minutes":{"type":"integer","minimum":1,"maximum":10080},
           "target_local_time":{"type":"string","description":"YYYY-MM-DD HH:MM 本地时间"}},
-          "oneOf":[{"required":["delay_minutes"]},{"required":["target_local_time"]}],"additionalProperties":false});
+          "oneOf":[{"required":["delay_seconds"]},{"required":["delay_minutes"]},{"required":["target_local_time"]}],"additionalProperties":false});
         set.add_dynamic_tool(DynamicTool::new(
             ToolName::new(NAME).expect("static tool name"),
             "仅按本轮用户明确请求设置一次本地提醒。",
@@ -161,11 +190,21 @@ impl JarvisRuntime {
                 .as_i64()
                 .and_then(|t| Local.timestamp_millis_opt(t).single())
             {
-                Some(at) => format!(
-                    "好，{}提醒你：{}。",
-                    at.format("%m月%d日%H点%M分"),
-                    args["text"].as_str()?
-                ),
+                Some(at) => {
+                    let text = args["text"].as_str()?;
+                    if let Some(sec) = args.get("delay_seconds").and_then(Value::as_i64) {
+                        if sec < 60 {
+                            format!(
+                                "好，{sec}秒后（{}）提醒你：{text}。",
+                                at.format("%H点%M分%S秒")
+                            )
+                        } else {
+                            format!("好，{}提醒你：{text}。", at.format("%m月%d日%H点%M分%S秒"))
+                        }
+                    } else {
+                        format!("好，{}提醒你：{text}。", at.format("%m月%d日%H点%M分"))
+                    }
+                }
                 None => match value["Err"].as_str() {
                     Some("invalid_reminder") => INVALID,
                     Some("reminders_full") => "已有30条待提醒事项，请先取消一条。",
@@ -672,5 +711,35 @@ mod tests {
             1
         );
         assert!(rt.memory_store.reminders(now).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn thirty_second_floor_accepts_30s_and_half_minute_and_rejects_under_30s() {
+        let rt = fixture().await;
+        let state = rt.state.read().await.clone();
+        let fence = fc::FcFence::new(&state, 0);
+        let now_dt = at();
+        let now_ms = now_dt.timestamp_millis();
+
+        assert!(rt.memory_store.schedule_reminder(0, "太短", now_ms + 29_000, now_ms, None).is_err());
+        assert!(rt.memory_store.schedule_reminder(0, "刚好30秒", now_ms + 30_000, now_ms, None).is_ok());
+
+        let r1 = rt
+            .reminder_request("30秒后提醒我看一眼电脑", &fence, now_dt)
+            .await
+            .unwrap();
+        assert!(r1.contains("30秒后") && r1.contains("看一眼电脑"), "{r1}");
+
+        let r2 = rt
+            .reminder_request("半分钟后提醒我喝水", &fence, now_dt)
+            .await
+            .unwrap();
+        assert!(r2.contains("30秒后") && r2.contains("喝水"), "{r2}");
+
+        let r3 = rt
+            .reminder_request("10秒后提醒我喝水", &fence, now_dt)
+            .await
+            .unwrap();
+        assert!(r3.contains("30秒到7天"), "{r3}");
     }
 }

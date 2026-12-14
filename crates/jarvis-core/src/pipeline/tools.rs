@@ -399,22 +399,30 @@ impl JarvisRuntime {
             match job {
                 Ok(Some(job)) => {
                     let saved = tokio::task::spawn_blocking(move || job.save()).await;
-                    let reply = match saved {
+                    let (reply, spoken) = match saved {
                         Ok(Ok(path)) => {
+                            let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                            let title_stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                             self.agent_gate.lock().await.register_saved_desktop(id, path.clone());
                             self.insert_system_activity(&mut *self.state.write().await, SystemActivityItem {
                                 id: format!("{id}-saved"), timestamp_ms: now_epoch_ms(), kind: SystemActivityKind::Desktop,
-                                summary: format!("已保存桌面 Markdown：{}", path.file_name().unwrap_or_default().to_string_lossy()),
+                                summary: format!("已保存桌面 Markdown：{file_name}"),
                                 detail: None, action_hint: None, task_id: Some(id.into()), output_path: Some(path.to_string_lossy().into_owned()),
                             });
-                            format!("已保存桌面 Markdown：{}\n{}", path.file_name().unwrap().to_string_lossy(), path.display())
+                            (
+                                format!("已保存桌面 Markdown：{file_name}\n{}", path.display()),
+                                format!("已保存桌面 Markdown，标题是《{title_stem}》"),
+                            )
                         },
-                        _ => "桌面 Markdown 保存失败，请检查桌面目录及写入权限。".into(),
+                        _ => {
+                            let msg = "桌面 Markdown 保存失败，请检查桌面目录及写入权限。".to_string();
+                            (msg.clone(), msg)
+                        }
                     };
                     if self.agent_gate.lock().await.saved_output_path(id).is_none() {
-                        self.record_desktop_reply("保存已有回答结果", reply.clone()).await;
+                        self.record_desktop_reply("保存已有回答结果", reply).await;
                     }
-                    self.queue_desktop_notice(reply, None);
+                    self.queue_desktop_notice(spoken, None);
                 }
                 Err(_) => {
                     let reply = "这项审批已过期或话题已切换，请重新请求保存。";
@@ -663,7 +671,9 @@ impl JarvisRuntime {
         self.push_system_activity(SystemActivityKind::Agent, answer.lines().next().unwrap_or_default().into(), Some(answer), None).await;
     }
     pub(super) async fn record_desktop_reply(&self, _question: &str, answer: String) {
-        self.push_system_activity(SystemActivityKind::Desktop, answer.lines().next().unwrap_or_default().into(), Some(answer), None).await;
+        let first = answer.lines().next().unwrap_or_default().trim().to_owned();
+        let detail = if answer.trim() != first { Some(answer) } else { None };
+        self.push_system_activity(SystemActivityKind::Desktop, first, detail, None).await;
     }
     pub(super) async fn queue_agent_notice(&self, text: String, owner: Option<(String, TaskState)>) {
         // Acknowledgements also obey PvP/combat/audio ownership. Never take over current QA.

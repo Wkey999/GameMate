@@ -56,7 +56,7 @@ impl JarvisRuntime {
             }
             let state = self.state.read().await;
             if fence.is_some_and(|f| !self.fc_state_valid(&state,f)) { return None; }
-            let result = gate.register_desktop(&record.answer, scope, now_epoch_ms());
+            let result = gate.register_desktop(&record.answer, Some(record.question.as_str()), scope, now_epoch_ms());
             drop(state);
             match result {
                 Ok(id) => {
