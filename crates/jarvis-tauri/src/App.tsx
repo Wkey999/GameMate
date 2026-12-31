@@ -7,7 +7,9 @@ import { PreFlight } from './components/PreFlight';
 import {
   DEFAULT_SUBTITLE_STYLE,
   dispatchCoreCommand,
+  hasNativeWindowShell,
   hideWindowToTray,
+  isCoreRuntimeConnected,
   loadSubtitleStyle,
   notifyPreparationReportChanged,
   openEldenRingModPackage,
@@ -38,6 +40,7 @@ import {
 } from './services/coreBridge';
 import type {
   AdvancedSettings,
+  AnnouncerCommand,
   AudioConfig,
   CoreCommand,
   CoreEvent,
@@ -45,12 +48,14 @@ import type {
   PersonaTone,
   SnapshotStatus,
 } from './types/protocol';
+import { ANNOUNCER_ERROR_MESSAGES, acceptAnnouncerState } from './types/announcer';
 import { useAppearance } from './theme/ThemeProvider';
 import { isTauri, revealMainWindow } from './theme/native';
 
 const SUBTITLE_OPT_IN_KEY = 'gamemate_subtitle_opt_in';
 
 const CORE_ERROR_MESSAGES = new Map([
+  ...ANNOUNCER_ERROR_MESSAGES,
   ['agents_disabled', '外部 Agent 联动已关闭。'],
   ['agent_not_found', '未找到可用的本机 Agent 入口，请重新检测。'],
   ['agent_pwsh_missing', '工具只有 PowerShell 入口，但未找到 pwsh.exe 或 powershell.exe。'],
@@ -86,11 +91,18 @@ const CORE_ERROR_MESSAGES = new Map([
 const CONVERSATION_WRITE_NOTICE = '暂时无法写入本地对话记录。后续回复时会自动重试。';
 
 function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): SnapshotStatus {
+  if (prev?.continuity && fresh.continuity && prev.continuity.revision > fresh.continuity.revision) {
+    fresh = { ...fresh, game_status: prev.game_status, continuity: prev.continuity };
+  }
   fresh = { ...fresh, system_activities: mergeSystemActivities(fresh.system_activities, prev?.system_activities) };
   if (prev && (fresh.mcp_revision ?? 0) < (prev.mcp_revision ?? 0)) fresh = { ...fresh, mcp_revision: prev.mcp_revision, mcp_statuses: prev.mcp_statuses };
   if (prev && (fresh.agent_revision ?? 0) < (prev.agent_revision ?? 0)) {
     fresh = { ...fresh, agent_revision: prev.agent_revision, agent_tasks: prev.agent_tasks,
       pending_tool_approval: prev.pending_tool_approval, agent_detections: prev.agent_detections };
+  }
+  const nextAnnouncer = acceptAnnouncerState(prev?.announcer, fresh.announcer);
+  if (nextAnnouncer !== fresh.announcer) {
+    fresh = { ...fresh, announcer: nextAnnouncer };
   }
   if (!prev || fresh.conversation_revision >= prev.conversation_revision) return fresh;
   return {
@@ -105,6 +117,10 @@ function acceptSnapshot(prev: SnapshotStatus | null, fresh: SnapshotStatus): Sna
 
 function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
   switch (ev.event) {
+    case 'announcer_state_changed': {
+      const nextAnnouncer = acceptAnnouncerState(prev.announcer, ev.payload);
+      return nextAnnouncer === prev.announcer ? prev : { ...prev, announcer: nextAnnouncer };
+    }
     case 'system_activity_added':
       return { ...prev, system_activities: mergeSystemActivities([ev.payload], prev.system_activities) };
     case 'minecraft_pack_changed':
@@ -140,10 +156,16 @@ function applyCoreEvent(prev: SnapshotStatus, ev: CoreEvent): SnapshotStatus {
         ...prev,
         advanced_settings: { ...prev.advanced_settings, player_preferences: ev.payload },
       };
+    case 'dice_dismissed': return prev.dice?.at === ev.payload ? {...prev, dice:null} : prev;
+    case 'dice_auto_changed': return {...prev,dice_auto:ev.payload};
+    case 'dice_changed': return {...prev,dice:ev.payload};
+    case 'continuity_notice': return prev;
+    case 'continuity_changed':
+      return { ...prev, continuity: ev.payload };
     case 'game_state_changed':
       return {
         ...prev,
-        game_status: ev.payload,
+        game_status: ev.payload, continuity: null, dice:null,
         ...(typeof ev.payload === 'object' && ev.payload !== null && 'attached' in ev.payload
           ? { last_launcher_notice: null }
           : {}),
@@ -207,6 +229,12 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [sessionPending, setSessionPending] = useState(false);
+  const [receipt, setReceipt] = useState<{game_id:string; text:string} | null>(null);
+  useEffect(() => {
+    if (!receipt) return;
+    const timer = window.setTimeout(() => setReceipt(null), 15000);
+    return () => window.clearTimeout(timer);
+  }, [receipt]);
   const [trayNotice, setTrayNotice] = useState<string | null>(null);
   const [subtitleEnabled, setSubtitleEnabled] = useState<boolean>(() => {
     try {
@@ -294,7 +322,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
   useEffect(() => {
     let active = true;
     void dispatchCoreCommand({ cmd: 'get_snapshot_status' }).then(
-      (fresh) => { if (active) setStatus(fresh); },
+      (fresh) => { if (active) setStatus((prev) => acceptSnapshot(prev, fresh)); },
       () => { if (active) setStartupFailed(true); },
     );
     return () => { active = false; };
@@ -314,6 +342,8 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
         setCommandError((previous) => previous === CONVERSATION_WRITE_NOTICE ? null : previous);
         return;
       }
+      if (ev.event === 'continuity_notice') { setReceipt(ev.payload); return; }
+      if (ev.event === 'game_state_changed' || ev.event === 'continuity_changed') setReceipt(null);
       if (ev.event === 'save_synced') {
         void dispatchCoreCommand({ cmd: 'get_snapshot_status' }).then(
           (fresh) => { if (active) setStatus((prev) => acceptSnapshot(prev, fresh)); },
@@ -337,7 +367,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
   }, []);
 
   useEffect(() => {
-    if (isPreparationReport || !isTauri()) return;
+    if (isPreparationReport || !isCoreRuntimeConnected()) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void subscribePreparationReportChanged(() => {
@@ -382,7 +412,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       // Keep reply and topic changes ordered by the desktop event stream.
       const updatesThroughEvents = command.cmd === 'ask_text_question'
         || command.cmd === 'clear_conversation' || command.cmd === 'open_conversation_archive';
-      if (!isTauri() || !updatesThroughEvents) setStatus((prev) => acceptSnapshot(prev, snapshot));
+      if (!isCoreRuntimeConnected() || !updatesThroughEvents) setStatus((prev) => acceptSnapshot(prev, snapshot));
       if (isPreparationReport) void notifyPreparationReportChanged().catch(() => {});
       return true;
     } catch (error) {
@@ -390,6 +420,12 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
       setCommandError(detail ?? failureMessage);
       return false;
     }
+  }
+
+  async function handleAnnouncerCommand(command: AnnouncerCommand): Promise<SnapshotStatus> {
+    const snapshot = await dispatchCoreCommand(command);
+    setStatus((prev) => acceptSnapshot(prev, snapshot));
+    return snapshot;
   }
 
   async function handleToggleSession() {
@@ -606,6 +642,10 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
   }
 
   async function handleHideToTray() {
+    if (!hasNativeWindowShell()) {
+      setTrayNotice('小黑盒客户端内请直接最小化或关闭小程序窗口。');
+      return;
+    }
     const hidden = await hideWindowToTray();
     if (!hidden) {
       if (isTauri()) setCommandError('无法收起到系统托盘，请重试。');
@@ -695,7 +735,7 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
         <PreFlight
           {...preparationActions}
           status={status}
-          isDesktop={isTauri()}
+          isDesktop={isCoreRuntimeConnected()}
           onUseFreeVoice={() => handleSaveSettings({
             ...status.advanced_settings,
             api: { ...status.advanced_settings.api, tts_provider: 'local-sapi', tts_voice: 'auto' },
@@ -716,12 +756,13 @@ export default function App({ isPreparationReport = false }: { isPreparationRepo
     <ControlDeck
       onMediaCommand={(cmd) => runCoreCommand(cmd, '音乐播控操作失败，请重试。')}
       onAgentCommand={(cmd) => runCoreCommand(cmd, '外部 Agent 操作失败，请重试。')}
+      onAnnouncerCommand={handleAnnouncerCommand}
       onMcpCommand={(cmd) => runCoreCommand(cmd, 'MCP 操作失败，请检查配置后重试。')}
       status={status}
-      trayNotice={trayNotice}
+      trayNotice={receipt && receipt.game_id === (typeof status.game_status === 'object' && 'attached' in status.game_status ? status.game_status.attached.game_id : '') ? receipt.text : trayNotice}
       commandError={commandError}
       onDismissCommandError={() => setCommandError(null)}
-      isBrowserPreview={!isTauri()}
+      isBrowserPreview={!isCoreRuntimeConnected()}
       sessionPending={sessionPending}
       subtitleEnabled={subtitleEnabled}
       lyricsEnabled={lyricsEnabled}

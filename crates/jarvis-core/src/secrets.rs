@@ -19,11 +19,18 @@ pub struct PersistedConfig {
     pub advanced_settings: AdvancedSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mcp_auth_dpapi: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    announcer_webhook_token_dpapi: Option<Vec<u8>>,
     #[serde(default)]
     legacy_asr_endpoint: Option<String>,
     #[serde(default)]
     legacy_openai_tts_endpoint: Option<String>,
+    /// 全通道播报官配置（全字段默认，旧档可直接加载）。
+    #[serde(default)]
+    pub announcer: crate::protocol::AnnouncerConfig,
 }
+
+static CONFIG_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn app_config_dir() -> Result<PathBuf, String> {
     #[cfg(test)]
@@ -145,7 +152,68 @@ fn read_config_at(path: &Path) -> PersistedConfig {
         .and_then(|plain| serde_json::from_slice::<crate::tools::mcp::McpConfig>(&plain).ok()) {
         cfg.advanced_settings.mcp = cfg.advanced_settings.mcp.preserving_auth(&secret);
     }
+    if let Some(token) = cfg.announcer_webhook_token_dpapi.as_ref()
+        .and_then(|cipher| dpapi_decrypt_bytes(cipher).ok())
+        .and_then(|plain| String::from_utf8(plain).ok()) {
+        cfg.announcer.webhook_token = token;
+    }
+    cfg.announcer.ensure_default_sources();
     cfg
+}
+
+/// 严格读取配置文件用于写前读改写：文件损坏或密文无法解密时直接报错，绝不静默用默认值覆盖原档。
+fn read_config_strict_at(path: &Path) -> Result<PersistedConfig, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(PersistedConfig::default()),
+        Err(e) => return Err(format!("read config.json failed: {e}")),
+    };
+    let mut cfg: PersistedConfig =
+        serde_json::from_str(&raw).map_err(|e| format!("parse config.json failed: {e}"))?;
+    if let Some(cipher) = cfg.mcp_auth_dpapi.as_ref() {
+        let plain = dpapi_decrypt_bytes(cipher).map_err(|_| "mcp_auth_read_failed".to_string())?;
+        let secret: crate::tools::mcp::McpConfig =
+            serde_json::from_slice(&plain).map_err(|_| "mcp_auth_read_failed".to_string())?;
+        cfg.advanced_settings.mcp = cfg.advanced_settings.mcp.preserving_auth(&secret);
+    }
+    if let Some(cipher) = cfg.announcer_webhook_token_dpapi.as_ref() {
+        let plain =
+            dpapi_decrypt_bytes(cipher).map_err(|_| "announcer_token_read_failed".to_string())?;
+        let token =
+            String::from_utf8(plain).map_err(|_| "announcer_token_read_failed".to_string())?;
+        cfg.announcer.webhook_token = token;
+    }
+    cfg.announcer.ensure_default_sources();
+    Ok(cfg)
+}
+
+/// 统一脱敏 + DPAPI 加密后原子落盘：MCP 凭据与播报官 webhook_token 均严禁以明文写入 config.json。
+fn write_persisted_config_at(path: &Path, mut payload: PersistedConfig) -> Result<(), String> {
+    payload.advanced_settings.mcp.validate().map_err(str::to_owned)?;
+    payload.mcp_auth_dpapi = if payload.advanced_settings.mcp.sensitive_values().is_empty() {
+        None
+    } else {
+        let plain =
+            serde_json::to_vec(&payload.advanced_settings.mcp).map_err(|_| "mcp_auth_encode_failed")?;
+        Some(dpapi_encrypt_bytes(&plain).map_err(|_| "mcp_auth_write_failed")?)
+    };
+    payload.advanced_settings.mcp = payload.advanced_settings.mcp.redacted();
+
+    payload.announcer.validate().map_err(str::to_owned)?;
+    let webhook_token = payload.announcer.webhook_token.trim().to_string();
+    payload.announcer.webhook_token.clear();
+    payload.announcer_webhook_token_dpapi = if webhook_token.is_empty() {
+        None
+    } else {
+        Some(
+            dpapi_encrypt_bytes(webhook_token.as_bytes())
+                .map_err(|_| "announcer_token_write_failed")?,
+        )
+    };
+
+    let json =
+        serde_json::to_string_pretty(&payload).map_err(|e| format!("serialize config failed: {e}"))?;
+    replace_file(path, json.as_bytes()).map_err(|e| format!("write config.json failed: {e}"))
 }
 
 fn legacy_asr_endpoint(config: &PersistedConfig) -> &str {
@@ -190,38 +258,54 @@ pub fn load_persisted_state() -> PersistedConfig {
 mod settings_commit;
 pub(crate) use settings_commit::commit_settings;
 
+fn save_config_at(
+    path: &Path,
+    audio: &AudioConfig,
+    persona: &PersonaConfig,
+    advanced: &AdvancedSettings,
+) -> Result<(), String> {
+    let _guard = CONFIG_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sanitized_advanced = advanced.clone();
+    sanitized_advanced.api.migrate_deprecated_cosyvoice2_tts();
+    refresh_api_key_status(&mut sanitized_advanced.api);
+
+    let previous = read_config_strict_at(path)?;
+    sanitized_advanced.mcp = sanitized_advanced.mcp.preserving_auth(&previous.advanced_settings.mcp);
+    let payload = PersistedConfig {
+        audio_config: audio.clone(),
+        persona_config: persona.clone(),
+        advanced_settings: sanitized_advanced,
+        mcp_auth_dpapi: None,
+        announcer_webhook_token_dpapi: None,
+        legacy_asr_endpoint: Some(legacy_asr_endpoint(&previous).to_string()),
+        legacy_openai_tts_endpoint: Some(legacy_openai_tts_endpoint(&previous).unwrap_or("").to_string()),
+        announcer: previous.announcer,
+    };
+    write_persisted_config_at(path, payload)
+}
+
 pub fn save_config(
     audio: &AudioConfig,
     persona: &PersonaConfig,
     advanced: &AdvancedSettings,
 ) -> Result<(), String> {
-    let mut sanitized_advanced = advanced.clone();
-    sanitized_advanced.api.migrate_deprecated_cosyvoice2_tts();
-    refresh_api_key_status(&mut sanitized_advanced.api);
+    save_config_at(&config_file_path()?, audio, persona, advanced)
+}
 
-    let previous = read_config();
-    if previous.mcp_auth_dpapi.as_ref().is_some_and(|cipher| dpapi_decrypt_bytes(cipher).is_err()) {
-        return Err("mcp_auth_read_failed".into());
-    }
-    sanitized_advanced.mcp = sanitized_advanced.mcp.preserving_auth(&previous.advanced_settings.mcp);
-    sanitized_advanced.mcp.validate().map_err(str::to_owned)?;
-    let mcp_auth_dpapi = if sanitized_advanced.mcp.sensitive_values().is_empty() { None } else {
-        let plain = serde_json::to_vec(&sanitized_advanced.mcp).map_err(|_| "mcp_auth_encode_failed")?;
-        Some(dpapi_encrypt_bytes(&plain).map_err(|_| "mcp_auth_write_failed")?)
-    };
-    sanitized_advanced.mcp = sanitized_advanced.mcp.redacted();
-    let payload = PersistedConfig {
-        audio_config: audio.clone(),
-        persona_config: persona.clone(),
-        advanced_settings: sanitized_advanced,
-        mcp_auth_dpapi,
-        legacy_asr_endpoint: Some(legacy_asr_endpoint(&previous).to_string()),
-        legacy_openai_tts_endpoint: Some(legacy_openai_tts_endpoint(&previous).unwrap_or("").to_string()),
-    };
+fn save_announcer_config_at(
+    path: &Path,
+    cfg: &crate::protocol::AnnouncerConfig,
+) -> Result<(), String> {
+    cfg.validate().map_err(str::to_owned)?;
+    let _guard = CONFIG_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut payload = read_config_strict_at(path)?;
+    payload.announcer = cfg.clone();
+    write_persisted_config_at(path, payload)
+}
 
-    let json = serde_json::to_string_pretty(&payload).map_err(|e| format!("serialize config failed: {e}"))?;
-    replace_file(&config_file_path()?, json.as_bytes()).map_err(|e| format!("write config.json failed: {e}"))?;
-    Ok(())
+/// 原子保存播报官配置到主配置档（保留其余字段与 MCP 密文；坏档报错拒写，零明文落盘）。
+pub(crate) fn save_announcer_config(cfg: &crate::protocol::AnnouncerConfig) -> Result<(), String> {
+    save_announcer_config_at(&config_file_path()?, cfg)
 }
 
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -610,6 +694,116 @@ mod tests {
         if let crate::tools::mcp::McpTransport::StreamableHttp {url,..}=&mut redacted.mcp.servers[0].transport {*url="https://other.invalid/mcp".into();}
         save_config(&AudioConfig::default(),&PersonaConfig::default(),&redacted).unwrap();assert!(read_config().advanced_settings.mcp.sensitive_values().is_empty());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn announcer_save_preserves_mcp_dpapi_encrypts_webhook_token_and_rejects_corrupt_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "gamemate-announcer-secrets-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        // 1) 写入 MCP 假凭据，再保存播报配置（含 webhook_token）。
+        let mut settings = AdvancedSettings::default();
+        settings.mcp = crate::tools::mcp::tests::config();
+        settings.mcp.servers[0].transport = crate::tools::mcp::McpTransport::StreamableHttp {
+            url: "https://fixture.invalid/mcp".into(),
+            headers: std::collections::BTreeMap::from([(
+                "X-Token".into(),
+                "mcp-secret-must-never-be-plaintext".into(),
+            )]),
+        };
+        save_config_at(&path, &AudioConfig::default(), &PersonaConfig::default(), &settings).unwrap();
+
+        let mut ann = crate::protocol::AnnouncerConfig::default();
+        ann.enabled = true;
+        ann.webhook_enabled = true;
+        ann.webhook_token = "wh-secret-token-must-be-dpapi-012345".into();
+        save_announcer_config_at(&path, &ann).unwrap();
+
+        let raw = fs::read_to_string(&path).unwrap();
+        #[cfg(windows)]
+        {
+            assert!(!raw.contains("mcp-secret-must-never-be-plaintext"), "MCP 凭据严禁明文回写磁盘");
+            assert!(!raw.contains("wh-secret-token-must-be-dpapi-012345"), "webhook_token 严禁明文写入磁盘");
+        }
+        let loaded = read_config_at(&path);
+        assert_eq!(loaded.advanced_settings.mcp.sensitive_values(), ["mcp-secret-must-never-be-plaintext"]);
+        assert_eq!(loaded.announcer.webhook_token, "wh-secret-token-must-be-dpapi-012345");
+
+        // 2) 普通改设置不破坏播报官 webhook_token 密文且不写明文。
+        let mut redacted = settings.clone();
+        redacted.mcp = redacted.mcp.redacted();
+        redacted.player_preferences = "更新偏好".into();
+        save_config_at(&path, &AudioConfig::default(), &PersonaConfig::default(), &redacted).unwrap();
+        let raw2 = fs::read_to_string(&path).unwrap();
+        #[cfg(windows)]
+        {
+            assert!(!raw2.contains("mcp-secret-must-never-be-plaintext"));
+            assert!(!raw2.contains("wh-secret-token-must-be-dpapi-012345"));
+        }
+        let loaded2 = read_config_at(&path);
+        assert_eq!(loaded2.announcer.webhook_token, "wh-secret-token-must-be-dpapi-012345");
+        assert_eq!(loaded2.advanced_settings.mcp.sensitive_values(), ["mcp-secret-must-never-be-plaintext"]);
+
+        // 3) 兼容旧明文 webhook_token 迁移：读入后再次保存，磁盘不再留明文。
+        let mut legacy = PersistedConfig::default();
+        legacy.announcer.webhook_token = "legacy-plaintext-webhook-token-9999".into();
+        fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        let migrated = read_config_at(&path);
+        assert_eq!(migrated.announcer.webhook_token, "legacy-plaintext-webhook-token-9999");
+        save_announcer_config_at(&path, &migrated.announcer).unwrap();
+        let raw3 = fs::read_to_string(&path).unwrap();
+        #[cfg(windows)]
+        assert!(!raw3.contains("legacy-plaintext-webhook-token-9999"));
+        assert_eq!(read_config_at(&path).announcer.webhook_token, "legacy-plaintext-webhook-token-9999");
+
+        // 4) 并发保存常规设置与播报设置：双边凭据完整保留、零明文、无文件损坏。
+        save_config_at(&path, &AudioConfig::default(), &PersonaConfig::default(), &settings).unwrap();
+        save_announcer_config_at(&path, &ann).unwrap();
+        let p1 = path.clone();
+        let p2 = path.clone();
+        let s1 = redacted.clone();
+        let a1 = ann.clone();
+        let t1 = std::thread::spawn(move || {
+            for i in 0..8 {
+                let mut s = s1.clone();
+                s.player_preferences = format!("pref-{i}");
+                save_config_at(&p1, &AudioConfig::default(), &PersonaConfig::default(), &s).unwrap();
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for i in 0..8 {
+                let mut a = a1.clone();
+                a.cooldown_secs = 10 + i;
+                save_announcer_config_at(&p2, &a).unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let after_conc = read_config_at(&path);
+        assert_eq!(after_conc.advanced_settings.mcp.sensitive_values(), ["mcp-secret-must-never-be-plaintext"]);
+        assert_eq!(after_conc.announcer.webhook_token, "wh-secret-token-must-be-dpapi-012345");
+        let raw_conc = fs::read_to_string(&path).unwrap();
+        #[cfg(windows)]
+        {
+            assert!(!raw_conc.contains("mcp-secret-must-never-be-plaintext"));
+            assert!(!raw_conc.contains("wh-secret-token-must-be-dpapi-012345"));
+        }
+
+        // 5) 坏档直接报错拒写，绝不静默覆盖原文件。
+        fs::write(&path, "{ corrupt json !!!").unwrap();
+        assert!(save_announcer_config_at(&path, &ann).is_err());
+        assert!(save_config_at(&path, &AudioConfig::default(), &PersonaConfig::default(), &redacted).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ corrupt json !!!");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

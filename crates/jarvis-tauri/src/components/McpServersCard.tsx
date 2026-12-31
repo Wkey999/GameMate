@@ -1,5 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
-import { isTauri } from '../theme/native';
+import { isCoreRuntimeConnected, pickDirectory as pickCoreDirectory } from '../services/coreBridge';
 import { Button, Card, Collapsible, Heading, HStack, Link, Selector, StatusDot, Switch, Text, TextArea, TextInput, VStack } from '@astryxdesign/core';
 import { useState } from 'react';
 import { DEFAULT_MCP } from '../types/mcp';
@@ -65,9 +64,9 @@ export function McpServersCard({ status, onSaveSettings, onCommand, addOnly = fa
     };
   }
   async function pickDirectory() {
-    if (!isTauri()) { setNotice('浏览器预览请手动输入完整目录。'); return; }
+    if (!isCoreRuntimeConnected()) { setNotice('浏览器预览请手动输入完整目录。'); return; }
     try {
-      const path = await invoke<string | null>('pick_directory_dialog');
+      const path = await pickCoreDirectory();
       if (path) edit(setDirectory)(path);
     } catch { setNotice('无法打开目录选择器，请手动输入。'); }
   }
@@ -191,7 +190,7 @@ export function McpServersCard({ status, onSaveSettings, onCommand, addOnly = fa
           <Button label="取消预览" onClick={() => setPreview([])} />
         </HStack>
       </VStack>}
-      {!isTauri() && <Text type="supporting">浏览器预览仅模拟连接，不会启动插件。</Text>}
+      {!isCoreRuntimeConnected() && <Text type="supporting">浏览器预览仅模拟连接，不会启动插件。</Text>}
       <Collapsible trigger="接入参考" defaultIsOpen={false}><VStack gap={2}>
       <Text type="supporting">支持本地 stdio 和 Streamable HTTP，非本机地址须用 HTTPS。不支持 Shell、批处理或直接导入脚本文件。</Text>
       <Link href="https://github.com/modelcontextprotocol/servers/blob/main/README.md" target="_blank">MCP 官方配置参考</Link>

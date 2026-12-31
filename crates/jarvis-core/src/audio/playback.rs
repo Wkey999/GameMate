@@ -60,6 +60,7 @@ impl FilePlayback {
         path: &Path,
         generation: &Arc<AtomicU64>,
         expected: u64,
+        done: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<PlaybackStart, String> {
         let source = open_decoder(path)?;
         let len_ms = source.total_duration().map(duration_ms).unwrap_or(0);
@@ -73,6 +74,7 @@ impl FilePlayback {
             generation,
             expected,
             Some(started),
+            done,
         ));
         self.main = Some(sink);
         Ok((len_ms, first_sample))
@@ -85,7 +87,7 @@ impl FilePlayback {
         let source = open_decoder(path)?;
         let sink = Arc::new(Sink::connect_new(self.stream()?.mixer()));
         if generation.load(Ordering::Acquire) != expected { return Err("播放已取消".into()); }
-        let source = OwnedSource::new(source, generation, expected, None);
+        let source = OwnedSource::new(source, generation, expected, None, None);
         sink.append(MusicGain::new(source, volume.clone()));
         if let Some(old) = self.music.replace(sink.clone()) { old.stop(); }
         Ok(sink)
@@ -114,7 +116,7 @@ impl FilePlayback {
             return Err("播放已取消".into());
         }
         sink.set_volume(0.0);
-        sink.append(OwnedSource::new(source, generation, expected, None));
+        sink.append(OwnedSource::new(source, generation, expected, None, None));
         self.bgm = Some(sink);
         Ok(())
     }
@@ -192,6 +194,7 @@ struct OwnedSource<S> {
     generation: Arc<AtomicU64>,
     expected: u64,
     first_sample: Option<Sender<Instant>>,
+    done: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl<S> OwnedSource<S> {
@@ -200,13 +203,27 @@ impl<S> OwnedSource<S> {
         generation: &Arc<AtomicU64>,
         expected: u64,
         first_sample: Option<Sender<Instant>>,
+        done: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Self {
         Self {
             inner,
             generation: generation.clone(),
             expected,
             first_sample,
+            done,
         }
+    }
+
+    fn signal_done(&mut self) {
+        if let Some(tx) = self.done.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl<S> Drop for OwnedSource<S> {
+    fn drop(&mut self) {
+        self.signal_done();
     }
 }
 
@@ -215,9 +232,13 @@ impl<S: Source> Iterator for OwnedSource<S> {
     fn next(&mut self) -> Option<Self::Item> {
         if self.generation.load(Ordering::Acquire) != self.expected {
             self.first_sample = None;
+            self.signal_done();
             return None;
         }
-        let sample = self.inner.next()?;
+        let Some(sample) = self.inner.next() else {
+            self.signal_done();
+            return None;
+        };
         if let Some(started) = self.first_sample.take() {
             let _ = started.send(Instant::now());
         }
@@ -295,13 +316,23 @@ mod tests {
     fn audio_rodio_f9_fences_main_and_looping_bgm_on_next_sample() {
         let main = Arc::new(AtomicU64::new(7));
         let bgm = Arc::new(AtomicU64::new(4));
-        let mut main_source = OwnedSource::new(rodio::source::SineWave::new(200.0), &main, 7, None);
-        let mut bgm_source = OwnedSource::new(rodio::source::SineWave::new(100.0), &bgm, 4, None);
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
+        let mut main_source = OwnedSource::new(
+            rodio::source::SineWave::new(200.0),
+            &main,
+            7,
+            None,
+            Some(done_tx),
+        );
+        let mut bgm_source =
+            OwnedSource::new(rodio::source::SineWave::new(100.0), &bgm, 4, None, None);
         assert!(main_source.next().is_some());
         assert!(bgm_source.next().is_some());
+        assert!(done_rx.try_recv().is_err());
         main.fetch_add(1, Ordering::SeqCst);
         bgm.fetch_add(1, Ordering::SeqCst);
         assert!(main_source.next().is_none());
+        assert!(done_rx.try_recv().is_ok(), "取消截断时必须立即触发真实播放结束回执");
         assert!(bgm_source.next().is_none());
         for (level, gain) in [(0, 0.0), (280, 0.28), (1_000, 1.0), (2_000, 1.0)] {
             assert_eq!(bgm_gain(level), gain);

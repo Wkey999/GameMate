@@ -4,10 +4,11 @@ members = [
     "crates/jarvis-core",
     "crates/jarvis-daemon",
     "crates/jarvis-tauri/src-tauri",
+    "crates/gamemate-hook-relay",
 ]
 
 [workspace.package]
-version = "2.3.1"
+version = "2.3.8"
 edition = "2024"
 license = "MIT"
 

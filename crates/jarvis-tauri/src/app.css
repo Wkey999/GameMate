@@ -266,6 +266,15 @@ html[data-material='system'] body::before {
   flex-shrink: 0;
 }
 
+/* 小黑盒 PC 宿主：右上角预留原生胶囊按钮安全区，左下角预留引擎控制条位置 */
+html[data-host="heybox"] .gm-toolbar {
+  padding-right: 124px;
+}
+
+html[data-host="heybox"] .gm-sidebar {
+  padding-bottom: 44px;
+}
+
 .gm-toolbar-title {
   margin: 0;
   font-size: 17px;

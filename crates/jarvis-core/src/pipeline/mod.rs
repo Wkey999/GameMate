@@ -123,7 +123,12 @@ pub struct JarvisRuntime {
     events: Arc<std::sync::Mutex<companion::EventWindow>>,
     pbz: Arc<Mutex<pbz::Tracker>>,
     last_pickup_event_ms: Arc<Mutex<u64>>,
+    dice_auto: Arc<dice::auto::Control>,
+    dice_speech_generation: Arc<AtomicU64>,
     proactive_speech_generation: Arc<AtomicU64>,
+    announcer: Arc<announcer::Control>,
+    announcer_speech_generation: Arc<AtomicU64>,
+    announcer_play_gen: Arc<AtomicU64>,
     last_pickup_announce_at: Arc<Mutex<Option<Instant>>>,
     /// 刚拾取的装备上下文（类别, param_id, 时刻）：玩家追问「讲讲」时注入问题。
     pending_pickup: Arc<Mutex<Option<(crate::telemetry::EquipmentPickup, Instant)>>>,
@@ -301,6 +306,12 @@ fn capture_from_keyframe(kf: BufferedKeyframe) -> QuestionCapture {
 mod universal;
 mod proactive;
 mod reminders;
+mod continuity;
+pub mod dice;
+pub mod announcer;
+#[cfg(test)]
+#[path = "../../../../qa/gm-continuity/continuity_acceptance.rs"]
+mod continuity_acceptance;
 mod background;
 mod companion;
 mod pbz;
@@ -335,6 +346,12 @@ impl JarvisRuntime {
     /// Offline embedding fixture: no persisted config, secrets, save, or OS probes.
     /// Does not start watchers or execute tools; tests inject a registry and executor.
     pub fn new_synthetic() -> Self { Self::new_inner(true) }
+
+    /// Offline fixture helper: mark runtime running without opening OS microphone/watchers.
+    #[doc(hidden)]
+    pub async fn set_synthetic_running(&self, running: bool) {
+        self.state.write().await.running = running;
+    }
 
     /// Inject an offline tool backend for host contract tests. Never reachable via CoreCommand.
     pub fn with_synthetic_tools(registry: crate::tools::ToolRegistry, executor: Arc<dyn crate::tools::ToolExecutor>) -> Self {
@@ -382,7 +399,15 @@ impl JarvisRuntime {
         let mcp = Arc::new(crate::tools::mcp::McpManager::new(persisted.advanced_settings.mcp.clone(),
             if synthetic { Arc::new(crate::tools::mcp::UnavailableMcpBackend) } else { Arc::new(crate::tools::mcp::OfficialMcpBackend) }));
         persisted.advanced_settings.mcp = persisted.advanced_settings.mcp.redacted();
+        let auto_wuwa_dice_enabled = persisted.persona_config.auto_wuwa_dice_enabled;
+        let announcer = Arc::new(if synthetic {
+            announcer::Control::new_synthetic()
+        } else {
+            announcer::Control::new_real(persisted.announcer.clone())
+        });
+        let announcer_initial = announcer.state();
         let mut initial = SnapshotStatus {
+            announcer: announcer_initial,
             minecraft_pack: None, minecraft_cache: None,
             mcp_statuses: mcp.statuses(),
             mcp_revision: 0,
@@ -413,6 +438,9 @@ impl JarvisRuntime {
             conversation_revision: conversation.revision(),
             conversation_archives: conversation.archives(),
             memory_suggestion: None,
+            continuity: None,
+            dice: None,
+            dice_auto: dice::auto::AutoStatus::from_preference(!synthetic && auto_wuwa_dice_enabled),
             pending_reminders: Vec::new(),
             memories: Vec::new(),
             memories_migrated: false,
@@ -432,6 +460,15 @@ impl JarvisRuntime {
         };
         if !synthetic {
             refresh_voice_label(&mut initial);
+            initial.dice_auto.voice_source = if initial.effective_voice_key_ready
+                && !matches!(
+                    initial.advanced_settings.api.tts_provider.as_str(),
+                    "" | "local-sapi" | "local-sherpa"
+                ) {
+                "companion".into()
+            } else {
+                "sapi".into()
+            };
             initial.env_health = compute_environment_health(&initial);
         }
 
@@ -480,7 +517,12 @@ impl JarvisRuntime {
             events: Default::default(),
             pbz: Default::default(),
             last_pickup_event_ms: Arc::new(Mutex::new(0)),
+            dice_auto: Default::default(),
+            dice_speech_generation: Arc::new(AtomicU64::new(0)),
             proactive_speech_generation: Arc::new(AtomicU64::new(0)),
+            announcer,
+            announcer_speech_generation: Arc::new(AtomicU64::new(0)),
+            announcer_play_gen: Arc::new(AtomicU64::new(0)),
             last_pickup_announce_at: Arc::new(Mutex::new(None)),
             pending_pickup: Arc::new(Mutex::new(None)),
             build_state: Arc::new(Mutex::new(wuthering::BuildState::default())),
@@ -602,6 +644,23 @@ impl JarvisRuntime {
 
     pub async fn handle_command(&self, cmd: CoreCommand) -> Result<SnapshotStatus, &'static str> {
         let snapshot = match cmd {
+            CoreCommand::DiceAuto(enabled) => self.toggle_auto_dice(enabled).await,
+            CoreCommand::DismissDice(at) => {
+                let mut state = self.state.write().await;
+                if state.dice.as_ref().is_some_and(|r| r.at == at) {
+                    self.stop_dice_voice();
+                    state.dice = None;
+                    let _ = self.events_tx.send(CoreEvent::DiceDismissed(at));
+                }
+                state.clone()
+            }
+            CoreCommand::Dice(board) => {
+                self.stop_dice_voice();
+                self.dice_command(board,None).await?
+            }
+            CoreCommand::Continuity {revision,game_id,action,progress,goal} => {
+                self.continuity_command(game_id,&action,progress,goal,None,Some(revision)).await?
+            }
             CoreCommand::InstallMusicdl => {
                 self.request_musicdl_install().await;
                 self.state.read().await.clone()
@@ -776,14 +835,20 @@ impl JarvisRuntime {
                 guard.clone()
             }
             CoreCommand::StopSession => {
+                let mut session_slot = self.asr_session.lock().await;
+                {
+                    let mut state = self.state.write().await;
+                    state.running = false;
+                    self.reset_auto_dice(&mut state);
+                }
                 self.mcp.disconnect_all();
                 self.agent_gate.lock().await.invalidate_mcp();
                 self.publish_mcp_state().await;
-                let mut session_slot = self.asr_session.lock().await;
+
                 if let Some(session) = session_slot.take() {
                     session.stop();
                 }
-                self.state.write().await.running = false;
+
                 self.clear_game_events();
                 self.clear_frame_buffer();
                 {
@@ -793,6 +858,7 @@ impl JarvisRuntime {
                 }
                 *self.pending_pickup.lock().await = None;
                 self.stop_local_music();
+                self.announcer_on_session_stopped().await;
                 self.interrupt_active_speech().await;
                 self.stop_mic_monitor().await;
                 let mut guard = self.state.write().await;
@@ -833,6 +899,8 @@ impl JarvisRuntime {
                     let mut cfg = match command {
                         CoreCommand::UpdatePersonaConfig(mut cfg) => {
                             cfg.custom_companion = guard.persona_config.custom_companion.clone();
+                            // Only DiceAuto may change this separately persisted preference.
+                            cfg.auto_wuwa_dice_enabled = guard.persona_config.auto_wuwa_dice_enabled;
                             cfg
                         }
                         CoreCommand::SaveCustomCompanion(mut profile) => {
@@ -1582,6 +1650,17 @@ impl JarvisRuntime {
                 guard.env_health = compute_environment_health(&guard);
                 guard.clone()
             }
+            command @ (CoreCommand::AnnouncerGetState
+            | CoreCommand::AnnouncerUpdateConfig { .. }
+            | CoreCommand::AnnouncerPreviewHookInstall { .. }
+            | CoreCommand::AnnouncerApplyHookInstall { .. }
+            | CoreCommand::AnnouncerRemoveHookInstall { .. }
+            | CoreCommand::AnnouncerRequestWinNotifyAccess
+            | CoreCommand::AnnouncerRunWinNotifyDiagnostics
+            | CoreCommand::AnnouncerTestSpeak { .. }
+            | CoreCommand::AnnouncerClearQueue) => {
+                self.handle_announcer_command(command).await?
+            }
             CoreCommand::GetSnapshotStatus => {
                 if self.synthetic { return Ok(self.state.read().await.clone()); }
                 self.ensure_memories().await;
@@ -1682,6 +1761,10 @@ impl JarvisRuntime {
         self.mcp_interrupt_epoch.fetch_add(1, Ordering::SeqCst);
         let generation = self.speech_generation.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         self.proactive_speech_generation.store(0, Ordering::Release);
+        self.announcer_speech_generation.store(0, Ordering::Release);
+        self.announcer_play_gen.store(0, Ordering::Release);
+        self.announcer.bump_cancel_gen();
+        self.announcer_clear_subtitle();
         self.mic_flags
             .suppress_auto_vad
             .store(false, Ordering::Relaxed);

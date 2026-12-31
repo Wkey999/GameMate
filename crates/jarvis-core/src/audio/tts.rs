@@ -75,16 +75,25 @@ pub fn bgm_fade_steps(from: u16, to: u16, steps: usize) -> Vec<u16> {
     }).collect()
 }
 
+#[cfg(windows)]
+#[path="dice_sapi.rs"]
+mod dice_sapi;
 enum PlayerMsg {
+    Dice {
+        play_gen:u64, text:String, reply:Sender<Instant>,
+        #[cfg(test)] sink:Option<PathBuf>,
+    },
     PlayFile {
         path: PathBuf,
         play_gen: u64,
         reply_tx: Sender<Result<(u64, mpsc::Receiver<Instant>), String>>,
+        done_tx: Option<tokio::sync::oneshot::Sender<()>>,
     },
     PlaySapi {
         text: String,
         play_gen: u64,
         reply_tx: Option<Sender<Instant>>,
+        done_tx: Option<tokio::sync::oneshot::Sender<()>>,
     },
     StartBgm {
         path: PathBuf,
@@ -324,6 +333,12 @@ impl TtsHandle {
         f32::from_bits(self.music.volume.load(Ordering::Acquire))
     }
 
+    pub(crate) fn dice_sapi(&self, play_gen:u64, text:String, #[cfg(test)] sink:Option<PathBuf>)->mpsc::Receiver<Instant>{
+        let (reply,rx)=mpsc::channel();
+        let _=self.tx.send(PlayerMsg::Dice{play_gen,text,reply,#[cfg(test)] sink});
+        rx
+    }
+
     pub fn speak(&self, text: &str) {
         let cleaned = format_text_for_tts_backend(text, "local-sapi", "");
         if cleaned.is_empty() {
@@ -335,6 +350,7 @@ impl TtsHandle {
             text: cleaned,
             play_gen,
             reply_tx: None,
+            done_tx: None,
         });
     }
 
@@ -395,6 +411,16 @@ impl TtsHandle {
         prepared: PreparedTtsAudio,
         expected_gen: Option<u64>,
     ) -> TtsPlayOutcome {
+        self.play_prepared_audio_with_done(prepared, expected_gen, None)
+    }
+
+    /// 播放已准备音频并可选挂载真实结束/取消完成回执 `done_tx`（用于播报官精准收字幕，估时仅作上限兜底）。
+    pub fn play_prepared_audio_with_done(
+        &self,
+        prepared: PreparedTtsAudio,
+        expected_gen: Option<u64>,
+        mut done_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> TtsPlayOutcome {
         if prepared.path.is_none() && prepared.cleaned_text.is_empty() {
             return TtsPlayOutcome {
                 engine_label: "empty".to_string(),
@@ -431,7 +457,8 @@ impl TtsHandle {
         };
 
         let Some(path) = prepared.path else {
-            let playback_started_at = self.play_sapi_if_current(&prepared.cleaned_text, play_gen);
+            let playback_started_at =
+                self.play_sapi_if_current(&prepared.cleaned_text, play_gen, done_tx);
             return TtsPlayOutcome {
                 engine_label: prepared.engine_label,
                 voice_used: prepared.voice_used,
@@ -442,29 +469,61 @@ impl TtsHandle {
         };
 
         let (reply_tx, reply_rx) = mpsc::channel();
-        let start = self.tx.send(PlayerMsg::PlayFile { path: path.clone(), play_gen, reply_tx })
+        // 文件播放失败兜底到 SAPI 时需要还能通知外部完成，因此先用内部 channel 桥接转发。
+        let (file_done_tx, file_done_rx) = if done_tx.is_some() {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let start = self
+            .tx
+            .send(PlayerMsg::PlayFile {
+                path: path.clone(),
+                play_gen,
+                reply_tx,
+                done_tx: file_done_tx,
+            })
             .map_err(|_| "音频播放线程不可用".to_owned())
             .and_then(|()| reply_rx.recv().map_err(|_| "音频播放线程已结束".to_owned())?)
             .and_then(|(duration, first_sample)| {
-                first_sample.recv_timeout(Duration::from_secs(2))
+                first_sample
+                    .recv_timeout(Duration::from_secs(2))
                     .map_err(|_| "音频输出没有开始".to_owned())
                     .map(|started| (duration, started))
             });
 
         if let Ok((duration_ms, playback_started_at)) = start {
             if self.active_gen.load(Ordering::SeqCst) == play_gen {
-                if !prepared.persistent { cleanup_old_cache_files(&path); }
+                if let (Some(outer), Some(inner_rx)) = (done_tx.take(), file_done_rx) {
+                    std::thread::Builder::new()
+                        .name("tts-done-bridge".into())
+                        .spawn(move || {
+                            let _ = inner_rx.blocking_recv();
+                            let _ = outer.send(());
+                        })
+                        .ok();
+                }
+                if !prepared.persistent {
+                    cleanup_old_cache_files(&path);
+                }
                 return TtsPlayOutcome {
                     engine_label: prepared.engine_label,
                     voice_used: prepared.voice_used,
-                    duration_ms: if duration_ms > 0 { duration_ms } else { prepared.fallback_est_ms },
+                    duration_ms: if duration_ms > 0 {
+                        duration_ms
+                    } else {
+                        prepared.fallback_est_ms
+                    },
                     playback_started_at: Some(playback_started_at),
                     fallback_reason: prepared.fallback_reason,
                 };
             }
         }
 
-        if !prepared.persistent { let _ = fs::remove_file(&path); }
+        if !prepared.persistent {
+            let _ = fs::remove_file(&path);
+        }
         if self.active_gen.load(Ordering::SeqCst) != play_gen {
             return TtsPlayOutcome {
                 engine_label: prepared.engine_label,
@@ -488,13 +547,20 @@ impl TtsHandle {
             };
         }
 
-        let playback_started_at = self.play_sapi_if_current(&prepared.cleaned_text, play_gen);
+        let playback_started_at =
+            self.play_sapi_if_current(&prepared.cleaned_text, play_gen, done_tx);
         let (engine_label, voice_used, fallback_reason) = if playback_started_at.is_some() {
-            ("Windows SAPI 5（离线兜底）".into(), "SAPI5".into(),
-                format!("音频播放失败，已切换至 SAPI 5 离线兜底：{reason}"))
+            (
+                "Windows SAPI 5（离线兜底）".into(),
+                "SAPI5".into(),
+                format!("音频播放失败，已切换至 SAPI 5 离线兜底：{reason}"),
+            )
         } else {
-            (prepared.engine_label, prepared.voice_used,
-                format!("音频播放失败，SAPI 5 也未能启动：{reason}"))
+            (
+                prepared.engine_label,
+                prepared.voice_used,
+                format!("音频播放失败，SAPI 5 也未能启动：{reason}"),
+            )
         };
         TtsPlayOutcome {
             engine_label,
@@ -505,16 +571,24 @@ impl TtsHandle {
         }
     }
 
-    fn play_sapi_if_current(&self, text: &str, play_gen: u64) -> Option<Instant> {
+    fn play_sapi_if_current(
+        &self,
+        text: &str,
+        play_gen: u64,
+        done_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Option<Instant> {
         if self.active_gen.load(Ordering::SeqCst) != play_gen {
             return None;
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.tx.send(PlayerMsg::PlaySapi {
-            text: text.to_string(),
-            play_gen,
-            reply_tx: Some(reply_tx),
-        }).ok()?;
+        self.tx
+            .send(PlayerMsg::PlaySapi {
+                text: text.to_string(),
+                play_gen,
+                reply_tx: Some(reply_tx),
+                done_tx,
+            })
+            .ok()?;
         reply_rx.recv_timeout(Duration::from_millis(500)).ok()
     }
 }
@@ -2058,7 +2132,11 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
         let voice: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
         let sapi_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
 
+        let chinese=dice_sapi::mandarin().ok();
         let purge_sapi = || {
+            if let Some(v)=&chinese{
+                let _=v.Speak(windows::core::w!(""),sapi_flags,None);
+            }
             if let Some(ref v) = voice {
                 let empty: [u16; 1] = [0];
                 let _ = v.Speak(PCWSTR(empty.as_ptr()), sapi_flags, None);
@@ -2068,11 +2146,14 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
         let mut playback = super::playback::FilePlayback::default();
         let mut fade: Option<BgmFade> = None;
         let mut playing_generation = None;
+        let mut active_sapi_done: Option<(u64, tokio::sync::oneshot::Sender<()>)> = None;
         let mut bgm_volume = 0;
         // Channel messages wake immediately: no sleep on the Stop or StopBgm path.
         loop {
             let received = if fade.is_some() {
                 rx.recv_timeout(Duration::from_millis(4))
+            } else if active_sapi_done.is_some() {
+                rx.recv_timeout(Duration::from_millis(25))
             } else if music.state().is_some() {
                 rx.recv_timeout(Duration::from_millis(100))
             } else {
@@ -2083,6 +2164,19 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
+            // 检查 SAPI5 真实播放完成或已被取消，立即触发回执。
+            if let Some((gen_id, _)) = active_sapi_done.as_ref() {
+                let sapi_done = active_gen.load(Ordering::SeqCst) != *gen_id
+                    || voice.as_ref().is_none_or(|v| {
+                        use windows::Win32::{
+                            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+                        };
+                        WaitForSingleObject(v.SpeakCompleteEvent(), 0) == WAIT_OBJECT_0
+                    });
+                if sapi_done && let Some((_, tx)) = active_sapi_done.take() {
+                    let _ = tx.send(());
+                }
+            }
             // Process a queued Stop before any fade step.
             if msg.is_none() && fade.as_ref().is_some_and(|f| f.generation != bgm_gen.load(Ordering::SeqCst)) {
                 fade = None;
@@ -2108,27 +2202,69 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                     path,
                     play_gen,
                     reply_tx,
+                    done_tx,
                 } => {
                     if active_gen.load(Ordering::SeqCst) != play_gen {
                         let _ = reply_tx.send(Err("interrupted".to_string()));
                         continue;
                     }
+                    active_sapi_done = None;
                     playback.stop_main();
                     purge_sapi();
-                    let res = playback.play_main(&path, &active_gen, play_gen);
+                    let res = playback.play_main(&path, &active_gen, play_gen, done_tx);
                     playing_generation = res.as_ref().ok().map(|_| play_gen);
                     let _ = reply_tx.send(res);
                 }
-                PlayerMsg::PlaySapi { text, play_gen, reply_tx } => {
+                PlayerMsg::Dice{play_gen,text,reply,#[cfg(test)] sink}=>{
+                    if active_gen.load(Ordering::SeqCst)!=play_gen {continue}
+                    let Some(v)=&chinese else {continue};
+                    if text.is_empty(){let _=reply.send(Instant::now());continue}
+                    #[cfg(test)]
+                    let stream=match sink {
+                        Some(path)=>match dice_sapi::redirect(v,&path){Ok(s)=>Some(s),Err(_)=>continue},
+                        None=>continue, // tests cannot use a real audio endpoint
+                    };
+                    let line:Vec<_>=text.encode_utf16().chain([0]).collect();
+                    if active_gen.load(Ordering::SeqCst)!=play_gen {continue}
+                    playback.stop_main();
+                    purge_sapi();
+                    if active_gen.load(Ordering::SeqCst)==play_gen && v.Speak(PCWSTR(line.as_ptr()),sapi_flags,None).is_ok(){
+                        playing_generation=Some(play_gen);
+                        let _=reply.send(Instant::now());
+                        #[cfg(test)]
+                        if let Some(stream)=stream{
+                            use windows::Win32::{Foundation::WAIT_OBJECT_0,System::Threading::WaitForSingleObject};
+                            let done=v.SpeakCompleteEvent();
+                            let deadline=Instant::now()+Duration::from_secs(10);
+                            while WaitForSingleObject(done,2)!=WAIT_OBJECT_0{
+                                if active_gen.load(Ordering::SeqCst)!=play_gen || Instant::now()>deadline{
+                                    purge_sapi();
+                                    break
+                                }
+                            }
+                            let _=stream.Close();
+                        }
+                    }
+                }
+                PlayerMsg::PlaySapi {
+                    text,
+                    play_gen,
+                    reply_tx,
+                    done_tx,
+                } => {
                     if active_gen.load(Ordering::SeqCst) != play_gen {
                         continue;
                     }
+                    active_sapi_done = None;
                     playback.stop_main();
                     purge_sapi();
                     playing_generation = Some(play_gen);
                     if let Some(ref v) = voice {
                         let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
                         if v.Speak(PCWSTR(utf16.as_ptr()), sapi_flags, None).is_ok() {
+                            if let Some(tx) = done_tx {
+                                active_sapi_done = Some((play_gen, tx));
+                            }
                             if let Some(reply_tx) = reply_tx {
                                 let _ = reply_tx.send(Instant::now());
                             }
@@ -2179,6 +2315,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                 }
                 PlayerMsg::StopGeneration { play_gen, reply_tx } => {
                     if playing_generation == Some(play_gen) {
+                        active_sapi_done = None;
                         playback.stop_main();
                         purge_sapi();
                         playing_generation = None;
@@ -2186,6 +2323,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
                     let _ = reply_tx.send(());
                 }
                 PlayerMsg::Stop => {
+                    active_sapi_done = None;
                     playing_generation = None;
                     fade = None;
                     bgm_volume = 0;
@@ -2201,6 +2339,7 @@ fn run_player_loop(rx: mpsc::Receiver<PlayerMsg>, active_gen: Arc<AtomicU64>, bg
         playback.stop_bgm();
         purge_sapi();
         drop(playback);
+        drop(chinese);
         drop(voice);
         if should_uninit {
             CoUninitialize();

@@ -6,7 +6,7 @@ import { CHARACTER_ROSTER, getCharacterProfile } from '../data/characters';
 import { parseFishVoiceId } from '../data/fishVoiceId';
 import { useCompanionArtwork } from '../data/useCompanionArtwork';
 import { advanceStarUsage, completeStarPrompt, loadStarPrompt, saveStarPrompt, shouldShowStarPrompt, snoozeStarPrompt } from '../services/starPrompt';
-import { GAME_MATE_REPO, RELEASES_URL, isInstallerUrl, checkAppUpdate, openReleasePage, subscribeMainModelSettings, type ApiKeyProvider, type CompanionArtwork, type SubtitleStyleConfig } from '../services/coreBridge';
+import { GAME_MATE_REPO, RELEASES_URL, isInstallerUrl, checkAppUpdate, getBridgeAppVersion, hasNativeWindowShell, isHeyboxMiniappHost, openReleasePage, subscribeHeyboxNavigate, subscribeMainModelSettings, type ApiKeyProvider, type CompanionArtwork, type SubtitleStyleConfig } from '../services/coreBridge';
 import { useAppearance } from '../theme/ThemeProvider';
 import { localAsrKind } from '../types/protocol';
 import type {
@@ -122,6 +122,7 @@ function compactSaveBadge(summary: string): string {
 
 interface ControlDeckProps {
   onAgentCommand: (cmd: import('../types/agents').AgentCommand) => Promise<boolean>;
+  onAnnouncerCommand: (cmd: import('../types/announcer').AnnouncerCommand) => Promise<SnapshotStatus>;
   onMcpCommand: (cmd: import('../types/mcp').McpCommand) => Promise<boolean>;
   onMediaCommand: (cmd: import('../types/media').MediaCommand) => Promise<boolean>;
   status: SnapshotStatus;
@@ -273,6 +274,7 @@ function summarizeGameStatus(gameStatus: GameAttachStatus): {
 
 export function ControlDeck({
   onAgentCommand,
+  onAnnouncerCommand,
   onMcpCommand,
   onMediaCommand,
   status,
@@ -348,13 +350,21 @@ export function ControlDeck({
   useEffect(() => {
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
+    let unsubscribeHeybox: (() => void) | undefined;
     void subscribeMainModelSettings(() => setActiveTab('models')).then((off) => {
       if (disposed) off();
       else unsubscribe = off;
     }, () => {});
+    void subscribeHeyboxNavigate((target) => {
+      setActiveTab(target === 'open_preparation_report' ? 'readiness' : 'models');
+    }).then((off) => {
+      if (disposed) off();
+      else unsubscribeHeybox = off;
+    }, () => {});
     return () => {
       disposed = true;
       unsubscribe?.();
+      unsubscribeHeybox?.();
     };
   }, []);
   const [setupBannerDismissed, setSetupBannerDismissed] = useState(false);
@@ -363,6 +373,7 @@ export function ControlDeck({
   const [chatImageError, setChatImageError] = useState<string | null>(null);
   const [isSubmittingQuestion, setSubmittingQuestion] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [wuwaView,setWuwaView] = useState<'guide'|'dice'|null>(null);
   const [archivesOpen, setArchivesOpen] = useState(false);
   const [topicSwitchPending, setTopicSwitchPending] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -428,7 +439,7 @@ export function ControlDeck({
   }
 
   useEffect(() => {
-    if (isBrowserPreview) return;
+    if (isBrowserPreview || isHeyboxMiniappHost()) return;
     const timer = window.setTimeout(() => void checkForUpdates(false), 3000);
     return () => window.clearTimeout(timer);
   }, [isBrowserPreview]);
@@ -445,6 +456,11 @@ export function ControlDeck({
 
   useEffect(() => {
     if (isBrowserPreview) return;
+    const bridgeVersion = getBridgeAppVersion();
+    if (bridgeVersion) {
+      setAppVersion(bridgeVersion);
+      return;
+    }
     let active = true;
     void getVersion().then((version) => {
       if (active) setAppVersion(version);
@@ -477,6 +493,19 @@ export function ControlDeck({
     status.game_status !== null &&
     'attached' in status.game_status &&
     status.game_status.attached.game_id === 'elden_ring';
+  const isWuwaAttached =
+    typeof status.game_status === 'object' &&
+    status.game_status !== null &&
+    'attached' in status.game_status &&
+    (status.game_status.attached.game_id === 'wuthering_waves' ||
+      status.game_status.attached.game_id === 'steam:3513350');
+  const wuwaGuiding = Boolean(status.dice_auto?.active || status.dice_auto?.cue?.trim());
+  const wuwaEnabled = Boolean(status.dice_auto?.enabled);
+  const wuwaAdaptLabel = wuwaGuiding
+    ? '鸣潮 4.0 适配 · 方块对决指导中'
+    : wuwaEnabled
+      ? '鸣潮 4.0 适配 · 自动待机'
+      : '鸣潮 4.0 适配 · 已暂停';
   const evidenceFeed = status.recent_qa.filter(item => !isSystemReceipt(item.id));
   const [homeView, setHomeView] = useState('chat');
   const [activityCount, setActivityCount] = useState(0);
@@ -764,15 +793,17 @@ export function ControlDeck({
               isPulsing={phaseMeta.pulsing}
             />
             <span className="gm-toolbar-phase">{phaseMeta.label}</span>
-            <button
-              type="button"
-              className="gm-icon-btn"
-              onClick={onHideToTray}
-              title="收起到系统托盘"
-              aria-label="收起到系统托盘"
-            >
-              <IconTray />
-            </button>
+            {hasNativeWindowShell() && (
+              <button
+                type="button"
+                className="gm-icon-btn"
+                onClick={onHideToTray}
+                title="收起到系统托盘"
+                aria-label="收起到系统托盘"
+              >
+                <IconTray />
+              </button>
+            )}
             <WindowControls />
           </div>
         </header>
@@ -879,9 +910,44 @@ export function ControlDeck({
                           label={`⚠ ${status.live_telemetry.nearby_threats[0].name} · ${status.live_telemetry.nearby_threats[0].bearing} ${Math.round(status.live_telemetry.nearby_threats[0].distance_m)}m`}
                         />
                       )}
+                    {isWuwaAttached && (
+                      <button
+                        type="button"
+                        onClick={() => setWuwaView('dice')}
+                        aria-label={`${wuwaAdaptLabel}，点击打开鸣潮 4.0 游戏适配`}
+                        title="点击打开鸣潮 4.0 游戏适配与活动地图"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '2px 10px',
+                          minHeight: 24,
+                          borderRadius: 'var(--gm-radius-full, 999px)',
+                          border: `1px solid ${wuwaGuiding ? 'var(--gm-success)' : wuwaEnabled ? 'var(--gm-selected-border)' : 'var(--gm-border-subtle)'}`,
+                          background: wuwaGuiding ? 'var(--gm-success-bg)' : wuwaEnabled ? 'var(--gm-selected)' : 'var(--gm-fill-muted)',
+                          color: wuwaGuiding ? 'var(--gm-success)' : 'var(--gm-text)',
+                          font: 'inherit',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: '50%',
+                            background: wuwaGuiding ? 'var(--gm-success)' : wuwaEnabled ? 'var(--gm-accent)' : 'var(--gm-text-3)',
+                          }}
+                        />
+                        <span>{wuwaAdaptLabel}</span>
+                      </button>
+                    )}
                   </HStack>
 
-                  <HStack gap={2} align="center">
+                  <HStack gap={2} align="center" wrap="wrap">
                     <Button
                       variant={noGame ? 'primary' : 'secondary'}
                       size="sm"
@@ -898,12 +964,14 @@ export function ControlDeck({
                       onClick={() => setPersonalizationOpen(true)}
                     />
                     <Button size="sm" label="检查与修复" onClick={() => setActiveTab('readiness')} />
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      label="隐身托盘"
-                      onClick={onHideToTray}
-                    />
+                    {hasNativeWindowShell() && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        label="隐身托盘"
+                        onClick={onHideToTray}
+                      />
+                    )}
                   </HStack>
                 </HStack>
                 <Text size="sm" role="status">麦克风 · {mic}　识别 · {asr}　对话 · {api.api_key_configured ? '已配 Key' : '缺 Key，仅本地功能'}　播报 · {tts}</Text>
@@ -1370,7 +1438,7 @@ export function ControlDeck({
             />
           )}
 
-          {activeTab === 'extensions' && <ExtensionsPanel onSongs={() => setActiveTab('models', 'songs')} status={status} onSaveSettings={onSaveSettings} onMediaCommand={onMediaCommand} onAgentCommand={onAgentCommand} onMcpCommand={onMcpCommand} />}
+          {activeTab === 'extensions' && <ExtensionsPanel onSongs={() => setActiveTab('models', 'songs')} status={status} onSaveSettings={onSaveSettings} onMediaCommand={onMediaCommand} onAgentCommand={onAgentCommand} onMcpCommand={onMcpCommand} onAnnouncerCommand={onAnnouncerCommand} />}
           {activeTab === 'subtitle' && (
             <SubtitleSettingsPanel
               subtitleEnabled={subtitleEnabled}
@@ -1438,6 +1506,7 @@ export function ControlDeck({
           </VStack>
         </Dialog>
       )}
+      {wuwaView && <WuwaDesk initial={wuwaView} auto={status.dice_auto} report={status.dice} game={JSON.stringify(status.game_status)} close={()=>setWuwaView(null)}/>}
       {archivesOpen && (
         <Dialog
           isOpen
@@ -1525,3 +1594,5 @@ export function ControlDeck({
     </div>
   );
 }
+
+import WuwaDesk from './WuwaDesk';

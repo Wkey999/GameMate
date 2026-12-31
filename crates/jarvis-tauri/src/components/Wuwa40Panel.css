@@ -1,0 +1,402 @@
+/*
+ * Wuwa40Panel 样式
+ * 仅引用 src/theme/tokens.css 的 --gm-* 设计令牌，自动适配 Porcelain（浅）/ Obsidian（深）及 data-perf="low"。
+ */
+
+.gm-w40-root {
+  width: 100%;
+  min-width: 0;
+  color: var(--gm-text);
+}
+
+.gm-w40-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-selected);
+  color: var(--gm-accent-text);
+  flex-shrink: 0;
+}
+
+.gm-w40-hero {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border-subtle);
+  box-shadow: inset 0 1px 0 var(--gm-highlight);
+}
+
+.gm-w40-hero-copy {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.gm-w40-notice {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-info-bg);
+  border: 1px solid var(--gm-border-subtle);
+  color: var(--gm-text-2);
+}
+
+.gm-w40-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  width: 100%;
+  padding: 4px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border);
+  overflow-x: auto;
+}
+
+.gm-w40-tab {
+  flex: 1 0 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--gm-radius-sm);
+  background: transparent;
+  color: var(--gm-text-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--gm-dur-fast) var(--gm-ease),
+    color var(--gm-dur-fast) var(--gm-ease),
+    border-color var(--gm-dur-fast) var(--gm-ease);
+}
+
+.gm-w40-tab:hover {
+  background: var(--gm-hover);
+  color: var(--gm-text);
+}
+
+.gm-w40-tab.is-active {
+  background: var(--gm-glass-card-solid);
+  border-color: var(--gm-selected-border);
+  color: var(--gm-text);
+  font-weight: 600;
+  box-shadow: var(--gm-shadow-sm);
+}
+
+.gm-w40-sticky-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-glass-card-solid);
+  border: 1px solid var(--gm-border-subtle);
+  box-shadow: var(--gm-shadow-sm);
+}
+
+.gm-w40-sticky-bar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.gm-w40-sticky-bar .astryx-stack {
+  min-width: 0;
+}
+
+.gm-w40-sticky-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.gm-w40-pair-banner {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-selected);
+  border: 1px solid var(--gm-selected-border);
+}
+
+.gm-w40-section-head {
+  width: 100%;
+  padding-top: 2px;
+}
+
+.gm-w40-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.gm-w40-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border-subtle);
+  box-shadow: inset 0 1px 0 var(--gm-highlight);
+  transition:
+    border-color var(--gm-dur-fast) var(--gm-ease),
+    background-color var(--gm-dur-fast) var(--gm-ease);
+}
+
+.gm-w40-item:hover {
+  border-color: var(--gm-border-strong);
+}
+
+.gm-w40-item.is-selected {
+  border-color: var(--gm-selected-border);
+  background: var(--gm-selected);
+}
+
+.gm-w40-meta {
+  color: var(--gm-text-2);
+  font-variant-numeric: var(--gm-numeric-variant);
+}
+
+.gm-w40-summary {
+  color: var(--gm-text-2);
+  overflow-wrap: anywhere;
+}
+
+.gm-w40-detail {
+  width: 100%;
+  padding: 14px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border-subtle);
+  box-shadow: inset 0 1px 0 var(--gm-highlight);
+}
+
+.gm-w40-alert {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-warning-bg);
+  border: 1px solid var(--gm-warning);
+  color: var(--gm-text);
+}
+
+.gm-w40-step-box {
+  width: 100%;
+  padding: 12px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-glass-card-solid);
+  border: 1px solid var(--gm-border);
+}
+
+.gm-w40-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  color: var(--gm-text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.gm-w40-list li + li {
+  margin-top: 4px;
+}
+
+.gm-w40-source {
+  padding: 4px 8px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-glass-card-solid);
+  border: 1px solid var(--gm-border);
+  color: var(--gm-text-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.gm-w40-empty {
+  width: 100%;
+  padding: 18px 14px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-fill-muted);
+  border: 1px dashed var(--gm-border-subtle);
+  text-align: center;
+}
+
+.gm-w40-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+
+.gm-w40-chip {
+  padding: 5px 10px;
+  border-radius: var(--gm-radius-full);
+  border: 1px solid var(--gm-border-subtle);
+  background: transparent;
+  color: var(--gm-text-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--gm-dur-fast) var(--gm-ease),
+    color var(--gm-dur-fast) var(--gm-ease),
+    border-color var(--gm-dur-fast) var(--gm-ease);
+}
+
+.gm-w40-chip:hover {
+  background: var(--gm-hover);
+  color: var(--gm-text);
+}
+
+.gm-w40-chip.is-active {
+  background: var(--gm-selected);
+  border-color: var(--gm-selected-border);
+  color: var(--gm-accent-text);
+  font-weight: 600;
+}
+
+.gm-w40-toggle-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--gm-accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.gm-w40-guide {
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-glass-card-solid);
+  border: 1px solid var(--gm-border);
+}
+
+.gm-w40-guide-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gm-w40-guide-text,
+.gm-w40-guide-progress,
+.gm-w40-guide-note,
+.gm-w40-guide-alias {
+  overflow-wrap: anywhere;
+}
+
+.gm-w40-guide-progress {
+  color: var(--gm-text-2);
+}
+
+.gm-w40-guide-note {
+  color: var(--gm-text-2);
+}
+
+.gm-w40-guide-alias {
+  color: var(--gm-text-2);
+}
+
+.gm-w40-guide-branch {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border-subtle);
+}
+
+.gm-w40-guide-steps,
+.gm-w40-guide-extra,
+.gm-w40-guide-step-detail {
+  width: 100%;
+  min-width: 0;
+}
+
+.gm-w40-guide-extra {
+  padding-top: 8px;
+  border-top: 1px dashed var(--gm-border-subtle);
+}
+
+.gm-w40-guide-extra-item {
+  padding: 8px 10px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border-subtle);
+}
+
+.gm-w40-guide-step-detail {
+  padding: 8px 10px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border-subtle);
+}
+
+.gm-w40-guide-gaps {
+  width: 100%;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--gm-text-2);
+}
+
+.gm-w40-guide-gaps summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--gm-text-2);
+  overflow-wrap: anywhere;
+}
+
+.gm-w40-guide-gaps .gm-w40-list {
+  margin-top: 6px;
+}
+
+.gm-w40-jump {
+  white-space: normal;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+@media (max-width: 520px) {
+  .gm-w40-guide {
+    padding: 10px;
+  }
+
+  .gm-w40-hero,
+  .gm-w40-detail {
+    padding: 12px;
+  }
+
+  .gm-w40-tab {
+    font-size: 12.5px;
+    padding: 6px 8px;
+  }
+
+  .gm-w40-item {
+    padding: 10px;
+  }
+
+  .gm-w40-hero-cta {
+    width: 100%;
+  }
+
+  .gm-w40-hero-cta > .astryx-button {
+    width: 100%;
+  }
+}

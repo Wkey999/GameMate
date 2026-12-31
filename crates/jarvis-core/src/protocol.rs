@@ -380,6 +380,13 @@ pub struct PersonaConfig {
     /// 拾取新装备时主动搭一句（想知道来头可追问）。
     #[serde(default = "default_pickup_intro_enabled")]
     pub pickup_intro_enabled: bool,
+    /// 附着《鸣潮》后自动待机并在方块对决时用当前搭档语音/电影字幕指导（默认开启并持久化）。
+    #[serde(default = "default_auto_wuwa_dice_enabled")]
+    pub auto_wuwa_dice_enabled: bool,
+}
+
+fn default_auto_wuwa_dice_enabled() -> bool {
+    true
 }
 
 impl PersonaConfig {
@@ -413,6 +420,7 @@ impl Default for PersonaConfig {
             idle_banter_enabled: true,
             idle_banter_after_secs: 300,
             pickup_intro_enabled: true,
+            auto_wuwa_dice_enabled: true,
         }
     }
 }
@@ -712,6 +720,21 @@ impl Default for AdvancedSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GameNote {
+    #[serde(default)]
+    pub revision:u64,
+    pub game_id:String,
+    pub progress:String,
+    pub goal:String,
+    pub source:String,
+    pub updated_ms:i64,
+    pub muted:bool,
+    pub completed:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub diagnostic:Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryItem {
     pub id: String,
     pub text: String,
@@ -836,6 +859,12 @@ pub struct MemorySuggestion {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotStatus {
     #[serde(default)]
+    pub announcer: crate::pipeline::announcer::AnnouncerState,
+    #[serde(default)]
+    pub continuity: Option<GameNote>,
+    #[serde(default)] pub dice_auto: crate::pipeline::dice::auto::AutoStatus,
+    #[serde(default)] pub dice: Option<crate::pipeline::dice::Report>,
+    #[serde(default)]
     pub minecraft_pack: Option<crate::minecraft::modpack::Overview>,
     #[serde(skip)]
     pub(crate) minecraft_cache: Option<std::sync::Arc<crate::minecraft::modpack::Pack>>,
@@ -950,6 +979,376 @@ pub struct PersonaVoicePreview {
     pub persona_id: Option<String>,
 }
 
+// ===== Announcer（全通道 AI 播报官）配置与协议 =====
+
+/// 播报详细度：正常 / 简短 / 静音（不发声，仅保留记录）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnouncerVerbosity {
+    #[default]
+    Normal,
+    Brief,
+    Muted,
+}
+
+impl AnnouncerVerbosity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Brief => "brief",
+            Self::Muted => "muted",
+        }
+    }
+    /// 「太吵了」：降一级详细度。
+    pub fn quieter(self) -> Self {
+        match self {
+            Self::Normal => Self::Brief,
+            Self::Brief | Self::Muted => Self::Muted,
+        }
+    }
+}
+
+/// 桌面通知来源的取文模式：仅来源与计数（默认）/ 允许带正文摘要。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WinNotifySourceMode {
+    #[default]
+    SourceCountOnly,
+    SummaryWithBody,
+}
+
+/// 单个桌面通知应用（微信 / Teams / WorkBuddy 等）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WinNotifyAppConfig {
+    pub app_id: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub mode: WinNotifySourceMode,
+    pub allow_cloud_summary: bool,
+    pub allow_cloud_tts: bool,
+    pub aumid_candidates: Vec<String>,
+    pub learned_aumid: Option<String>,
+}
+
+impl Default for WinNotifyAppConfig {
+    fn default() -> Self {
+        Self {
+            app_id: String::new(),
+            display_name: String::new(),
+            enabled: true,
+            mode: WinNotifySourceMode::SourceCountOnly,
+            allow_cloud_summary: false,
+            allow_cloud_tts: true,
+            aumid_candidates: Vec::new(),
+            learned_aumid: None,
+        }
+    }
+}
+
+impl WinNotifyAppConfig {
+    fn im_preset(app_id: &str, display_name: &str, aumid_candidates: &[&str]) -> Self {
+        Self {
+            app_id: app_id.into(),
+            display_name: display_name.into(),
+            enabled: true,
+            mode: WinNotifySourceMode::SourceCountOnly,
+            allow_cloud_summary: false,
+            allow_cloud_tts: true,
+            aumid_candidates: aumid_candidates.iter().map(|s| s.to_string()).collect(),
+            learned_aumid: None,
+        }
+    }
+
+    fn tool_preset(app_id: &str, display_name: &str, aumid_candidates: &[&str]) -> Self {
+        Self {
+            app_id: app_id.into(),
+            display_name: display_name.into(),
+            enabled: true,
+            mode: WinNotifySourceMode::SummaryWithBody,
+            allow_cloud_summary: true,
+            allow_cloud_tts: true,
+            aumid_candidates: aumid_candidates.iter().map(|s| s.to_string()).collect(),
+            learned_aumid: None,
+        }
+    }
+
+    /// 是否匹配给定的 WinRT AUMID（支持完整大小写无关匹配，以及路径尾段文件名/无 `.exe` 主干匹配，
+    /// 例如兼容本机微信 `D:\program\Weixin\Weixin.exe` 匹配 `Weixin`）。
+    pub fn matches_aumid(&self, aumid: &str) -> bool {
+        let aumid = aumid.trim();
+        if aumid.is_empty() {
+            return false;
+        }
+        let tail = aumid.rsplit(['\\', '/']).next().unwrap_or(aumid).trim();
+        let stem = tail
+            .strip_suffix(".exe")
+            .or_else(|| tail.strip_suffix(".EXE"))
+            .unwrap_or(tail);
+        let matches_candidate = |cand: &str| {
+            let c = cand.trim();
+            if c.is_empty() {
+                return false;
+            }
+            c.eq_ignore_ascii_case(aumid)
+                || c.eq_ignore_ascii_case(tail)
+                || c.eq_ignore_ascii_case(stem)
+        };
+        matches_candidate(&self.app_id)
+            || self.learned_aumid.as_deref().is_some_and(matches_candidate)
+            || self.aumid_candidates.iter().any(|c| matches_candidate(c))
+    }
+}
+
+/// 一个 CLI / Harness 转发来源（CodeBuddy / WorkBuddy / WorkBuddy AI / Codex / Antigravity / Claude Code / DSH）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CliSourceConfig {
+    pub cli_id: String,
+    pub enabled: bool,
+}
+
+impl Default for CliSourceConfig {
+    fn default() -> Self {
+        Self {
+            cli_id: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+pub const ANNOUNCER_CLI_IDS: &[&str] = &[
+    "codebuddy",
+    "workbuddy",
+    "workbuddy_ai",
+    "codex",
+    "antigravity",
+    "claude",
+    "dsh",
+];
+pub const ANNOUNCER_WEBHOOK_DEFAULT_PORT: u16 = 18765;
+
+/// 全通道播报官配置。所有字段带 serde 默认值，旧版本配置档可直接加载。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnnouncerConfig {
+    pub version: u32,
+    pub revision: u64,
+    pub enabled: bool,
+    pub desktop_mode_enabled: bool,
+    pub verbosity: AnnouncerVerbosity,
+    pub quiet_until: Option<i64>,
+    pub use_fast_model: bool,
+    pub idle_defer_enabled: bool,
+    pub idle_pause_secs: u32,
+    pub approval_reminder_enabled: bool,
+    pub approval_reminder_secs: u32,
+    pub cooldown_secs: u32,
+    pub merge_window_secs: u32,
+    pub event_ttl_secs: u32,
+    pub webhook_enabled: bool,
+    pub webhook_port: u16,
+    pub webhook_token: String,
+    pub cli_sources: Vec<CliSourceConfig>,
+    pub win_notify_enabled: bool,
+    pub win_notify_apps: Vec<WinNotifyAppConfig>,
+}
+
+/// 常用桌面通知应用默认预设：
+/// - 统一默认 `allow_cloud_tts = true`（沿用当前搭档音色，不再默认降级为本地 SAPI）；
+/// - 分层隐私：聊天 IM（微信 / Teams / QQ / 飞书 / 钉钉）默认 `source_count_only` + `allow_cloud_summary = false`；
+///   AI 工具（WorkBuddy / WorkBuddy AI / ChatGPT / Orca / Muse）默认 `summary_with_body` + `allow_cloud_summary = true`。
+pub fn default_win_notify_apps() -> Vec<WinNotifyAppConfig> {
+    vec![
+        WinNotifyAppConfig::im_preset("Weixin", "微信", &["Weixin", "WeChat"]),
+        WinNotifyAppConfig::im_preset(
+            "MSTeams_8wekyb3d8bbwe!MSTeams",
+            "Microsoft Teams",
+            &["MSTeams_8wekyb3d8bbwe!MSTeams", "Teams"],
+        ),
+        WinNotifyAppConfig::im_preset("QQ", "QQ", &["QQ", "Tencent.QQ"]),
+        WinNotifyAppConfig::im_preset(
+            "Feishu",
+            "飞书",
+            &[
+                "Feishu",
+                "Lark",
+                "Bytedance.Feishu",
+                "com.bytedance.feishu",
+                "com.electron.Feishu",
+            ],
+        ),
+        WinNotifyAppConfig::im_preset("DingTalk", "钉钉", &["DingTalk", "DingTalkLauncher"]),
+        WinNotifyAppConfig::tool_preset(
+            "WorkBuddy.WorkBuddy",
+            "WorkBuddy",
+            &["WorkBuddy.WorkBuddy"],
+        ),
+        WinNotifyAppConfig::tool_preset(
+            "WorkBuddy.WorkBuddyAI",
+            "WorkBuddy AI",
+            &["WorkBuddy.WorkBuddyAI"],
+        ),
+        WinNotifyAppConfig::tool_preset(
+            "OpenAI.Codex_2p2nqsd0c76g0!App",
+            "ChatGPT",
+            &[
+                "OpenAI.Codex_2p2nqsd0c76g0!App",
+                "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!App",
+                "ChatGPT",
+            ],
+        ),
+        WinNotifyAppConfig::tool_preset("com.stablyai.orca", "Orca", &["com.stablyai.orca", "Orca"]),
+        WinNotifyAppConfig::tool_preset(
+            "Facebook.Muse_8xx8rvfyw5nnt!App",
+            "Muse",
+            &["Facebook.Muse_8xx8rvfyw5nnt!App", "Muse"],
+        ),
+    ]
+}
+
+impl Default for AnnouncerConfig {
+    fn default() -> Self {
+        Self {
+            version: 2,
+            revision: 0,
+            enabled: false,
+            desktop_mode_enabled: true,
+            verbosity: AnnouncerVerbosity::Normal,
+            quiet_until: None,
+            use_fast_model: true,
+            idle_defer_enabled: false,
+            idle_pause_secs: 2,
+            approval_reminder_enabled: true,
+            approval_reminder_secs: 60,
+            cooldown_secs: 5,
+            merge_window_secs: 1,
+            event_ttl_secs: 120,
+            webhook_enabled: false,
+            webhook_port: ANNOUNCER_WEBHOOK_DEFAULT_PORT,
+            webhook_token: String::new(),
+            cli_sources: ANNOUNCER_CLI_IDS
+                .iter()
+                .map(|id| CliSourceConfig {
+                    cli_id: (*id).into(),
+                    enabled: true,
+                })
+                .collect(),
+            win_notify_enabled: false,
+            win_notify_apps: default_win_notify_apps(),
+        }
+    }
+}
+
+impl AnnouncerConfig {
+    /// 补齐新增的固定 CLI 来源（如 `workbuddy` / `workbuddy_ai`），绝不覆盖用户已有条目。
+    pub fn ensure_default_cli_sources(&mut self) {
+        for cli_id in ANNOUNCER_CLI_IDS {
+            if !self.cli_sources.iter().any(|s| s.cli_id == *cli_id) {
+                self.cli_sources.push(CliSourceConfig {
+                    cli_id: (*cli_id).into(),
+                    enabled: true,
+                });
+            }
+        }
+    }
+
+    /// 加载旧配置档时自动补齐新增的默认 CLI 来源、常用桌面通知软件预设及缺失 AUMID 候选，
+    /// 并对纯旧版 `version < 2` 默认延迟参数做温和升级（绝不覆盖用户已有自定义开关与参数）。
+    pub fn ensure_default_sources(&mut self) {
+        self.ensure_default_cli_sources();
+        for preset in default_win_notify_apps() {
+            if let Some(existing) = self
+                .win_notify_apps
+                .iter_mut()
+                .find(|existing| existing.app_id.eq_ignore_ascii_case(&preset.app_id))
+            {
+                for cand in preset.aumid_candidates {
+                    if !existing
+                        .aumid_candidates
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(&cand))
+                    {
+                        existing.aumid_candidates.push(cand);
+                    }
+                }
+            } else {
+                self.win_notify_apps.push(preset);
+            }
+        }
+        if self.version < 2 {
+            if self.idle_defer_enabled
+                && self.idle_pause_secs == 5
+                && self.merge_window_secs == 3
+                && self.cooldown_secs == 20
+            {
+                self.idle_defer_enabled = false;
+                self.idle_pause_secs = 2;
+                self.merge_window_secs = 1;
+                self.cooldown_secs = 5;
+            }
+            self.version = 2;
+        }
+    }
+
+    /// 校验配置范围；任何越界都拒绝落盘，避免半损坏配置。
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.version == 0 {
+            return Err("announcer_invalid_version");
+        }
+        if self.webhook_port == 0 {
+            return Err("announcer_invalid_port");
+        }
+        if self.webhook_token.chars().count() > 128 {
+            return Err("announcer_invalid_token");
+        }
+        if self.idle_pause_secs > 60
+            || !(10..=600).contains(&self.approval_reminder_secs)
+            || self.cooldown_secs > 300
+            || self.merge_window_secs > 30
+            || !(10..=600).contains(&self.event_ttl_secs)
+        {
+            return Err("announcer_invalid_timing");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for source in &self.cli_sources {
+            if !ANNOUNCER_CLI_IDS.contains(&source.cli_id.as_str()) || !seen.insert(source.cli_id.as_str()) {
+                return Err("announcer_invalid_cli_source");
+            }
+        }
+        let mut seen_apps = std::collections::HashSet::new();
+        for app in &self.win_notify_apps {
+            if app.app_id.trim().is_empty()
+                || app.app_id.chars().count() > 128
+                || !seen_apps.insert(app.app_id.as_str())
+            {
+                return Err("announcer_invalid_win_app");
+            }
+        }
+        Ok(())
+    }
+
+    /// 当前是否处于「安静」窗口（到期自动恢复原档，不需要额外状态）。
+    pub fn quiet_active(&self, now_ms: i64) -> bool {
+        self.quiet_until.is_some_and(|until| until > now_ms)
+    }
+
+    /// 有效详细度：安静窗口内按静音处理。
+    pub fn effective_verbosity(&self, now_ms: i64) -> AnnouncerVerbosity {
+        if self.quiet_active(now_ms) {
+            AnnouncerVerbosity::Muted
+        } else {
+            self.verbosity
+        }
+    }
+
+    pub fn cli_enabled(&self, cli_id: &str) -> bool {
+        self.cli_sources
+            .iter()
+            .any(|s| s.cli_id == cli_id && s.enabled)
+    }
+}
+
 /// Commands accepted by `jarvis-core` from any UI shell or plugin host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload", rename_all = "snake_case")]
@@ -1005,6 +1404,10 @@ pub enum CoreCommand {
     ClearConversation,
     OpenConversationArchive(u64),
     UpdatePlayerPreferences(String),
+    DiceAuto(bool),
+    DismissDice(u64),
+    Dice(crate::pipeline::dice::Board),
+    Continuity { revision:u64, game_id:String, action:String, #[serde(default)] progress:Option<String>, #[serde(default)] goal:Option<String> },
     ListMemories,
     AddMemory { text: String, kind: String },
     UpdateMemory { id: String, text: String, kind: String },
@@ -1047,6 +1450,32 @@ pub enum CoreCommand {
     CancelMicCheck { request_id: String },
     ToggleMinecraftMod { file_name: String, enable: bool },
     GetSnapshotStatus,
+    // ===== Announcer 窄命令（全通道播报官） =====
+    AnnouncerGetState,
+    AnnouncerUpdateConfig {
+        expected_revision: u64,
+        patch: serde_json::Value,
+    },
+    AnnouncerPreviewHookInstall {
+        cli_id: String,
+    },
+    AnnouncerApplyHookInstall {
+        cli_id: String,
+        #[serde(default)]
+        preview_id: Option<String>,
+    },
+    AnnouncerRemoveHookInstall {
+        cli_id: String,
+    },
+    AnnouncerRequestWinNotifyAccess,
+    AnnouncerRunWinNotifyDiagnostics,
+    AnnouncerTestSpeak {
+        #[serde(default)]
+        sample_kind: String,
+        #[serde(default)]
+        text_override: Option<String>,
+    },
+    AnnouncerClearQueue,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1104,6 +1533,12 @@ pub enum CoreEvent {
     ConversationStorageFailed,
     ConversationStorageRecovered,
     MemorySuggestionChanged(Option<MemorySuggestion>),
+    DiceAutoChanged(crate::pipeline::dice::auto::AutoStatus),
+    AnnouncerStateChanged(Box<crate::pipeline::announcer::AnnouncerState>),
+    DiceDismissed(u64),
+    DiceChanged(crate::pipeline::dice::Report),
+    ContinuityChanged(Option<GameNote>),
+    ContinuityNotice { game_id:String, text:String },
     MemoriesChanged(Vec<MemoryItem>),
     RemindersChanged(Vec<PendingReminder>),
     PlayerPreferencesUpdated(String),

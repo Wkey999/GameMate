@@ -1944,8 +1944,16 @@ impl JarvisRuntime {
         }
         if attached_image.is_none() {
             if let UtteranceDecision::Ask(question) = &decision {
+                if self.dice_input(question,&snapshot_before,include_screenshot,initial_speech_gen).await || self.continuity_input(question,&snapshot_before,initial_speech_gen).await {
+                    self.reset_to_listening().await;
+                    return;
+                }
                 if let Some(metric) = perf_check::requested(question) {
                     self.performance_reply(question, metric, &snapshot_before, initial_speech_gen, input_ended_at).await;
+                    return;
+                }
+                // 播报官语音调频：仅在真实用户话轮入口识别，通知正文永不进入这里。
+                if self.announcer_voice_command(question, &snapshot_before, initial_speech_gen).await {
                     return;
                 }
                 if universal::route(&snapshot_before.game_status,question)

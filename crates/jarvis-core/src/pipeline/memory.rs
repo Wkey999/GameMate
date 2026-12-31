@@ -133,6 +133,10 @@ impl JarvisRuntime {
         let mut state = self.state.write().await;
         state.memories = items;
         state.memories_migrated = migrated;
+        if purge {
+            state.continuity = None;
+            let _ = self.events_tx.send(CoreEvent::ContinuityChanged(None));
+        }
         if let Some(list) = reminders {
             self.publish_reminders(&mut state, list);
             self.memory_loaded.store(true, Ordering::Release);

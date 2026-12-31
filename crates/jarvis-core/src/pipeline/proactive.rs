@@ -237,6 +237,13 @@ impl JarvisRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     }
+    pub(super) fn proactive_muted(
+        &self,
+        cfg: &crate::protocol::ProactiveConfig,
+        now: NaiveDateTime,
+    ) -> bool {
+        self.schedule().muted(cfg, now)
+    }
     pub(super) fn clear_companion_context(&self) {
         let mut plan = self.schedule();
         plan.pending = None;
@@ -448,19 +455,42 @@ impl JarvisRuntime {
         }
     }
 
+    pub(super) fn game_event_allowed(&self,s:&SnapshotStatus,now:NaiveDateTime)->bool{
+        let p=&s.persona_config.proactive;
+        (matches!(s.game_status,GameAttachStatus::Attached{..}) || (s.game_status==GameAttachStatus::NoGame && foreground_wuthering_cloud_pid().is_some()))
+            && p.proactive_companion_preset != ProactivePreset::Quiet
+            && !self.schedule().muted(p,now)
+            && !s.continuity.as_ref().is_some_and(|n|n.muted)
+            && !self.mic_flags.recording.load(Ordering::Acquire)
+            && !self.mic_flags.ptt_held.load(Ordering::Acquire)
+            && !(s.audio_config.auto_protect_coop_voice && s.coop_voice_active)
+            && !self.qa_in_flight.load(Ordering::Acquire)
+            && (self.synthetic || s.game_status==GameAttachStatus::NoGame || self.attached_pid.try_read().is_ok_and(|pid|pid.is_some_and(pbz::foreground)))
+    }
+
+    pub(super) fn continuity_ready(&self, s:&SnapshotStatus, now:NaiveDateTime)->bool {
+        s.running && s.persona_config.proactive_radar_enabled
+            && self.game_event_allowed(s,now)
+            && !s.continuity.as_ref().is_some_and(|n|n.completed)
+            && matches!(&s.game_status,GameAttachStatus::Attached{game_id,..} if game_id=="elden_ring")
+    }
+
+    fn boss_ready(&self, s:&SnapshotStatus, time:NaiveDateTime)->bool {
+        self.continuity_ready(s,time) && s.live_telemetry.as_ref().is_some_and(|t|
+            t.game_id=="elden_ring" && time.and_local_timezone(Local).single().is_some_and(|at|
+                (0..=6000).contains(&(at.timestamp_millis().saturating_sub(t.timestamp_ms as i64)))))
+    }
+
     async fn tick_reminder(&self, clock: &impl Fn() -> NaiveDateTime, generation: u64) -> bool {
         let Some(at) = clock().and_local_timezone(Local).single() else {
             return false;
         };
         let now = at.timestamp_millis();
-        let Some(item) = self
-            .state
-            .read()
-            .await
-            .pending_reminders
-            .first()
-            .filter(|r| r.due_at_ms <= now)
-            .cloned()
+        let state=self.state.read().await;
+        let item=state.pending_reminders.iter().find(|r| r.due_at_ms<=now &&
+            (r.kind!="boss_followup" || now.saturating_sub(r.due_at_ms)>172_800_000 || self.boss_ready(&state,clock()))).cloned();
+        drop(state);
+        let Some(item)=item
         else {
             return false;
         };
@@ -471,7 +501,7 @@ impl JarvisRuntime {
         }
         let epoch = self.schedule().epoch;
         let mut state = self.state.write().await;
-        if !self.companion_ready(&state, clock(), generation, epoch)
+        if (item.kind=="boss_followup" && !self.boss_ready(&state,clock())) || !self.companion_ready(&state, clock(), generation, epoch)
             || self.last_activity_at.lock().await.elapsed() < Duration::from_secs(2)
             || !state.pending_reminders.contains(&item)
         {
@@ -558,7 +588,7 @@ impl JarvisRuntime {
             return false;
         };
         let final_time = clock();
-        if !self.companion_safe(&state, final_time, generation, epoch)
+        if (item.kind=="boss_followup" && !self.boss_ready(&state,final_time)) || !self.companion_safe(&state, final_time, generation, epoch)
             || !matches!(
                 state.voice_phase,
                 VoicePhase::Listening | VoicePhase::PreparingSpeech
@@ -1095,6 +1125,35 @@ async fn short_line(api: &ApiProviderConfig, prompt: String) -> Option<String> {
     .then(|| text.into())
 }
 
+/// 播报官快模型短句：复用同一短句通道（1.5s 超时、不重试、单句 ≤36 字）。
+pub(super) async fn short_line_announcer(api: &ApiProviderConfig, prompt: String) -> Option<String> {
+    let key = load_api_key_for_base_url_dpapi(&api.base_url).ok()??;
+    if key.trim().is_empty() {
+        return None;
+    }
+    let endpoint = format!("{}/chat/completions", api.base_url.trim_end_matches('/'));
+    let body = short_line_payload(api, &prompt);
+    let bytes = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1500))
+        .build()
+        .ok()?
+        .post(endpoint)
+        .bearer_auth(key)
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .bytes()
+        .await
+        .ok()?;
+    let result: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let text = result["choices"][0]["message"]["content"].as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,6 +1219,26 @@ mod tests {
         }
         *rt.last_activity_at.lock().await = Instant::now() - Duration::from_secs(10);
         rt
+    }
+
+    #[tokio::test]
+    async fn boss_requires_fresh_foreground_game_and_no_recording() {
+        let rt=fixture().await;
+        let mut s=rt.state.write().await;
+        s.game_status=GameAttachStatus::Attached{game_id:"elden_ring".into(),display_name:"fixture".into(),save_tier:"test".into()};
+        let time=at(12,0,0);
+        let ms=time.and_local_timezone(Local).single().unwrap().timestamp_millis();
+        s.live_telemetry=Some(serde_json::from_value(serde_json::json!({"game_id":"elden_ring","source":"test","timestamp_ms":ms,"in_combat":false,"summary_line":""})).unwrap());
+        assert!(rt.boss_ready(&s,time));
+        assert!(!rt.boss_ready(&s,time+chrono::Duration::seconds(7)));
+        rt.mic_flags.recording.store(true,Ordering::Release);
+        assert!(!rt.boss_ready(&s,time));
+        rt.mic_flags.recording.store(false,Ordering::Release);
+        let mut no_focus=rt.clone();
+        no_focus.synthetic=false;
+        assert!(!no_focus.boss_ready(&s,time));
+        s.game_status=GameAttachStatus::Attached{game_id:"manual:42".into(),display_name:"fixture".into(),save_tier:"test".into()};
+        assert!(!rt.boss_ready(&s,time));
     }
 
     #[test]

@@ -3,11 +3,11 @@
   "productName": "GameMate",
   "mainBinaryName": "GameMate",
   "identifier": "com.wkey999.gamemate",
-  "version": "2.3.1",
+  "version": "2.3.8",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "pnpm run build",
+    "beforeBuildCommand": "pnpm run prepare:hook-relay && pnpm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -53,7 +53,8 @@
       "resources/sensevoice-worker/sensevoice-worker.exe",
       "resources/sensevoice-worker/_internal/**/*",
       "resources/GameMate-EldenRing-Offline-Mod.zip",
-      "resources/gamemate_er_telemetry.dll"
+      "resources/gamemate_er_telemetry.dll",
+      "resources/gamemate-hook-relay.exe"
     ],
     "windows": {
       "nsis": {

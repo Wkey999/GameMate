@@ -31,6 +31,8 @@ reqwest = { version = "0.13.2", default-features = false }
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 jsonschema = { version = "0.38", default-features = false }
+jsonc-parser = { version = "0.35", features = ["cst", "serde", "serde_json"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
 process-wrap = { version = "11", features = ["tokio1"] }
 
 [dev-dependencies]
@@ -49,9 +51,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Cryptography",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
+    "Win32_System_Pipes",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_IO",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 windows = { version = "0.62", features = [
+    "Media_Ocr","Graphics_Imaging","Storage_Streams","Globalization","Foundation_Collections",
     "Foundation",
     "Media_Control",
     "Win32_Foundation",

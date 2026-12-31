@@ -16,7 +16,7 @@ import {
 } from '@astryxdesign/core';
 import { modelDownloadActive, subscribeModelDownload, fetchSystemReadings, openPreparationReport, type ApiKeyProvider } from '../services/coreBridge';
 import { PREPARATION_QUESTION_LIMIT, type usePreparationChat } from '../services/preparationChat';
-import { isTauri } from '../theme/native';
+import { isCoreRuntimeConnected } from '../services/coreBridge';
 import { useDraftNavigation } from './SettingsPanels';
 import { MicrophoneCheck } from './MicrophoneCheck';
 import type {
@@ -534,7 +534,7 @@ export function PreFlight({
             <VStack gap={2}>
               <HStack gap={2} align="center">
                 <Heading level={4}>系统读数</Heading>
-                <Badge variant="neutral" label={isTauri() ? '本机实测' : '预览演示数据'} />
+                <Badge variant="neutral" label={isCoreRuntimeConnected() ? '本机实测' : '预览演示数据'} />
               </HStack>
               <VStack gap={1}>
                 {sysChecks.map((c) => {

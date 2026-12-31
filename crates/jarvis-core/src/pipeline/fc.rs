@@ -949,15 +949,21 @@ impl JarvisRuntime {
             }
             BuiltinCall::VideoPlay { query, platform } => {
                 let pot_port = settings.desktop_plugins.pot_port;
-                let msg = tokio::task::spawn_blocking(move || {
-                    crate::tools::desktop_plugins::execute_video_search_play(&query, platform, pot_port)
-                })
-                .await
-                .unwrap_or_else(|_| Err("视频播放启动失败。".into()))
-                .unwrap_or_else(|e| e);
-                self.record_agent_reply(original, msg.clone()).await;
-                self.queue_agent_notice(msg, None).await;
-                FcDispatch::Handled("已处理视频搜索播放请求。".into())
+                let rt=self.clone();
+                let expected=fence.clone();
+                let epoch=self.vault_epoch.load(Ordering::SeqCst);
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::tools::desktop_plugins::execute_video_search_play(&query, platform, pot_port,|| {
+                        let state=rt.state.blocking_read();
+                        !rt.synthetic && rt.vault_epoch.load(Ordering::SeqCst)==epoch
+                            && rt.fc_state_valid(&state,&expected) && state.advanced_settings.desktop_plugins.enabled
+                    })
+                }).await.unwrap_or_else(|_| Err("视频播放启动失败。".into()));
+                if !self.fc_fence_valid(fence).await || self.vault_epoch.load(Ordering::SeqCst)!=epoch {return FcDispatch::Cancelled;}
+                match result {
+                    Ok(msg)=>FcDispatch::Handled(msg),
+                    Err(msg)=>FcDispatch::Blocked(msg),
+                }
             }
             BuiltinCall::VideoDownload { target, tool } => {
                 let preview = format!("下载视频：{target}（保存至 Downloads 目录）");

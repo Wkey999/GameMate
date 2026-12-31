@@ -1,0 +1,910 @@
+[
+  {
+    "id": "dice",
+    "kind": "event",
+    "title": "方块对决·命运博弈（常驻玩法）",
+    "aliases": ["方块对决", "命运博弈", "方块常驻"],
+    "summary": "4.0 常驻方块玩法；限时奖励到期后，常驻玩法仍可继续游玩。",
+    "requirements": ["联觉等级 14 级", "核对旧伊甸或离开水牛岩的剧情节点"],
+    "steps": ["在活动页确认常驻入口已解锁", "按需完成对局，失败会损失旧瓶盖"],
+    "pitfalls": ["未核分档与补发规则前，不报损失金额", "02/01 11:59 只关闭限时奖励，不关闭常驻玩法"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/json/G152/zh/article/6045.json",
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://nod.wiki/zh-cn/wuthering-waves/wiki/events/112100001"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "dice-bonus",
+    "kind": "event",
+    "title": "方块对决·命运博弈（限时奖分）",
+    "aliases": ["方块限时奖励", "命运博弈限时奖"],
+    "summary": "方块对决的限时奖励窗口，与常驻玩法分开保存。",
+    "requirements": ["更新后开放（具体时刻未公布）", "联觉等级 14 级", "核对旧伊甸或离开水牛岩的剧情节点"],
+    "steps": ["到期前确认限时奖励是否已领取", "到期后仍从常驻入口进入玩法"],
+    "pitfalls": ["公告只精确到分钟，02/01 11:59 后不再承诺还能操作", "分档与补发规则未核，不报损失金额"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T11:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "buffalo-gold",
+    "kind": "event",
+    "title": "布法罗淘金记",
+    "aliases": ["淘金记", "布法罗淘金"],
+    "summary": "水牛岩常驻探索目标，按淘金地志、悬赏追猎、雨幕竞速三页找未完成项。",
+    "requirements": ["联觉等级 8 级", "到达水牛岩"],
+    "steps": ["按三页分类查看未完成目标", "按累计旧弹壳计算等级，不预设要找 NPC 交付"],
+    "pitfalls": ["常驻内容没有统一截止时间，不按限时活动提醒", "等级按累计旧弹壳算，不引导去找交付 NPC"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "new-federation-traces",
+    "kind": "event",
+    "title": "新邦旧痕",
+    "aliases": ["停影", "七处停影"],
+    "summary": "常驻留影内容，七处停影逐处核对是拍照还是地点搜寻。",
+    "requirements": ["完成第五章第一幕后开放"],
+    "steps": ["逐处确认停影类型是拍照还是地点搜寻", "分别记录每处是否完成"],
+    "pitfalls": ["不能默认七个区域各有一个停影", "常驻内容不随版本限时关闭"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "armor-leap",
+    "kind": "event",
+    "title": "铠影跃升",
+    "aliases": ["隧铠跃升", "高危区域数据采集", "海维夏投影挑战"],
+    "summary": "常驻隧铠挑战，区分高危区域数据采集与海维夏投影挑战。",
+    "requirements": ["联觉等级 14 级", "已获得隧铠"],
+    "steps": ["先确认目标是数据采集还是投影挑战", "失败时先查隧铠模式与强化条件"],
+    "pitfalls": ["推荐等级不是硬门槛，不当成解锁条件", "两类挑战完成条件不同，不合并计数"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://nod.wiki/zh-cn/wuthering-waves/wiki/events/112300001"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "wilderness-gift",
+    "kind": "event",
+    "title": "旷野赠礼",
+    "aliases": ["七日签到", "旷野签到"],
+    "summary": "限时七日签到，按玩家确认的天数计算剩余可签天数。",
+    "requirements": ["更新后开放（具体时刻未公布）", "联觉等级 8 级"],
+    "steps": ["先确认已登录状态，再区分已领奖与未领奖", "按本人确认的签到天数推算剩余可签天数"],
+    "pitfalls": ["已登录不等于已领奖", "02/01 03:59 到期后不再提醒签到"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "federation-invite",
+    "kind": "event",
+    "title": "新联邦·启幕邀约",
+    "aliases": ["启幕邀约", "主线邀约"],
+    "summary": "主线限时奖励，按第一幕完成节点查看，最多 300 星声。",
+    "requirements": ["更新后开放（具体时刻未公布）", "联觉等级 14 级", "推进至第一幕对应完成节点"],
+    "steps": ["核对第一幕完成节点后查看可领档位", "区分限时奖励与常驻主线进度"],
+    "pitfalls": ["倒计时只约束奖励，主线剧情到期仍保留", "不与网页回归邀约混用名称或状态"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T11:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "shadow-trace",
+    "kind": "event",
+    "title": "昔影寻踪",
+    "aliases": ["老照片", "找景", "留影寻踪"],
+    "summary": "限时找景：先在地图猜位置到 100 分，再到实地用深感相机复现。",
+    "requirements": ["联觉等级 8 级", "到达旧伊甸", "2026-12-31 04:00 后开放"],
+    "steps": ["当天两份委托分开保存", "先在地图反复猜位置直到 100 分", "满分后到实地用深感相机复现"],
+    "pitfalls": ["12/31 03:59 前只显示预告，不引导实地找景", "两张图进度独立，切图、撤销或语音打断不能复制另一张进度", "当天图像开放后核验，不预设答案"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": "2026-12-31T04:00:00+08:00",
+    "end": "2027-01-14T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "warzone-clash",
+    "kind": "event",
+    "title": "战域交锋",
+    "aliases": ["同步率挑战", "双同步率"],
+    "summary": "限时挑战，角色与隧铠两条同步率都满后才能升级。",
+    "requirements": ["联觉等级 14 级", "已获得隧铠", "2027-01-14 10:00 后开放"],
+    "steps": ["分别检查角色同步率与隧铠同步率", "两条都满后再确认升级"],
+    "pitfalls": ["只有角色同步条满时，不宣称已升级", "具体关卡开放后另核"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": "2027-01-14T10:00:00+08:00",
+    "end": "2027-02-01T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "dream-in-shell",
+    "kind": "event",
+    "title": "壳中之梦",
+    "aliases": ["壳中梦"],
+    "summary": "限时独立签到，进度不继承旷野赠礼。",
+    "requirements": ["联觉等级 8 级", "2027-01-14 10:00 后开放"],
+    "steps": ["单独记录壳中之梦的签到状态", "提醒前先确认当天是否已签到"],
+    "pitfalls": ["不与旷野赠礼共用天数或领奖状态", "01/14 10:00 前只显示预告"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": "2027-01-14T10:00:00+08:00",
+    "end": "2027-02-01T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "tide-explore",
+    "kind": "event",
+    "title": "踏潮探历·布法罗山脉",
+    "aliases": ["踏潮探历", "布法罗探历"],
+    "summary": "限时探索委托，拆分当日目标、探历札记获取与剩余。",
+    "requirements": ["联觉等级 14 级", "2027-01-21 04:00 后开放"],
+    "steps": ["查看当日目标与探历札记获取量", "分别记录已获得与剩余数量", "使用补给前说明其随机性"],
+    "pitfalls": ["补给有随机性，不把可获得说成已获得", "01/21 04:00 前只显示预告"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/91cwzbgackxcwx7gcj-1797596752422.png",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": "2027-01-21T04:00:00+08:00",
+    "end": "2027-02-01T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "double-echo",
+    "kind": "event",
+    "title": "回音盈域·双倍",
+    "aliases": ["回音盈域", "双倍模拟与凝素领域"],
+    "summary": "限时双倍掉落，覆盖模拟与凝素领域，需要结晶波片。",
+    "requirements": ["联觉等级 14 级", "消耗结晶波片"],
+    "steps": ["在模拟或凝素领域确认双倍生效", "按剩余结晶波片安排次数"],
+    "pitfalls": ["每日次数未核，不估算剩余次数", "双倍只在 01/07 04:00 至 01/14 03:59 内生效"],
+    "sources": [
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6007"
+    ],
+    "verified": "official",
+    "start": "2027-01-07T04:00:00+08:00",
+    "end": "2027-01-14T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "double-tune",
+    "kind": "event",
+    "title": "声弦涤荡·双倍",
+    "aliases": ["声弦涤荡", "双倍无音清剿"],
+    "summary": "限时双倍掉落，覆盖无音清剿，需要结晶波片。",
+    "requirements": ["联觉等级 19 级", "消耗结晶波片"],
+    "steps": ["在无音清剿确认双倍生效", "按剩余结晶波片安排次数"],
+    "pitfalls": ["每日次数未核，不估算剩余次数", "等级门槛 19 级高于回音盈域，不混用"],
+    "sources": [
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/7wd3l1qokvhl0rpk4w-1797596774333.png",
+      "https://mc.kurogames.com/main/news/detail/6007"
+    ],
+    "verified": "official",
+    "start": "2027-01-25T04:00:00+08:00",
+    "end": "2027-02-01T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "web-return",
+    "kind": "event",
+    "title": "网页回归邀约",
+    "aliases": ["回归邀约", "召回好友"],
+    "summary": "网页回归活动，邀请方与回归方资格分开保存。",
+    "requirements": ["联觉等级至少 8 级", "在网页端参与，时间按 UTC+8"],
+    "steps": ["先确认是邀请方还是回归方", "邀请方最多召回 3 名同服玩家", "回归方绑定仅 1 次且不可改", "兑换奖励后查收邮件，奖励邮件有效 30 天"],
+    "pitfalls": ["星声兑换上限 480 与回归绑定 50 分列，不承诺每人拿到 530", "状态可能滞后，先等两分钟再查，不重复引导绑定", "看到邀请码只解释资格与一次绑定后果，不记录、不绑定", "02/01 23:59 结束后，已兑换奖励邮件单独计时"],
+    "sources": [
+      "https://www.taptap.cn/moment/884761171947687183?group_id=330015",
+      "https://mc.kurogames.com/main/news/detail/6007"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T23:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "collab-banner",
+    "kind": "event",
+    "title": "联动唤取「梦 行于月畔」「怒 烬中重燃」",
+    "aliases": ["联动池", "梦行于月畔", "怒烬中重燃"],
+    "summary": "4.0 联动角色与武器唤取，独立于普通分期唤取窗口。",
+    "requirements": ["更新后开放（具体时刻未公布）", "使用对应联动唤取道具"],
+    "steps": ["确认目标角色或武器属于联动池", "分别查看角色池与武器池剩余时间"],
+    "pitfalls": ["联动池是独立窗口，不套用第一阶段 01/14 09:59 截止", "3.4 累计进度与已领奖情况需延续核对"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/5929",
+      "https://mc.kurogames.com/main/news/detail/6007"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T11:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "collab-tuning",
+    "kind": "event",
+    "title": "圆梦调音",
+    "aliases": ["联动活动", "调音活动"],
+    "summary": "4.0 联动活动，截止时间与联动唤取一致。",
+    "requirements": ["更新后开放（具体时刻未公布）"],
+    "steps": ["在活动页确认联动调音进度", "按剩余时间安排未完成项"],
+    "pitfalls": ["返场结束后捕梦波纹、铭影波纹、幻梦珊瑚按 1:10000 转贝币，只提醒这三项", "3.4 累计进度与已领奖情况需延续"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/5929"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T11:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "collab-web-return",
+    "kind": "event",
+    "title": "索拉里斯回归邀约（网页）",
+    "aliases": ["网页联动活动", "索拉里斯回归"],
+    "summary": "网页端回归邀约活动，与游戏内活动分开提醒。",
+    "requirements": ["更新后开放（具体时刻未公布）", "网页端参与，时间按 UTC+8"],
+    "steps": ["在网页端确认活动是否开放", "按网页回归窗口核对截止时间"],
+    "pitfalls": ["网页活动，不在游戏内误提醒", "截止时间按网页回归邀约窗口 02/01 23:59 核对"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/5929",
+      "https://www.taptap.cn/moment/884761171947687183?group_id=330015"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T23:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "char-trial",
+    "kind": "event",
+    "title": "安娜及角色试用",
+    "aliases": ["角色试用", "安娜试用", "初露峥嵘"],
+    "summary": "角色试用入口：满足等级、指定实战检测或快速体验对应节点任一项即可入场；另有「初露峥嵘」试用挑战。",
+    "requirements": ["等级、指定实战检测或快速体验对应节点，满足任一项"],
+    "steps": ["想试角色时先给试用入口", "未达五级时先核对另外两条入场路径，不直接判锁定", "区分试用引导与抽取引导"],
+    "pitfalls": ["未达五级不直接判锁定", "试用窗口未在计划中单列，开放时间以游戏内公告为准"],
+    "sources": [
+      "https://www.taptap.cn/moment/884035058346755110?group_id=330015",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": false
+  },
+  {
+    "id": "banner-phase1",
+    "kind": "event",
+    "title": "第一阶段唤取",
+    "aliases": ["一期池", "上半唤取"],
+    "summary": "第一阶段三项角色与三项武器唤取，窗口至 2027-01-14 09:59（服务器时间）。",
+    "requirements": ["更新后开放（具体时刻未公布）"],
+    "steps": ["分别记录三项角色与三项武器的截止", "09:59 视为公告截止分钟"],
+    "pitfalls": ["09:59 是公告截止分钟，不是 10:00", "不从其他活动的换期时间倒推第一阶段开始时间"],
+    "sources": [
+      "https://www.taptap.cn/moment/884045222860816879?group_id=330015",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/spymbrr50q3iuju43e-1797596831033.png"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-01-14T09:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "banner-phase2",
+    "kind": "event",
+    "title": "第二阶段唤取",
+    "aliases": ["二期池", "下半唤取"],
+    "summary": "第二阶段唤取，2027-01-14 10:00 至 02/01 11:59（服务器时间）。",
+    "requirements": ["2027-01-14 10:00 后开放"],
+    "steps": ["01/14 10:00 后再显示第二阶段信息", "分别查看角色与武器窗口"],
+    "pitfalls": ["01/14 09:59 时仍属第一阶段，不提前开放", "联动池独立，不并入分期窗口"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/images/1797523200000/spymbrr50q3iuju43e-1797596831033.png",
+      "https://mc.kurogames.com/main/news/detail/5929"
+    ],
+    "verified": "official",
+    "start": "2027-01-14T10:00:00+08:00",
+    "end": "2027-02-01T11:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "mail-compensation",
+    "kind": "event",
+    "title": "4.0 维护与问题修复补偿邮件",
+    "aliases": ["维护补偿", "问题修复补偿"],
+    "summary": "维护、问题修复与特别邮件资格不同；本项只含维护与问题修复补偿。",
+    "requirements": ["2026-12-22 04:00 前创建角色", "已开启邮件功能"],
+    "steps": ["先核对建角时间是否早于 2026-12-22 04:00", "确认邮件功能已开启后再提示可核对"],
+    "pitfalls": ["维护、问题修复与特别邮件资格不同，不合并计入可领数", "不读取邮箱、不自动领奖", "领取有效期至下版本维护前，时刻未公布前只显示条件文案"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/json/G152/zh/article/6045.json"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": false
+  },
+  {
+    "id": "mail-special",
+    "kind": "event",
+    "title": "4.0 特别邮件",
+    "aliases": ["特别邮件", "版本特别邮件"],
+    "summary": "特别邮件与签到分开记录，登录窗口截至 2027-02-01 03:59。",
+    "requirements": ["联觉等级 2 级", "已开启邮件功能", "登录窗口截至 2027-02-01 03:59"],
+    "steps": ["先确认联觉等级与邮件功能", "登录窗口内提醒可核对特别邮件"],
+    "pitfalls": ["领取有效期至下版本更新维护前，时刻未公布前不得写死为 02/01", "与签到、维护补偿分开计数", "不读取邮箱或自动领奖"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://media-cdn-mingchao.kurogame.com/akiwebsite/website2.0/json/G152/zh/article/6045.json"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T03:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "matrix",
+    "kind": "event",
+    "title": "终焉矩阵·第三周期第一阶段",
+    "aliases": ["终焉矩阵", "周期挑战"],
+    "summary": "第三周期跨 4.0 至 4.4，第一阶段自 2026-12-29 04:00 至 4.1 维护前；先查两项成绩再提示挑战。",
+    "requirements": ["3.2 更新后深境区单期最高印记至少 24", "冥歌海墟对应再生海墟单期累计至少 3500 分", "两项条件均满足才提示挑战"],
+    "steps": ["先区分周期记录与版本活动", "缺哪项成绩只问哪项，不用角色等级推断", "入口按新版「索拉指南 → 周期挑战」核对"],
+    "pitfalls": ["只提供一项成绩时不判可挑战", "第一阶段结束于 4.1 维护前，具体时刻未公布", "全息战略·魔影收录千傀重楼·渊底遗音，与矩阵分开"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": "2026-12-29T04:00:00+08:00",
+    "end": null,
+    "permanent": false
+  },
+  {
+    "id": "quest-sand-wind",
+    "kind": "event",
+    "title": "风沙散于荒野",
+    "aliases": ["第二次竞拍", "卡卡罗飞讯"],
+    "summary": "2027-01-14 10:00 开放的支线内容，需完成第五章第一幕「锈骨的挽歌」中「协助安娜进行第二次竞拍」并接取卡卡罗飞讯。",
+    "requirements": ["2027-01-14 10:00 后开放", "完成第五章第一幕「锈骨的挽歌」中「协助安娜进行第二次竞拍」并接取卡卡罗飞讯"],
+    "steps": ["01/14 10:00 后再显示任务信息", "按任务节点核对卡卡罗飞讯"],
+    "pitfalls": ["不提前到 01/14 04:00 开放", "开放后常驻，不按其他活动截止推算"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": "2027-01-14T10:00:00+08:00",
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "platform-contest",
+    "kind": "event",
+    "title": "平台征集活动",
+    "aliases": ["征集活动"],
+    "summary": "平台侧征集活动，不在游戏内误提醒。",
+    "requirements": ["按对应平台活动页规则参与"],
+    "steps": ["先确认玩家所在平台", "按平台活动页核对时间与参与方式"],
+    "pitfalls": ["不在游戏内提醒平台活动", "官方时间未给前不从其他活动推算"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6073"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": false
+  },
+  {
+    "id": "region-wufa",
+    "kind": "region",
+    "title": "无法地带",
+    "aliases": ["无法地带 P14-P16"],
+    "summary": "七区之一：先定位地标，再区分无音区、悬赏、任务入口、飞瀑和乐谱。",
+    "requirements": ["到达新联邦对应区域"],
+    "steps": ["先定位区域地标", "按无音区、悬赏、任务入口、飞瀑、乐谱分别记录", "验证同名任务与活动入口不误跳"],
+    "pitfalls": ["同名任务与活动可能误跳，不共用进度", "精确点位待国服实机证据，社区分集不证明相邻任务是前置"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=14",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "region-huangqi",
+    "kind": "region",
+    "title": "荒弃平原",
+    "aliases": ["荒弃平原 P17-P18"],
+    "summary": "七区之一：残象聚落、收集环线、悬赏与飞瀑；刷取材料与一次性探索分开记。",
+    "requirements": ["到达新联邦对应区域"],
+    "steps": ["分别建立刷取材料路线与一次性探索路线", "记录残象聚落、悬赏与飞瀑完成情况"],
+    "pitfalls": ["刷取材料与一次性探索进度分开，不互相覆盖", "点位需实机核对"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=17",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=18",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "region-dayan",
+    "kind": "region",
+    "title": "大盐瑚泉",
+    "aliases": ["大盐瑚泉 P2-P9", "大盐瑚泉季节差异"],
+    "summary": "七区之一：同一地标按季节采两种以上外观，核对水位、喷泉、任务前置、落点与返程。",
+    "requirements": ["到达新联邦对应区域"],
+    "steps": ["分季节采集同一地标的至少两种外观", "核对水位、喷泉、任务前置与落点", "记录返程路线"],
+    "pitfalls": ["不预设可随时切季，季节切换条件待验证", "联机、剧情进度、任务锁定列为待验证条件"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=2",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=4",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=7",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=9",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S",
+      "https://www.gcores.com/articles/223476",
+      "https://www.wegame.com.cn/act/online/mc202612226fivqs3blp4g/"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "region-buffalo-south",
+    "kind": "region",
+    "title": "布法罗南脉",
+    "aliases": ["布法罗南脉 P10-P12"],
+    "summary": "七区之一：从传送点核对地表、高低差和岔路，分开验证飞行挑战、悬赏与收集遗漏。",
+    "requirements": ["到达新联邦对应区域"],
+    "steps": ["从传送点确认地表与高低差", "分别记录飞行挑战、悬赏、收集遗漏"],
+    "pitfalls": ["高低差与岔路未实机确认前不给精确点位", "飞行挑战与收集进度分开"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=10",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=12",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "region-qiongquan",
+    "kind": "region",
+    "title": "穹泉山底",
+    "aliases": ["穹泉山底 P20"],
+    "summary": "七区之一：先核地表过渡与实际入口，确认需要下潜后再标注深度与参照物。",
+    "requirements": ["到达新联邦对应区域"],
+    "steps": ["先核对地表过渡与实际入口", "确认需要下潜后再记录深度与参照物"],
+    "pitfalls": ["未确认入口前不标注深度", "下潜条件待实机验证"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=20",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "region-shazhong",
+    "kind": "region",
+    "title": "沙中海渊",
+    "aliases": ["沙中海渊 P19"],
+    "summary": "七区之一：不预设起点在水下，以入口、过渡点、深度变化和出口定位。",
+    "requirements": ["到达新联邦对应区域"],
+    "steps": ["以入口、过渡点、深度变化和出口定位", "专测同一平面标记落在不同高度"],
+    "pitfalls": ["不预设起点在水下", "同一平面标记可能落在不同高度，层级判断需实测"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=19",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "region-chenluo",
+    "kind": "region",
+    "title": "沉落海",
+    "aliases": ["沉落海 P13"],
+    "summary": "七区之一：水下地标、返程与乐谱补漏，区分宝箱未开、前置未到、层级选错和已收集。",
+    "requirements": ["到达新联邦对应区域"],
+    "steps": ["记录水下地标与返程路线", "补漏乐谱时区分未开宝箱、前置未到、层级选错、已收集"],
+    "pitfalls": ["宝箱未开不等于前置已到", "层级选错与已收集要分开判断"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/?p=13",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-federation-entry",
+    "kind": "mechanic",
+    "title": "新联邦入口",
+    "aliases": ["第五章序幕", "先行体验"],
+    "summary": "常规推进与先行体验分开：按第五章序幕引导前往，区分第四章第五幕条件与先行入口。",
+    "requirements": ["推进第五章序幕"],
+    "steps": ["先确认玩家处于已解锁、未解锁还是提前接取状态", "按对应入口给出下一步"],
+    "pitfalls": ["不把先行体验入口当作已完成第四章第五幕", "三种界面需实机补证"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://mc.kurogames.com/main/news/detail/6007"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-tunnel-armor",
+    "kind": "mechanic",
+    "title": "隧铠养成",
+    "aliases": ["隧铠升级", "核心校准数据", "模块更新协议"],
+    "summary": "核心校准数据关联开发等级，模块更新协议关联技能；五部位改装与染色另列。",
+    "requirements": ["已获得隧铠"],
+    "steps": ["先确认玩家升的是开发等级还是技能", "开发等级看核心校准数据，技能看模块更新协议", "五部位改装与染色单独记录"],
+    "pitfalls": ["升级后招式没变时，先问清升的是开发等级还是技能", "材料不足、可升、已满级三种状态需实机补证"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-tunnel-combat",
+    "kind": "mechanic",
+    "title": "隧铠战斗与特技",
+    "aliases": ["隧铠模式", "探索与爆裂模式", "协战"],
+    "summary": "区分探索与爆裂模式、切换共鸣者后的协战、飞行状态下的自由与动态特技。",
+    "requirements": ["已获得隧铠"],
+    "steps": ["先确认当前隧铠模式", "切换共鸣者时说明协战变化", "飞行特技按自由与动态分开说明"],
+    "pitfalls": ["键鼠、手柄及改键显示实际动作名，不写死按键", "失败时优先查隧铠模式与强化条件"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-climate-terrain",
+    "kind": "mechanic",
+    "title": "气候与地形",
+    "aliases": ["枯水", "丰水", "暴雨", "季节差异"],
+    "summary": "枯水、丰水、暴雨下水位、可见物与通路不同；先确认区域是否受影响。",
+    "requirements": ["处于大盐瑚泉等可能受影响的区域"],
+    "steps": ["先问玩家当前在地表还是水下及所见水位", "先核区域是否受季节影响", "只追问会改变路线的条件，无依据时允许手选"],
+    "pitfalls": ["天气门槛与切换条件尚未证实，不当事实播报", "不声称可随时切季或一定被锁", "联机、剧情进度、任务锁定列为待验证条件"],
+    "sources": [
+      "https://www.gcores.com/articles/223476",
+      "https://www.wegame.com.cn/act/online/mc202612226fivqs3blp4g/"
+    ],
+    "verified": "pending",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-underwater",
+    "kind": "mechanic",
+    "title": "水下移动与战斗",
+    "aliases": ["下潜", "辨层", "空泡", "压力测试"],
+    "summary": "下潜、辨层、空泡、回到水面与压力测试分层提示。",
+    "requirements": ["进入可下潜水域"],
+    "steps": ["先确认当前所在层", "按观察线索、操作一步、完整解充分层提示", "说明如何回到水面与失败重来"],
+    "pitfalls": ["哪些位置可展开、为何不可交互、失败怎么重来待实机补证", "无可见证据不给出精确位置"],
+    "sources": [
+      "https://www.gamersky.com/news/202612/2265292.shtml",
+      "https://news.17173.com/content/12232026/093203650.shtml"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-hazard-quests",
+    "kind": "mechanic",
+    "title": "危行任务",
+    "aliases": ["在雨季到来前", "海水寂静如心", "废墟下的喧嚣"],
+    "summary": "危行「在雨季到来前」核电路与屏障，「海水寂静如心」核芽体牵引与显频，「废墟下的喧嚣」单独补流程。",
+    "requirements": ["接取对应危行任务"],
+    "steps": ["在雨季到来前：按电路与屏障逐步核对", "海水寂静如心：按芽体牵引与显频逐步核对", "废墟下的喧嚣：单独记录流程"],
+    "pitfalls": ["逐步保留开始、操作、成功、失败记录", "飞弹锁定、显形、无人机、隐藏宝箱目前只是试玩线索，逐点确认"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://news.yxrb.net/2026/1211/7956.html"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-challenges",
+    "kind": "mechanic",
+    "title": "挑战与收集",
+    "aliases": ["飞行赛道", "飞瀑", "怪客悬赏令", "乐谱", "旧弹壳", "留影机位"],
+    "summary": "汇总飞行赛道、飞瀑、怪客悬赏令、乐谱、旧弹壳、隐藏成就、留影机位、强敌与声骸，分可重复与一次性。",
+    "requirements": ["到达对应区域"],
+    "steps": ["标记每项是可重复还是一次性", "给出最短返程路线", "允许撤销已完成标记"],
+    "pitfalls": ["社区规则不可直接当国服实测", "不凭探索度百分比推断缺哪个宝箱，应查「终端 → 漂泊行迹」分类"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6007",
+      "https://nod.wiki/zh-cn/wuthering-waves/wiki/events/112300001",
+      "https://nod.wiki/zh-cn/wuthering-waves/wiki/events/112100001"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-seven-region-routes",
+    "kind": "mechanic",
+    "title": "七区路线线索",
+    "aliases": ["路线索引", "点位卡"],
+    "summary": "七区路线索引：每个点位回答地标、层级、画面、下一步、成功判断与失误恢复。",
+    "requirements": ["已选定目标区域"],
+    "steps": ["从可复现地标出发，说明走哪一层与当前画面", "首次只引导到下一个地标", "支持「我已经到了」「没看到」「从最近传送点重来」", "探索度不足时查「终端 → 漂泊行迹」分类找差额"],
+    "pitfalls": ["点位总表未对清前不宣称全收集", "按可查到资料、看过画面、实机走通分别计数，缺证不算通过", "不把社区作者自编号当游戏总数"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045",
+      "https://www.bilibili.com/video/BV1V8UrzyE1S/",
+      "https://api.bilibili.com/x/web-interface/view?bvid=BV1V8UrzyE1S"
+    ],
+    "verified": "community",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "mech-legacy-regression",
+    "kind": "mechanic",
+    "title": "旧版回归项",
+    "aliases": ["旧版入口", "协作角色下阵", "教学回归", "配队推荐"],
+    "summary": "旧版入口、协作角色下阵、教学与配队推荐状态随 4.0 回归核对。",
+    "requirements": ["升级到 4.0 后"],
+    "steps": ["逐项核对旧版入口是否仍可进入", "检查协作角色下阵后的状态", "复核教学与配队推荐是否过时"],
+    "pitfalls": ["旧版状态未复核前不沿用 3.x 结论", "看号沿用先询问的方式"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "build-anna",
+    "kind": "build",
+    "title": "安娜",
+    "aliases": ["安娜养成"],
+    "summary": "4.0 新角色；看号先询问当前角色与已有装备，再比较套装。",
+    "requirements": ["已获得角色安娜"],
+    "steps": ["先问清当前角色与已有装备", "比较装备时说明套装是否凑齐与触发条件", "只看清一件时先保留该件再问另一件"],
+    "pitfalls": ["不凭模糊截图推断未看清的装备", "角色试用入口与抽取引导分开"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "build-lucille",
+    "kind": "build",
+    "title": "露希尔",
+    "aliases": ["露希尔养成"],
+    "summary": "4.0 新角色；看号先询问当前角色与已有装备，再比较套装。",
+    "requirements": ["已获得角色露希尔"],
+    "steps": ["先问清当前角色与已有装备", "比较装备时说明套装是否凑齐与触发条件", "只看清一件时先保留该件再问另一件"],
+    "pitfalls": ["不凭模糊截图推断未看清的装备", "不把旧角色配队结论直接套用"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "build-yanyu",
+    "kind": "build",
+    "title": "魇欲",
+    "aliases": ["魇欲养成"],
+    "summary": "4.0 新角色；看号先询问当前角色与已有装备，再比较套装。",
+    "requirements": ["已获得角色魇欲"],
+    "steps": ["先问清当前角色与已有装备", "比较装备时说明套装是否凑齐与触发条件", "只看清一件时先保留该件再问另一件"],
+    "pitfalls": ["不凭模糊截图推断未看清的装备", "不把旧角色配队结论直接套用"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "build-miaowu",
+    "kind": "build",
+    "title": "喵呜",
+    "aliases": ["喵呜养成"],
+    "summary": "4.0 新角色；看号先询问当前角色与已有装备，再比较套装。",
+    "requirements": ["已获得角色喵呜"],
+    "steps": ["先问清当前角色与已有装备", "比较装备时说明套装是否凑齐与触发条件", "只看清一件时先保留该件再问另一件"],
+    "pitfalls": ["不凭模糊截图推断未看清的装备", "不把旧角色配队结论直接套用"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "build-jiuchi",
+    "kind": "build",
+    "title": "旧齿",
+    "aliases": ["旧齿养成"],
+    "summary": "4.0 新角色；看号先询问当前角色与已有装备，再比较套装。",
+    "requirements": ["已获得角色旧齿"],
+    "steps": ["先问清当前角色与已有装备", "比较装备时说明套装是否凑齐与触发条件", "只看清一件时先保留该件再问另一件"],
+    "pitfalls": ["不凭模糊截图推断未看清的装备", "不把旧角色配队结论直接套用"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "build-hengxie-echoes",
+    "kind": "build",
+    "title": "恒谐角色声骸",
+    "aliases": ["恒谐偏移与干涉", "两套新合鸣效果", "异相", "新声骸"],
+    "summary": "4.0 新增恒谐偏移与干涉、两套新合鸣效果、异相与新声骸，养成比较沿用同一套看号规则。",
+    "requirements": ["已解锁对应角色与声骸"],
+    "steps": ["比较前确认当前角色、套装是否凑齐与触发条件", "先保留看清的一件，再问另一件", "区分异相与新声骸的获取来源"],
+    "pitfalls": ["两套新合鸣效果不混用套装条件", "计划未给出具体数值，不报精确收益"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/6045"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": null,
+    "permanent": true
+  },
+  {
+    "id": "build-weapon-shenying",
+    "kind": "build",
+    "title": "蜃影",
+    "aliases": ["联动武器蜃影"],
+    "summary": "4.0 联动武器，随联动唤取同期开放。",
+    "requirements": ["通过联动唤取获得", "联动唤取窗口内可获取"],
+    "steps": ["确认目标武器属于联动池", "按联动唤取窗口安排抽取"],
+    "pitfalls": ["不套用第一阶段 01/14 09:59 截止", "窗口结束后是否返场未公布"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/5929"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T11:59:00+08:00",
+    "permanent": false
+  },
+  {
+    "id": "build-weapon-suigu",
+    "kind": "build",
+    "title": "碎骨",
+    "aliases": ["联动武器碎骨"],
+    "summary": "4.0 联动武器，随联动唤取同期开放。",
+    "requirements": ["通过联动唤取获得", "联动唤取窗口内可获取"],
+    "steps": ["确认目标武器属于联动池", "按联动唤取窗口安排抽取"],
+    "pitfalls": ["不套用第一阶段 01/14 09:59 截止", "窗口结束后是否返场未公布"],
+    "sources": [
+      "https://mc.kurogames.com/main/news/detail/5929"
+    ],
+    "verified": "official",
+    "start": null,
+    "end": "2027-02-01T11:59:00+08:00",
+    "permanent": false
+  }
+]

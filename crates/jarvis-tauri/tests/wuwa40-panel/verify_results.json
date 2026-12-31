@@ -1,0 +1,87 @@
+{
+  "checks": {
+    "eventsAndPhotoPair": {
+      "zeroStorageWrites": true,
+      "dicePrimaryButtonCallsOnOpenDice": true,
+      "searchOldPhotoShowsBoth": true,
+      "photoSwitchIndependentSteps": true,
+      "claimUndoRestores": true
+    },
+    "regions": {
+      "sevenRegionsShown": true,
+      "layerSeasonNoticeShown": true,
+      "resetAndUndoWork": true
+    },
+    "mechanicsAndBuilds": {
+      "armorGrowthVisible": true,
+      "buildFilterWorks": true
+    },
+    "clockBoundaries": {
+      "a1_before": {
+        "seekInLimited": false,
+        "seekInUpcoming": true,
+        "bannerP1InLimited": true,
+        "bannerP1InEnded": false,
+        "warzoneInLimited": false,
+        "dicePermInPermanent": true,
+        "diceBonusInEnded": false,
+        "webInviteInLimited": true
+      },
+      "a1_open": {
+        "seekInLimited": true,
+        "seekInUpcoming": false,
+        "bannerP1InLimited": true,
+        "bannerP1InEnded": false,
+        "warzoneInLimited": false,
+        "dicePermInPermanent": true,
+        "diceBonusInEnded": false,
+        "webInviteInLimited": true
+      },
+      "a2_0959": {
+        "seekInLimited": false,
+        "seekInUpcoming": false,
+        "bannerP1InLimited": true,
+        "bannerP1InEnded": false,
+        "warzoneInLimited": false,
+        "dicePermInPermanent": true,
+        "diceBonusInEnded": false,
+        "webInviteInLimited": true
+      },
+      "a2_1000": {
+        "seekInLimited": false,
+        "seekInUpcoming": false,
+        "bannerP1InLimited": false,
+        "bannerP1InEnded": true,
+        "warzoneInLimited": true,
+        "dicePermInPermanent": true,
+        "diceBonusInEnded": false,
+        "webInviteInLimited": true
+      },
+      "a3_feb01_1200": {
+        "seekInLimited": false,
+        "seekInUpcoming": false,
+        "bannerP1InLimited": false,
+        "bannerP1InEnded": true,
+        "warzoneInLimited": false,
+        "dicePermInPermanent": true,
+        "diceBonusInEnded": true,
+        "webInviteInLimited": true
+      }
+    },
+    "mobile360x800": {
+      "listScrollWidth": 360,
+      "detailScrollWidth": 360,
+      "overflowX": false,
+      "stickyBackVisible": true
+    }
+  },
+  "screenshots": {
+    "wuwa40-desktop-events-dark.png": 386727,
+    "wuwa40-desktop-feb01-split.png": 349158,
+    "wuwa40-desktop-region-light.png": 161665,
+    "wuwa40-mobile-detail-360x800.png": 135301,
+    "wuwa40-mobile-list-360x800.png": 150671
+  },
+  "blocked": [],
+  "errors": []
+}

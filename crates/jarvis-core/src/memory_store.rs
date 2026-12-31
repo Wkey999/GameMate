@@ -49,6 +49,7 @@ impl MemoryStore {
             .map_err(|_| DB_ERROR)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS game_notes(game TEXT PRIMARY KEY NOT NULL, note TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS memories(
                 id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL,
                 kind TEXT NOT NULL CHECK(kind IN ('profile','fact','event')),
@@ -250,6 +251,7 @@ impl MemoryStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| DB_ERROR)?;
+        tx.execute("DELETE FROM game_notes", []).map_err(|_| DB_ERROR)?;
         tx.execute("DELETE FROM scheduled_reminders", [])
             .map_err(|_| DB_ERROR)?;
         tx.execute("DELETE FROM memories", [])
@@ -277,6 +279,12 @@ impl MemoryStore {
 
 /// Pure selection: profile first, then actual phrase/bigram relevance for fact/event.
 /// Leave room for the fixed safety instructions within the 600 character block budget.
+pub(crate) fn global_preference(item:&MemoryItem)->bool{
+    let text=item.text.to_lowercase();
+    item.kind=="profile" && !["boss","法环","艾尔登","鸣潮","我的世界","影之刃","上次","这次","下次","进度","目标","通关","打到","打过","击败","卡在","解锁","已到","拿到","王城","赐福","游戏里"].iter().any(|k|text.contains(k))
+        && ["喜欢","习惯","偏好","称呼","叫我","回答","语气","先给","讨厌","不爱","不要剧透","简短","简洁","prefer","call me"].iter().any(|k|text.contains(k))
+}
+
 pub(crate) fn prompt_data(items: &[MemoryItem], question: &str) -> String {
     let selected = prompt_items(items, question);
     if selected.is_empty() {
@@ -853,3 +861,4 @@ mod tests {
         assert!(isolated.store.load("").unwrap().0.is_empty());
     }
 }
+mod continuity;

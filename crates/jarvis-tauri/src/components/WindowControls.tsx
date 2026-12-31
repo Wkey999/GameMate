@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { hasNativeWindowShell } from '../services/coreBridge';
 import { isTauri } from '../theme/native';
 
 /** 自绘窗口控制按钮（主窗口去掉了系统标题栏，标题栏区域透明以露出材质）。 */
@@ -8,7 +9,7 @@ export function WindowControls() {
   const [supported, setSupported] = useState(false);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!hasNativeWindowShell() || !isTauri()) return;
     let unlisten: (() => void) | undefined;
     let active = true;
     void (async () => {

@@ -1,0 +1,135 @@
+/*
+ * GameContinuityPanel 样式
+ * 仅引用 src/theme/tokens.css 的 --gm-* 设计令牌，自动适配 Porcelain（浅）/ Obsidian（深）及 data-perf="low" 降级。
+ */
+
+.gm-continuity-card {
+  width: 100%;
+  min-width: 0;
+}
+
+.gm-continuity-root {
+  width: 100%;
+  min-width: 0;
+}
+
+.gm-continuity-title-group {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gm-continuity-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-selected);
+  color: var(--gm-accent-text);
+  flex-shrink: 0;
+}
+
+.gm-continuity-meta {
+  color: var(--gm-text-2);
+  font-variant-numeric: var(--gm-numeric-variant);
+}
+
+.gm-continuity-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gm-continuity-inset {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-fill-muted);
+  border: 1px solid var(--gm-border-subtle);
+  box-shadow: inset 0 1px 0 var(--gm-highlight);
+}
+
+.gm-continuity-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--gm-text-2);
+}
+
+.gm-continuity-value {
+  color: var(--gm-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gm-continuity-value.is-empty {
+  color: var(--gm-text-3);
+}
+
+.gm-continuity-empty {
+  width: 100%;
+  padding: 18px 14px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-fill-muted);
+  border: 1px dashed var(--gm-border-subtle);
+  text-align: center;
+}
+
+.gm-continuity-alert {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--gm-radius-sm);
+  background: var(--gm-danger-bg);
+  border: 1px solid var(--gm-danger);
+  color: var(--gm-danger);
+}
+
+.gm-continuity-confirm {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-warning-bg);
+  border: 1px solid var(--gm-warning);
+  color: var(--gm-text);
+}
+
+.gm-continuity-confirm-title {
+  color: var(--gm-warning);
+  font-weight: 600;
+}
+
+.gm-continuity-dirty {
+  color: var(--gm-warning);
+}
+
+.gm-continuity-form {
+  width: 100%;
+}
+
+.gm-continuity-actions {
+  width: 100%;
+}
+
+.gm-continuity-hint {
+  color: var(--gm-text-3);
+}
+
+.gm-continuity-status {
+  color: var(--gm-accent-text);
+  font-variant-numeric: var(--gm-numeric-variant);
+}
+
+@media (max-width: 520px) {
+  .gm-continuity-inset,
+  .gm-continuity-confirm,
+  .gm-continuity-empty {
+    padding: 10px 12px;
+  }
+
+  .gm-continuity-actions > .astryx-button {
+    flex: 1 1 auto;
+  }
+}

@@ -23,12 +23,11 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { MemorySettingsCard } from './MemorySettingsCard';
 import { useAppearance, type ThemePreference } from '../theme/ThemeProvider';
-import { isTauri } from '../theme/native';
 import { ABOUT_CONTENT } from '../data/aboutContent';
 import { getCharacterProfile } from '../data/characters';
 import sponsorQr from '../assets/sponsor-qr.jpg';
 import type { ApiKeyProvider, SubtitleStyleConfig } from '../services/coreBridge';
-import { deleteLocalSongEntry, dispatchCoreCommand, initLocalSongsTemplate, inspectLocalSongs, openLocalSongsDir, pickAndImportLocalSongAudio, saveLocalSongEntry } from '../services/coreBridge';
+import { deleteLocalSongEntry, dispatchCoreCommand, hasNativeWindowShell, initLocalSongsTemplate, inspectLocalSongs, isCoreRuntimeConnected, openLocalSongsDir, pickAndImportLocalSongAudio, saveLocalSongEntry } from '../services/coreBridge';
 import type { AdvancedSettings, ApiProviderConfig, AppUpdateInfo, AsrRuntimeMode, AudioConfig, LocalSongLibraryInfo, LocalSongSummary, LocalSongUpsertRequest, PersonaTone, SnapshotStatus } from '../types/protocol';
 
 function LocalSongEditor({ song, existingIds, onSaved, onClose }: {
@@ -262,37 +261,43 @@ export function AppearanceSettingsPanel() {
           }}
         />
 
-        <VStack gap={3}>
-          <Text type="label">性能与效果</Text>
-          <Switch
-            label="游戏运行时自动降低透明效果"
-            description="检测到 GameMate 支持的游戏后，界面自动切换为实色并关闭模糊。退出游戏后恢复。"
-            value={preferences.autoDegrade}
-            labelPosition="start"
-            labelSpacing="spread"
-            width="100%"
-            onChange={(checked) =>
-              setEffects({
-                reduceTransparency: preferences.reduceTransparency,
-                autoDegrade: checked,
-              })
-            }
-          />
-          <Switch
-            label="减少透明效果"
-            description="任何时候都使用实色界面（不模糊、无色斑），适合低端显卡或远程桌面"
-            value={preferences.reduceTransparency}
-            labelPosition="start"
-            labelSpacing="spread"
-            width="100%"
-            onChange={(checked) =>
-              setEffects({
-                reduceTransparency: checked,
-                autoDegrade: preferences.autoDegrade,
-              })
-            }
-          />
-        </VStack>
+        {hasNativeWindowShell() ? (
+          <VStack gap={3}>
+            <Text type="label">性能与效果</Text>
+            <Switch
+              label="游戏运行时自动降低透明效果"
+              description="检测到 GameMate 支持的游戏后，界面自动切换为实色并关闭模糊。退出游戏后恢复。"
+              value={preferences.autoDegrade}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={(checked) =>
+                setEffects({
+                  reduceTransparency: preferences.reduceTransparency,
+                  autoDegrade: checked,
+                })
+              }
+            />
+            <Switch
+              label="减少透明效果"
+              description="任何时候都使用实色界面（不模糊、无色斑），适合低端显卡或远程桌面"
+              value={preferences.reduceTransparency}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              onChange={(checked) =>
+                setEffects({
+                  reduceTransparency: checked,
+                  autoDegrade: preferences.autoDegrade,
+                })
+              }
+            />
+          </VStack>
+        ) : (
+          <Text type="supporting" size="sm">
+            当前运行在小黑盒客户端内，窗口外观与透明度由宿主窗口统一管理。
+          </Text>
+        )}
       </VStack>
     </Card>
   );
@@ -1128,10 +1133,10 @@ export function ModelsAndVoicePanel({
                 <Button label="打开歌单目录" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
                   try {
                     const dir = await openLocalSongsDir();
-                    setSongNotice(dir ? `已打开：${dir}` : isTauri()
+                    setSongNotice(dir ? `已打开：${dir}` : isCoreRuntimeConnected()
                       ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
                   } catch {
-                    setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
+                    setSongNotice(isCoreRuntimeConnected() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端打开本地歌单目录。');
                   }
                 })} />
                 <Button label="刷新清单" size="sm" isDisabled={songBusy} onClick={() => void songAction(async () => {
@@ -1141,7 +1146,7 @@ export function ModelsAndVoicePanel({
                   const info = await initLocalSongsTemplate();
                   setSongLibrary(info);
                   if (!info.default_dir) {
-                    setSongNotice(isTauri() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端生成本地歌单示例。');
+                    setSongNotice(isCoreRuntimeConnected() ? '未找到可打开的歌单目录，请点刷新重试。' : '请在桌面端生成本地歌单示例。');
                     return;
                   }
                   setSongNotice('已检查默认目录：仅在 songs.json 不存在时生成示例，已有配置不会覆盖。若自定义目录优先生效，请在该目录维护清单。');

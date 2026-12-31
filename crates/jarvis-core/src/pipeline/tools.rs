@@ -387,6 +387,7 @@ impl JarvisRuntime {
                 }
                 Err(_) => {
                     self.push_system_activity(SystemActivityKind::Extension, "插件确认已过期，请重新请求。".into(), None, None).await;
+                    return Err("plugin_approval_expired");
                 }
             }
             return Ok(());
@@ -459,6 +460,9 @@ impl JarvisRuntime {
             .await
             .resolve(id, accept && enabled, now_epoch_ms())?;
         self.publish_agent_state().await;
+        if accept && !launch && self.agent_gate.lock().await.state_of(id)==Some(TaskState::Expired) {
+            return Err("agent_approval_expired");
+        }
         if launch {
             self.launch_agent(id).await;
         }
@@ -534,6 +538,11 @@ impl JarvisRuntime {
         if self.backup_utterance(text).await { return true; }
         let pending = self.agent_gate.lock().await.pending();
         let reply: String = if let (Some(pending), Some(accept)) = (pending, approval_answer(text)) {
+            if accept && matches!(text.trim().trim_end_matches(['。','！','!', '，', ',']), "好的"|"行"|"可以"|"确认"|"准了"|"同意") {
+                self.queue_desktop_notice("操作仍待确认，请明确说「确认执行」或「取消」。".into(),Some(pending.task_id));
+                self.reset_to_listening().await;
+                return true;
+            }
             if pending.kind.as_deref() == Some("save_backup") {
                 if accept && !matches!(text.trim().trim_end_matches(['。','！','!']), "确认执行"|"同意执行") {
                     self.queue_desktop_notice("尚未备份，请明确说确认执行或取消。".into(), Some(pending.task_id));
@@ -919,6 +928,11 @@ mod tests {
         assert_eq!(rt.handle_fc_calls(&[call], &specs, "让帮手检查合成夹具", &fence).await, fc::FcDispatch::Handled("帮手任务等待确认，请查看上方确认条。".into()));
         assert!(rt.agent_gate.lock().await.pending().is_some());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        for ambiguous in ["好的","可以","行"]{
+            assert!(rt.handle_agent_utterance(ambiguous).await);
+            assert!(rt.agent_gate.lock().await.pending().is_some());
+            assert_eq!(fake.calls.load(Ordering::SeqCst),0);
+        }
         for text in ["允许这次", "允许", "同意执行"] { assert_eq!(approval_answer(text), Some(true)); }
         for text in ["这次不行", "不允许", "不行"] { assert_eq!(approval_answer(text), Some(false)); }
     }
@@ -1366,6 +1380,8 @@ mod tests {
         );
         let pending = rt.agent_gate.lock().await.pending().unwrap();
         assert!(rt.handle_agent_utterance("同意").await);
+        assert_eq!(rt.agent_gate.lock().await.state_of(&pending.task_id),Some(TaskState::PendingApproval));
+        assert!(rt.handle_agent_utterance("确认执行").await);
         fake.release.add_permits(1);
         settle(&rt, TaskState::AwaitingCallback).await;
         let callback = || AgentCallback {
@@ -1654,6 +1670,18 @@ mod tests {
         rt.resolve_tool_approval(&pending2.task_id, false).await.unwrap();
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn expired_plugin_is_not_a_success_receipt() {
+        let (rt,fake,_)=fixture().await;
+        let id=rt.agent_gate.lock().await.register_desktop_plugin(
+            crate::tools::DesktopPluginPendingAction::VideoDownload{target:"fixture".into(),tool:crate::tools::desktop_plugins::VideoDownloadTool::Auto},
+            "fixture".into(),"desktop_plugin_download",0).unwrap();
+        assert_eq!(rt.agent_gate.lock().await.state_of(&id),Some(TaskState::PendingApproval));
+        assert_eq!(rt.resolve_tool_approval(&id,true).await,Err("plugin_approval_expired"));
+        assert!(rt.agent_gate.lock().await.pending().is_none());
+        assert_eq!(fake.calls.load(Ordering::SeqCst),0);
     }
 
     #[tokio::test]

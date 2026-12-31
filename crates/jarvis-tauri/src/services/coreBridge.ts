@@ -1,7 +1,167 @@
-import { invoke } from '@tauri-apps/api/core';
-import { emitTo, listen } from '@tauri-apps/api/event';
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { emitTo as tauriEmitTo, listen as tauriListen } from '@tauri-apps/api/event';
 import { isTauri } from '../theme/native';
+
+export type BridgeHostKind = 'tauri' | 'heybox' | 'browser';
+export type BridgeUnlisten = () => void;
+export type HeyboxNavigateTarget = 'open_preparation_report' | 'show_main_model_settings';
+
+export interface BridgeTransport {
+  kind: BridgeHostKind;
+  isNativeWindowShell: boolean;
+  appVersion?: string;
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<BridgeUnlisten>;
+  emitTo?(target: string, event: string, payload?: unknown): Promise<void>;
+}
+
+let activeTransport: BridgeTransport | null = null;
+let heyboxHostLocked = false;
+const heyboxNavigateListeners = new Set<(target: HeyboxNavigateTarget) => void>();
+const heyboxDisconnectListeners = new Set<(reason?: string) => void>();
+
+export function setHeyboxHostMode(enabled: boolean): void {
+  heyboxHostLocked = enabled;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    if (enabled) {
+      document.documentElement.dataset.host = 'heybox';
+    } else if (document.documentElement.dataset.host === 'heybox') {
+      delete document.documentElement.dataset.host;
+    }
+  }
+}
+
+export function subscribeHeyboxDisconnected(
+  listener: (reason?: string) => void,
+): BridgeUnlisten {
+  heyboxDisconnectListeners.add(listener);
+  return () => { heyboxDisconnectListeners.delete(listener); };
+}
+
+export function notifyHeyboxDisconnected(reason?: string): void {
+  for (const listener of heyboxDisconnectListeners) {
+    try {
+      listener(reason);
+    } catch {
+      // Ignore disconnect listener errors.
+    }
+  }
+}
+
+export function setBridgeTransport(transport: BridgeTransport | null): void {
+  activeTransport = transport;
+  if (transport?.kind === 'heybox') {
+    setHeyboxHostMode(true);
+  } else if (transport) {
+    setHeyboxHostMode(false);
+  }
+}
+
+export function getBridgeTransport(): BridgeTransport | null {
+  return activeTransport;
+}
+
+export function getBridgeHostKind(): BridgeHostKind {
+  if (activeTransport) return activeTransport.kind;
+  if (heyboxHostLocked || (typeof document !== 'undefined' && document.documentElement?.dataset.host === 'heybox')) {
+    return 'heybox';
+  }
+  return isTauri() ? 'tauri' : 'browser';
+}
+
+export function isHeyboxMiniappHost(): boolean {
+  if (activeTransport?.kind === 'heybox') return true;
+  if (heyboxHostLocked) return true;
+  return typeof document !== 'undefined' && document.documentElement?.dataset.host === 'heybox';
+}
+
+export function isCoreRuntimeConnected(): boolean {
+  if (activeTransport) return activeTransport.kind !== 'browser';
+  if (isHeyboxMiniappHost()) return false;
+  return isTauri();
+}
+
+export function hasNativeWindowShell(): boolean {
+  if (activeTransport) return activeTransport.isNativeWindowShell;
+  if (isHeyboxMiniappHost()) return false;
+  return isTauri();
+}
+
+export function getBridgeAppVersion(): string | null {
+  return activeTransport?.appVersion ?? null;
+}
+
+function assertNotDisconnectedHeybox(): void {
+  if (isHeyboxMiniappHost() && !activeTransport) {
+    notifyHeyboxDisconnected('bridge_disconnected');
+    throw new Error('bridge_disconnected');
+  }
+}
+
+function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (activeTransport) return activeTransport.invoke<T>(cmd, args);
+  assertNotDisconnectedHeybox();
+  return tauriInvoke<T>(cmd, args);
+}
+
+function listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<BridgeUnlisten> {
+  if (activeTransport) return activeTransport.listen<T>(event, handler);
+  if (isHeyboxMiniappHost()) return Promise.resolve(() => {});
+  return tauriListen<T>(event, handler);
+}
+
+function emitTo(target: string, event: string, payload?: unknown): Promise<void> {
+  if (activeTransport) {
+    return activeTransport.emitTo ? activeTransport.emitTo(target, event, payload) : Promise.resolve();
+  }
+  if (isHeyboxMiniappHost()) return Promise.resolve();
+  return tauriEmitTo(target, event, payload);
+}
+
+function emitHeyboxNavigate(target: HeyboxNavigateTarget): void {
+  for (const listener of heyboxNavigateListeners) {
+    try {
+      listener(target);
+    } catch {
+      // Ignore listener errors to keep navigation responsive.
+    }
+  }
+}
+
+export async function subscribeHeyboxNavigate(
+  onNavigate: (target: HeyboxNavigateTarget) => void,
+): Promise<BridgeUnlisten> {
+  heyboxNavigateListeners.add(onNavigate);
+  let unlistenBridge: BridgeUnlisten | undefined;
+  if (isHeyboxMiniappHost()) {
+    try {
+      unlistenBridge = await listen<unknown>('heybox-navigate', (ev) => {
+        const raw = typeof ev.payload === 'string'
+          ? ev.payload
+          : (ev.payload && typeof ev.payload === 'object' && 'target' in ev.payload && typeof (ev.payload as { target?: unknown }).target === 'string')
+            ? (ev.payload as { target: string }).target
+            : '';
+        if (raw === 'open_preparation_report' || raw === 'show_main_model_settings') {
+          onNavigate(raw);
+        }
+      });
+    } catch {
+      // Ignore listener registration failure on older engines.
+    }
+  }
+  return () => {
+    heyboxNavigateListeners.delete(onNavigate);
+    unlistenBridge?.();
+  };
+}
 import { DEFAULT_EXTERNAL_AGENTS } from '../types/agents';
+import {
+  ANNOUNCER_CLI_IDS,
+  ANNOUNCER_CLI_META,
+  DEFAULT_ANNOUNCER_STATE,
+  applyWinNotifyAppsPreserveLearned,
+  sanitizeAnnouncerPatch,
+} from '../types/announcer';
 import { DEFAULT_MCP } from '../types/mcp';
 import { DEFAULT_MEDIA_CONFIG, EMPTY_MEDIA_STATUS } from '../types/media';
 import type { Agent, AgentTask } from '../types/agents';
@@ -28,7 +188,7 @@ export async function toggleMinecraftMod(
   fileName: string,
   enable: boolean,
 ): Promise<SnapshotStatus> {
-  if (!isTauri()) {
+  if (!isCoreRuntimeConnected()) {
     return DEFAULT_FALLBACK_STATUS;
   }
   return invoke<SnapshotStatus>('toggle_minecraft_mod', {
@@ -38,6 +198,7 @@ export async function toggleMinecraftMod(
 }
 
 const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
+  announcer: structuredClone(DEFAULT_ANNOUNCER_STATE),
   mcp_statuses: [], mcp_revision: 0,
   media_status: structuredClone(EMPTY_MEDIA_STATUS),
   running: false,
@@ -127,12 +288,13 @@ const DEFAULT_FALLBACK_STATUS: SnapshotStatus = {
 
 let browserPreviewState: SnapshotStatus = structuredClone(DEFAULT_FALLBACK_STATUS);
 let previewReceiptSequence = 0;
+let previewAnnouncerSeeded = false;
 // Synthetic browser-only values. Desktop output never enters preview state or network calls.
 const previewAgentOutputs = new Map<string, string>();
 const previewCoreSubscribers = new Set<(event: CoreEvent) => void>();
 export const activityPreviewEffects = { copied: '', opened: [] as string[], requests: [] as string[], failCopy: false, failOpen: false, failOutput: false };
 export function setActivityPreviewOutputs(outputs: Record<string, string>, tasks?: AgentTask[], items?: SystemActivityItem[]): void {
-  if (isTauri()) throw new Error('preview_only');
+  if (isCoreRuntimeConnected()) throw new Error('preview_only');
   previewAgentOutputs.clear();
   for (const [id, output] of Object.entries(outputs)) previewAgentOutputs.set(id, output);
   if (tasks) browserPreviewState.agent_tasks = structuredClone(tasks);
@@ -148,7 +310,7 @@ export function setActivityPreviewOutputs(outputs: Record<string, string>, tasks
   for (const item of items ?? []) for (const receive of previewCoreSubscribers) receive({ event: 'system_activity_added', payload: structuredClone(item) });
 }
 export async function getAgentTaskOutput(taskId: string): Promise<string | null> {
-  if (isTauri()) return invoke('get_agent_task_output', { taskId });
+  if (isCoreRuntimeConnected()) return invoke('get_agent_task_output', { taskId });
   activityPreviewEffects.requests.push(taskId);
   if (activityPreviewEffects.failOutput) throw new Error('无法读取帮手结果，请稍后重试。');
   const task = browserPreviewState.agent_tasks?.find(task => task.id === taskId);
@@ -156,7 +318,7 @@ export async function getAgentTaskOutput(taskId: string): Promise<string | null>
   return previewAgentOutputs.get(taskId) ?? null;
 }
 export async function openAgentSavedFile(taskId: string): Promise<void> {
-  if (isTauri()) return invoke('open_agent_saved_file', { taskId });
+  if (isCoreRuntimeConnected()) return invoke('open_agent_saved_file', { taskId });
   if (activityPreviewEffects.failOpen) throw new Error('保存的文件已删除或无法访问。');
   const task = browserPreviewState.agent_tasks?.find(t => t.id === taskId);
   const receipt = browserPreviewState.system_activities.find(i => i.task_id === taskId && i.output_path);
@@ -164,7 +326,7 @@ export async function openAgentSavedFile(taskId: string): Promise<void> {
   activityPreviewEffects.opened.push(taskId);
 }
 export async function saveAgentTaskToDesktop(taskId: string): Promise<string> {
-  if (isTauri()) return invoke<string>('save_agent_task_to_desktop', { taskId });
+  if (isCoreRuntimeConnected()) return invoke<string>('save_agent_task_to_desktop', { taskId });
   if (activityPreviewEffects.failOpen) throw new Error('保存的文件已删除或无法访问。');
   const task = browserPreviewState.agent_tasks?.find(t => t.id === taskId);
   if (!task || !['succeeded', 'failed'].includes(task.state)) throw new Error('这项任务没有可保存的正文。');
@@ -174,7 +336,7 @@ export async function saveAgentTaskToDesktop(taskId: string): Promise<string> {
   return path;
 }
 export async function copyActivityContent(text: string): Promise<void> {
-  if (isTauri()) { await navigator.clipboard.writeText(text); return; }
+  if (isCoreRuntimeConnected()) { await navigator.clipboard.writeText(text); return; }
   if (activityPreviewEffects.failCopy) throw new Error('复制失败，请重试。');
   activityPreviewEffects.copied = text;
 }
@@ -201,12 +363,12 @@ let previewMusicdlCache = [{
 }];
 
 export async function inspectMusicdlCache(): Promise<LocalSongLibraryInfo> {
-  if (isTauri()) return invoke('inspect_musicdl_cache');
+  if (isCoreRuntimeConnected()) return invoke('inspect_musicdl_cache');
   return structuredClone({ ...EMPTY_SONG_LIBRARY, catalog_exists: true, songs: previewMusicdlCache });
 }
 
 export async function deleteCachedMusicdlSong(songId: string): Promise<LocalSongLibraryInfo> {
-  if (isTauri()) return invoke('delete_cached_musicdl_song', { songId });
+  if (isCoreRuntimeConnected()) return invoke('delete_cached_musicdl_song', { songId });
   if (!songId.startsWith('musicdl_') || !previewMusicdlCache.some((song) => song.id === songId)) {
     throw new Error('未找到可删除的缓存歌曲。');
   }
@@ -215,34 +377,34 @@ export async function deleteCachedMusicdlSong(songId: string): Promise<LocalSong
 }
 
 export async function inspectLocalSongs(): Promise<LocalSongLibraryInfo> {
-  return isTauri() ? invoke('inspect_local_songs') : structuredClone(EMPTY_SONG_LIBRARY);
+  return isCoreRuntimeConnected() ? invoke('inspect_local_songs') : structuredClone(EMPTY_SONG_LIBRARY);
 }
 
 export async function openLocalSongsDir(): Promise<string> {
-  return isTauri() ? invoke('open_local_songs_dir') : '';
+  return isCoreRuntimeConnected() ? invoke('open_local_songs_dir') : '';
 }
 
 export async function initLocalSongsTemplate(): Promise<LocalSongLibraryInfo> {
-  return isTauri() ? invoke('init_local_songs_template') : structuredClone(EMPTY_SONG_LIBRARY);
+  return isCoreRuntimeConnected() ? invoke('init_local_songs_template') : structuredClone(EMPTY_SONG_LIBRARY);
 }
 
 export async function pickAndImportLocalSongAudio(): Promise<string | null> {
-  if (!isTauri()) throw new Error('请在 Windows 桌面端选择并导入本地 MP3 / WAV。');
+  if (!isCoreRuntimeConnected()) throw new Error('请在 Windows 桌面端选择并导入本地 MP3 / WAV。');
   return invoke('pick_and_import_local_song_audio');
 }
 
 export async function saveLocalSongEntry(entry: LocalSongUpsertRequest): Promise<LocalSongLibraryInfo> {
-  if (!isTauri()) throw new Error('浏览器预览无法写入歌单，请在桌面端保存曲目。');
+  if (!isCoreRuntimeConnected()) throw new Error('浏览器预览无法写入歌单，请在桌面端保存曲目。');
   return invoke('save_local_song_entry', { entry });
 }
 
 export async function deleteLocalSongEntry(songId: string): Promise<LocalSongLibraryInfo> {
-  if (!isTauri()) throw new Error('浏览器预览无法写入歌单，请在桌面端删除曲目。');
+  if (!isCoreRuntimeConnected()) throw new Error('浏览器预览无法写入歌单，请在桌面端删除曲目。');
   return invoke('delete_local_song_entry', { songId });
 }
 
 export async function checkAppUpdate(): Promise<AppUpdateInfo> {
-  return isTauri() ? invoke('check_app_update') : {
+  return isCoreRuntimeConnected() ? invoke('check_app_update') : {
     current_version: '', latest_version: '', has_update: false, release_title: '',
     release_url: '', notes_preview: '', installer_name: null, published_at: null, installer_url: null,
   };
@@ -263,7 +425,7 @@ export async function openReleasePage(url: string): Promise<void> {
     && !(url.startsWith(tagPrefix) && /^v?\d+\.\d+\.\d+$/.test(url.slice(tagPrefix.length)))) {
     throw new Error('发布地址不属于 GameMate 官方仓库');
   }
-  if (isTauri()) await invoke('open_release_page', { url });
+  if (isCoreRuntimeConnected()) await invoke('open_release_page', { url });
   else window.open(url, '_blank', 'noopener,noreferrer');
 }
 let previewArchives: (ConversationArchive & { records: SnapshotStatus['recent_qa'] })[] = [];
@@ -281,7 +443,7 @@ export async function saveCustomCompanion(
   fishVoiceId: string,
   artwork: CompanionArtwork,
 ): Promise<SnapshotStatus> {
-  if (isTauri()) return invoke('save_custom_companion', { name, fishVoiceId, artwork });
+  if (isCoreRuntimeConnected()) return invoke('save_custom_companion', { name, fishVoiceId, artwork });
   previewArtwork = artwork;
   return applyCommandInMemory({
     cmd: 'update_persona_config',
@@ -294,16 +456,16 @@ export async function saveCustomCompanion(
 }
 
 export async function loadCompanionArtwork(id: string): Promise<CompanionArtwork | undefined> {
-  return isTauri() ? invoke('load_companion_artwork', { id }) : previewArtwork;
+  return isCoreRuntimeConnected() ? invoke('load_companion_artwork', { id }) : previewArtwork;
 }
 
 export async function openFishVoiceLibrary(): Promise<void> {
-  if (isTauri()) await invoke('open_fish_voice_library');
+  if (isCoreRuntimeConnected()) await invoke('open_fish_voice_library');
   else window.open(FISH_VOICE_LIBRARY, '_blank', 'noopener,noreferrer');
 }
 
 export async function openNewsArticle(url: string): Promise<void> {
-  if (isTauri()) return invoke('open_news_article', { url });
+  if (isCoreRuntimeConnected()) return invoke('open_news_article', { url });
   if (new URL(url).protocol !== 'https:') throw new Error('无效的原文地址');
   window.open(url, '_blank', 'noopener,noreferrer');
 }
@@ -313,7 +475,7 @@ export async function launchEldenRingInSteam(): Promise<void> {
 }
 
 export async function openModEngineDownload(): Promise<void> {
-  if (isTauri()) return invoke('open_mod_engine_download');
+  if (isCoreRuntimeConnected()) return invoke('open_mod_engine_download');
   window.open('https://github.com/soulsmods/ModEngine2/releases', '_blank', 'noopener,noreferrer');
 }
 
@@ -362,7 +524,7 @@ export async function installEldenRingCompanion(
 export async function subscribeCompanionInstall(
   onProgress: (progress: CompanionInstallProgress) => void,
 ): Promise<() => void> {
-  if (!isTauri()) return () => {};
+  if (!isCoreRuntimeConnected()) return () => {};
   return listen<CompanionInstallProgress>('companion-install-progress', (event) => {
     onProgress(event.payload);
   });
@@ -372,7 +534,7 @@ export type ApiKeyProvider = 'deepseek' | 'siliconflow' | 'bailian' | 'fishaudio
 
 /** 一键跳转到服务商的 API Key 页面（后端按 provider 白名单取 URL）。 */
 export async function openApiKeyPage(provider: ApiKeyProvider): Promise<void> {
-  if (!isTauri()) {
+  if (!isCoreRuntimeConnected()) {
     const fallback: Record<ApiKeyProvider, string> = {
       deepseek: 'https://platform.deepseek.com/api_keys',
       siliconflow: 'https://cloud.siliconflow.cn/account/ak',
@@ -412,7 +574,7 @@ const PREVIEW_SYSTEM_READINGS: SystemReading[] = [
 
 /** 读取本机系统读数：电源计划 / 供电 / 内存 / 磁盘 / 屏幕，全部后端实测。 */
 export async function fetchSystemReadings(): Promise<SystemReading[]> {
-  if (!isTauri()) return PREVIEW_SYSTEM_READINGS;
+  if (!isCoreRuntimeConnected()) return PREVIEW_SYSTEM_READINGS;
   try {
     return await invoke<SystemReading[]>('system_readings');
   } catch {
@@ -426,7 +588,7 @@ export async function pauseModelDownload(): Promise<void> {
 }
 
 export async function modelDownloadActive(): Promise<boolean> {
-  if (!isTauri()) return false;
+  if (!isCoreRuntimeConnected()) return false;
   return invoke('model_download_active');
 }
 
@@ -439,7 +601,7 @@ export async function subscribeModelDownload(
   onProgress: (progress: ModelDownloadProgress) => void,
   onFinished: (finished: ModelDownloadFinished) => void,
 ): Promise<() => void> {
-  if (!isTauri()) return () => {};
+  if (!isCoreRuntimeConnected()) return () => {};
   const unlistenProgress = await listen<ModelDownloadProgress>('model-download-progress', (event) => {
     onProgress(event.payload);
   });
@@ -454,6 +616,11 @@ export async function subscribeModelDownload(
 
 const browserPreviewActivitySeen = new Set<string>();
 function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
+  // Defense-in-depth: Heybox miniapp mode never falls back to browser mock state.
+  if (isHeyboxMiniappHost()) {
+    notifyHeyboxDisconnected('bridge_disconnected');
+    throw new Error('bridge_disconnected');
+  }
   // Local browser fixture only. It never probes or launches installed tools.
   const tasks = browserPreviewState.agent_tasks ?? [];
   const now = Date.now();
@@ -471,6 +638,319 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
   };
   refreshApproval();
   switch (cmd.cmd) {
+    case 'announcer_get_state': {
+      if (!previewAnnouncerSeeded || !browserPreviewState.announcer) {
+        previewAnnouncerSeeded = true;
+        const preview = structuredClone(DEFAULT_ANNOUNCER_STATE);
+        preview.cli_statuses = preview.cli_statuses.map((s) => {
+          if (s.cli_id === 'workbuddy') {
+            return { ...s, state: 'configured', hook_path: '~/.workbuddy/settings.json', detail: '已配置' };
+          }
+          if (s.cli_id === 'workbuddy_ai') {
+            return { ...s, state: 'not_installed', hook_path: '~/.workbuddy-ai/settings.json', detail: '尚未安装' };
+          }
+          if (s.cli_id === 'codebuddy') {
+            return { ...s, state: 'receiving', hook_path: '~/.codebuddy/settings.json', detail: '已收到任务完成事件', last_event_at_ms: now - 45_000 };
+          }
+          if (s.cli_id === 'codex') {
+            return { ...s, state: 'pending_trust', hook_path: '~/.codex/hooks.json', detail: '已写入 hooks.json，待 /hooks 审阅信任' };
+          }
+          if (s.cli_id === 'antigravity') {
+            return { ...s, state: 'not_installed', hook_path: '~/.gemini/config/hooks.json', detail: '尚未安装' };
+          }
+          if (s.cli_id === 'claude') {
+            return { ...s, state: 'not_installed', hook_path: null, detail: '未检测到 Claude Code' };
+          }
+          return { ...s, state: 'not_installed', hook_path: null, detail: '未生成 DSH overlay' };
+        });
+        preview.win_notify.discovered_apps = [
+          { aumid: 'com.slack.Slack', display_name: 'Slack' },
+          { aumid: 'com.squirrel.Discord.Discord', display_name: 'Discord' },
+        ];
+        browserPreviewState.announcer = preview;
+      }
+      break;
+    }
+    case 'announcer_update_config': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      if (cmd.payload.expected_revision !== current.revision) {
+        throw 'revision_conflict';
+      }
+      const patch = sanitizeAnnouncerPatch(cmd.payload.patch as Record<string, unknown>);
+      const providedToken = typeof patch.webhook_token === 'string' ? patch.webhook_token.trim() : '';
+      if (providedToken.length > 128) throw 'announcer_invalid_token';
+      const nextConfig = {
+        ...current.config,
+        ...patch,
+        // 对齐 P0-5：对外 state 中的 webhook_token 统一置空，仅用 webhook.token_configured 表达状态
+        webhook_token: '',
+        win_notify_apps: patch.win_notify_apps
+          ? applyWinNotifyAppsPreserveLearned(patch.win_notify_apps, current.config.win_notify_apps)
+          : current.config.win_notify_apps,
+      };
+      if (!Number.isInteger(nextConfig.webhook_port) || nextConfig.webhook_port < 1 || nextConfig.webhook_port > 65535) {
+        throw 'announcer_invalid_port';
+      }
+      const nextRevision = current.revision + 1;
+      nextConfig.revision = nextRevision;
+      const quietActive = Boolean(nextConfig.quiet_until && nextConfig.quiet_until > now);
+      browserPreviewState.announcer = {
+        ...current,
+        config: nextConfig,
+        revision: nextRevision,
+        quiet_active: quietActive,
+        effective_verbosity: quietActive ? 'muted' : nextConfig.verbosity,
+        webhook: {
+          ...current.webhook,
+          enabled: nextConfig.webhook_enabled,
+          running: nextConfig.enabled && nextConfig.webhook_enabled,
+          port: nextConfig.enabled && nextConfig.webhook_enabled ? nextConfig.webhook_port : 0,
+          url: nextConfig.enabled && nextConfig.webhook_enabled
+            ? `http://127.0.0.1:${nextConfig.webhook_port}/v1/announcer/event`
+            : '',
+          token_configured: Boolean(providedToken || current.webhook.token_configured),
+          last_error: null,
+        },
+        last_error: null,
+      };
+      for (const receive of previewCoreSubscribers) {
+        receive({ event: 'announcer_state_changed', payload: structuredClone(browserPreviewState.announcer) });
+      }
+      break;
+    }
+    case 'announcer_preview_hook_install': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      if (!ANNOUNCER_CLI_IDS.includes(cmd.payload.cli_id)) throw 'announcer_unknown_cli';
+      const meta = ANNOUNCER_CLI_META[cmd.payload.cli_id];
+      const before = cmd.payload.cli_id === 'antigravity'
+        ? '{\n  "orca-status": { "hooks": [] }\n}'
+        : cmd.payload.cli_id === 'claude'
+          ? ''
+          : '{\n  "hooks": {}\n}';
+      const after = cmd.payload.cli_id === 'dsh'
+        ? '{\n  "overlay": "gamemate-announcer",\n  "endpoint": "pipe://gamemate-announcer-hook"\n}'
+        : cmd.payload.cli_id === 'antigravity'
+          ? '{\n  "orca-status": { "hooks": [] },\n  "gamemate-notifier": {\n    "Stop": [{ "type": "command", "command": "gamemate-hook-relay.exe --cli antigravity" }]\n  }\n}'
+          : cmd.payload.cli_id === 'claude'
+            ? ''
+            : '{\n  "hooks": {\n    "Stop": [{ "type": "command", "command": "gamemate-hook-relay.exe --cli ' + cmd.payload.cli_id + '" }]\n  }\n}';
+      const previewId = cmd.payload.cli_id === 'claude'
+        ? null
+        : `preview-${cmd.payload.cli_id}-${now}-${Math.random().toString(36).slice(2, 8)}`;
+      const preview = {
+        cli_id: cmd.payload.cli_id,
+        preview_id: previewId,
+        state: current.cli_statuses.find((s) => s.cli_id === cmd.payload.cli_id)?.state ?? 'not_installed',
+        files: [{
+          path: meta.configHint,
+          before,
+          after,
+          create: cmd.payload.cli_id === 'dsh',
+          changed: cmd.payload.cli_id !== 'claude',
+        }],
+        notes: [meta.guidance],
+        can_apply: cmd.payload.cli_id !== 'claude',
+        error: cmd.payload.cli_id === 'claude' ? '未检测到 ~/.claude/settings.json，按安全策略不会自动创建。' : null,
+      };
+      browserPreviewState.announcer = {
+        ...current,
+        hook_previews: [
+          ...current.hook_previews.filter((p) => p.cli_id !== cmd.payload.cli_id),
+          preview,
+        ],
+      };
+      break;
+    }
+    case 'announcer_apply_hook_install': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      const activePreview = current.hook_previews.find((p) => p.cli_id === cmd.payload.cli_id);
+      const requestedId = cmd.payload.preview_id?.trim() ?? '';
+      let ok = cmd.payload.cli_id !== 'claude';
+      let message = ok ? '浏览器预览：已模拟写入 Hook 预览变更。' : '未检测到配置文件，已跳过。';
+      let consumed = false;
+      if (ok) {
+        if (!requestedId || !activePreview?.preview_id) {
+          ok = false;
+          message = 'preview_required';
+        } else if (activePreview.preview_id !== requestedId) {
+          ok = false;
+          message = 'preview_stale';
+        } else {
+          consumed = true;
+        }
+      }
+      const nextState = ok
+        ? (cmd.payload.cli_id === 'codex' || cmd.payload.cli_id === 'dsh' ? 'pending_trust' : 'configured')
+        : (current.cli_statuses.find((s) => s.cli_id === cmd.payload.cli_id)?.state ?? 'not_installed');
+      browserPreviewState.announcer = {
+        ...current,
+        hook_previews: consumed
+          ? current.hook_previews.map((p) =>
+              p.cli_id === cmd.payload.cli_id ? { ...p, preview_id: null } : p,
+            )
+          : current.hook_previews,
+        cli_statuses: current.cli_statuses.map((s) =>
+          s.cli_id === cmd.payload.cli_id && ok
+            ? {
+                ...s,
+                state: nextState,
+                hook_path: ANNOUNCER_CLI_META[cmd.payload.cli_id].configHint,
+                detail: ANNOUNCER_CLI_META[cmd.payload.cli_id].guidance,
+              }
+            : s,
+        ),
+        hook_results: [
+          ...current.hook_results.filter((r) => !(r.cli_id === cmd.payload.cli_id && r.action === 'apply')),
+          {
+            cli_id: cmd.payload.cli_id,
+            action: 'apply',
+            ok,
+            changed: ok,
+            message,
+            state: nextState,
+            at_ms: now,
+          },
+        ],
+      };
+      break;
+    }
+    case 'announcer_remove_hook_install': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      browserPreviewState.announcer = {
+        ...current,
+        cli_statuses: current.cli_statuses.map((s) =>
+          s.cli_id === cmd.payload.cli_id
+            ? {
+                ...s,
+                state: 'not_installed',
+                hook_path: cmd.payload.cli_id === 'claude' || cmd.payload.cli_id === 'dsh' ? null : ANNOUNCER_CLI_META[cmd.payload.cli_id].configHint,
+                detail: cmd.payload.cli_id === 'dsh' ? '未生成 DSH overlay' : '尚未安装',
+              }
+            : s,
+        ),
+        hook_results: [
+          ...current.hook_results.filter((r) => !(r.cli_id === cmd.payload.cli_id && r.action === 'remove')),
+          {
+            cli_id: cmd.payload.cli_id,
+            action: 'remove',
+            ok: true,
+            changed: true,
+            message: '浏览器预览：已模拟无损卸载。',
+            state: 'not_installed',
+            at_ms: now,
+          },
+        ],
+      };
+      break;
+    }
+    case 'announcer_request_win_notify_access': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      const eligible = current.config.enabled && current.config.desktop_mode_enabled && current.config.win_notify_enabled;
+      browserPreviewState.announcer = {
+        ...current,
+        win_notify: eligible
+          ? {
+              ...current.win_notify,
+              permission: 'allowed',
+              hresult: null,
+              subscription_active: true,
+              snapshot_fallback: false,
+              snapshot_last_at_ms: now,
+              detail: '浏览器预览：已模拟获得系统权限（尚未观测到真实通知样本）。',
+            }
+          : {
+              ...current.win_notify,
+              detail: '请先开启「播报官总开关」「桌面播报模式」与「系统通知监听」后再申请系统权限。',
+            },
+      };
+      break;
+    }
+    case 'announcer_run_win_notify_diagnostics': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      browserPreviewState.announcer = {
+        ...current,
+        win_notify: {
+          ...current.win_notify,
+          snapshot_last_at_ms: now,
+          discovered_apps: current.win_notify.discovered_apps?.length
+            ? current.win_notify.discovered_apps
+            : [
+                { aumid: 'com.slack.Slack', display_name: 'Slack' },
+                { aumid: 'com.squirrel.Discord.Discord', display_name: 'Discord' },
+              ],
+          detail: current.win_notify.permission === 'allowed' && current.win_notify.observed_sources.length === 0
+            ? '已获系统权限，尚未观测到真实通知样本（若应用为自绘弹窗或关闭消息预览则无法捕获）。'
+            : current.win_notify.detail,
+        },
+      };
+      break;
+    }
+    case 'announcer_test_speak': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      const sample = cmd.payload.sample_kind ?? 'system';
+      const category: import('../types/announcer').AnnouncerCategory =
+        sample === 'im' ? 'im_notice' : sample === 'system' ? 'system_notice' : sample;
+      const defaultTexts: Record<string, string> = {
+        approval: '测试播报：Codex 有一项审批请求在等你确认。',
+        failure: '测试播报：任务执行遇到异常，请留意查看。',
+        task_done: '测试播报：当前任务已完成。',
+        im_notice: '测试播报：收到一条即时消息提醒。',
+        system_notice: '测试播报：AI 播报官链路正常。',
+      };
+      const text = (cmd.payload.text_override?.trim() || defaultTexts[category]).slice(0, 160);
+      const id = `announcer-preview-${now}-${++previewReceiptSequence}`;
+      browserPreviewState.announcer = {
+        ...current,
+        subtitle: { playback_id: id, text },
+        last_spoken: {
+          playback_id: id,
+          at_ms: now,
+          source_kind: 'test',
+          source_id: 'test',
+          category,
+          text,
+          simulated: true,
+        },
+        history: [
+          {
+            id,
+            at_ms: now,
+            source_kind: 'test',
+            source_id: 'test',
+            category,
+            action: 'test_spoken',
+            summary: text,
+            simulated: true,
+            count: 1,
+          },
+          ...current.history,
+        ].slice(0, 20),
+      };
+      break;
+    }
+    case 'announcer_clear_queue': {
+      const current = browserPreviewState.announcer ?? structuredClone(DEFAULT_ANNOUNCER_STATE);
+      browserPreviewState.announcer = {
+        ...current,
+        queue_len: 0,
+        subtitle: null,
+        history: [
+          {
+            id: `announcer-clear-${now}-${++previewReceiptSequence}`,
+            at_ms: now,
+            source_kind: 'control',
+            source_id: 'clear_queue',
+            category: 'system_notice' as const,
+            action: 'cleared',
+            summary: '已清空待播队列并清除当前字幕。',
+            simulated: false,
+            count: 1,
+          },
+          ...current.history,
+        ].slice(0, 20),
+      };
+      break;
+    }
     case 'refresh_mcp_servers':
     case 'refresh_mcp_server':
     case 'disconnect_mcp_server': {
@@ -847,18 +1327,27 @@ function applyCommandInMemory(cmd: CoreCommand): SnapshotStatus {
 }
 
 export async function dispatchCoreCommand(cmd: CoreCommand): Promise<SnapshotStatus> {
-  if (!isTauri()) return applyCommandInMemory(cmd);
+  assertNotDisconnectedHeybox();
+  if (!isCoreRuntimeConnected() && cmd.cmd === 'dice_auto') throw new Error('请在 GameMate 桌面端开启自动播报');
+  if (!isCoreRuntimeConnected() && cmd.cmd === 'dice') throw new Error('请在 GameMate 桌面端计算');
+  if (!isCoreRuntimeConnected() && cmd.cmd === 'continuity') throw new Error('memory_desktop_required');
+  if (!isCoreRuntimeConnected()) return applyCommandInMemory(cmd);
   return invoke<SnapshotStatus>('dispatch_core_command', { cmd });
 }
 
 /** Memory validation and persistence live exclusively in the Rust core. */
 export async function manageMemories(cmd: MemoryCommand): Promise<SnapshotStatus> {
-  if (!isTauri()) throw new Error('memory_desktop_required');
+  assertNotDisconnectedHeybox();
+  if (!isCoreRuntimeConnected()) throw new Error('memory_desktop_required');
   return invoke<SnapshotStatus>('manage_memories', { cmd });
 }
 
 export async function openPreparationReport(): Promise<void> {
-  if (isTauri()) {
+  if (isHeyboxMiniappHost()) {
+    emitHeyboxNavigate('open_preparation_report');
+    return;
+  }
+  if (isCoreRuntimeConnected()) {
     await invoke('open_preparation_report');
     return;
   }
@@ -870,7 +1359,11 @@ export async function openPreparationReport(): Promise<void> {
 }
 
 export async function showMainModelSettings(): Promise<void> {
-  if (isTauri()) await invoke('show_main_model_settings');
+  if (isHeyboxMiniappHost()) {
+    emitHeyboxNavigate('show_main_model_settings');
+    return;
+  }
+  if (isCoreRuntimeConnected()) await invoke('show_main_model_settings');
   else {
     const url = new URL(window.location.href);
     url.searchParams.delete('view');
@@ -881,21 +1374,21 @@ export async function showMainModelSettings(): Promise<void> {
 }
 
 export function subscribeMainModelSettings(onShow: () => void): Promise<() => void> {
-  return isTauri() ? listen('show-main-model-settings', onShow) : Promise.resolve(() => {});
+  return isCoreRuntimeConnected() ? listen('show-main-model-settings', onShow) : Promise.resolve(() => {});
 }
 
 export function notifyPreparationReportChanged(): Promise<void> {
-  return isTauri() ? emitTo('main', 'preparation-report-changed', null) : Promise.resolve();
+  return isCoreRuntimeConnected() ? emitTo('main', 'preparation-report-changed', null) : Promise.resolve();
 }
 
 export function subscribePreparationReportChanged(onChanged: () => void): Promise<() => void> {
-  return isTauri() ? listen('preparation-report-changed', onChanged) : Promise.resolve(() => {});
+  return isCoreRuntimeConnected() ? listen('preparation-report-changed', onChanged) : Promise.resolve(() => {});
 }
 
 export async function askPreparationQuestion(
   payload: Omit<Extract<CoreCommand, { cmd: 'ask_preparation_question' }>['payload'], 'request_id'>,
 ): Promise<string> {
-  if (!isTauri()) throw new Error('模型问答在桌面版可用。');
+  if (!isCoreRuntimeConnected()) throw new Error('模型问答在桌面版可用。');
   const request_id = crypto.randomUUID();
   type Reply = Extract<CoreEvent, { event: 'preparation_answered' }>['payload']['reply'];
   let receive!: (reply: Reply) => void;
@@ -927,7 +1420,7 @@ export async function askPreparationQuestion(
 export async function subscribeCoreEvents(
   onEvent: (event: CoreEvent) => void,
 ): Promise<() => void> {
-  if (!isTauri()) {
+  if (!isCoreRuntimeConnected()) {
     previewCoreSubscribers.add(onEvent);
     return () => { previewCoreSubscribers.delete(onEvent); };
   }
@@ -942,6 +1435,7 @@ export async function subscribeCoreEvents(
 }
 
 export async function hideWindowToTray(): Promise<boolean> {
+  if (!hasNativeWindowShell()) return false;
   try {
     await invoke('hide_to_tray');
     return true;
@@ -1073,7 +1567,7 @@ export async function resetSubtitleOverlayPosition(): Promise<void> {
 export async function subscribeSubtitlePositionChanged(
   handler: (pos: { x: number | null; y: number | null }) => void,
 ): Promise<() => void> {
-  if (!isTauri()) return () => {};
+  if (!isCoreRuntimeConnected()) return () => {};
   return listen<{ x: number | null; y: number | null }>('subtitle-position-changed', (ev) => {
     handler(ev.payload);
   });
@@ -1088,14 +1582,14 @@ export interface SubtitleOverlayStatePayload {
 export async function subscribeSubtitleOverlayStateChanged(
   handler: (state: SubtitleOverlayStatePayload) => void,
 ): Promise<() => void> {
-  if (!isTauri()) return () => {};
+  if (!isCoreRuntimeConnected()) return () => {};
   return listen<SubtitleOverlayStatePayload>('subtitle-overlay-state-changed', (ev) => {
     handler(ev.payload);
   });
 }
 
 export async function setSubtitleOverlayVisible(visible: boolean): Promise<void> {
-  if (isTauri()) await invoke('set_subtitle_overlay_visible', { visible });
+  if (isCoreRuntimeConnected()) await invoke('set_subtitle_overlay_visible', { visible });
 }
 
 export async function updateSubtitleOverlayStyle(

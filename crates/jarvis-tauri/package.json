@@ -1,10 +1,11 @@
 {
   "name": "jarvis-tauri",
-  "version": "2.3.1",
+  "version": "2.3.8",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prepare:hook-relay": "node scripts/prepare-hook-relay.mjs",
     "build": "tsc --noEmit && vite build",
     "build:desktop": "tauri build --no-bundle",
     "tauri": "tauri"

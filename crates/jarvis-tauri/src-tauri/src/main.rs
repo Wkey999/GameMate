@@ -112,6 +112,15 @@ fn install_companion_cli() -> i32 {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--heybox-bridge") {
+        jarvis_tauri_lib::run_heybox_bridge();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--heybox-companion") {
+        jarvis_tauri_lib::run_heybox_companion();
+        return;
+    }
+
     #[cfg(windows)]
     if std::env::args().any(|arg| {
         arg == "--probe-local-asr" || arg == "--download-model" || arg == "--install-companion"

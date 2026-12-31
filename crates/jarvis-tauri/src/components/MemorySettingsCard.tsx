@@ -3,6 +3,48 @@ import { useEffect, useRef, useState } from 'react';
 import { dispatchCoreCommand, manageMemories } from '../services/coreBridge';
 import type { MemoryCommand, MemoryItem, MemoryKind, SnapshotStatus } from '../types/protocol';
 
+import GameContinuityPanel, { type GameContinuityPanelProps } from './GameContinuityPanel';
+
+function Continuity({ status }: {status: SnapshotStatus}) {
+  const game = typeof status.game_status === 'object' && 'attached' in status.game_status ? status.game_status.attached : undefined;
+  const id = game?.game_id;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [report, setReport] = useState('');
+  const [note, setNote] = useState(status.continuity);
+  const newest = useRef(status.continuity?.revision ?? 0);
+  useEffect(() => {
+    const incoming = status.continuity;
+    if (incoming && incoming.revision < newest.current) return;
+    newest.current = incoming?.revision ?? 0;
+    setNote(incoming);
+    if (!incoming) setReport('');
+  }, [status.continuity]);
+  const current = note?.game_id === id ? note : undefined;
+  const act: GameContinuityPanelProps['onAction'] = async (action, payload) => {
+    if (!id || busy) return;
+    setBusy(true);
+    setError('');
+    setReport('');
+    try {
+      const next = await dispatchCoreCommand({cmd:'continuity', payload:{revision:current?.revision ?? 0, game_id:id, action, ...payload}});
+      if (next.continuity?.game_id !== id) throw new Error('game_changed');
+      if (next.continuity.revision < newest.current) return;
+      newest.current = next.continuity.revision;
+      setNote(next.continuity);
+      setReport(next.continuity.diagnostic ?? '');
+    } catch (e) {
+      setError(String(e).includes('memory_filtered') ? '请移除敏感信息，每项最多 240 字。' : '未完成，请检查桌面端的游戏连接和本机记忆库后重试。');
+    } finally { setBusy(false); }
+  };
+  return <>
+    <GameContinuityPanel gameLabel={game?.display_name ?? ''} progress={current?.progress} goal={current?.goal}
+      source={current?.source} updatedAt={current?.updated_ms ? new Date(current.updated_ms).toLocaleString() : undefined}
+      muted={current?.muted ?? false} busy={busy} error={error} onAction={act} />
+    <Text size="sm" role="status">{report || '续玩记录仅在本机使用。可说「记住进度 到达王城」「目标改为 探索下水道」「上次玩到哪了」「我接下来该干嘛」「完成目标」「忘掉游戏进度」或「诊断本地工具」。结果显示在主界面。'}</Text>
+  </>;
+}
+
 const kinds = [
   { value: 'profile', label: '个人偏好' },
   { value: 'fact', label: '个人事实' },
@@ -73,6 +115,7 @@ export function MemorySettingsCard({ status, onAutoChange }: {
 
   return <Card padding={3}>
     <VStack gap={3}>
+      <Continuity key={JSON.stringify(status.game_status)} status={status} />
       <HStack justify="between" align="center" wrap="wrap" gap={2}>
         <Heading level={5}>记忆与个人化</Heading>
         <Button label="刷新记忆" size="sm" isDisabled={busy} onClick={() => void run({ cmd: 'list_memories' })} />

@@ -153,7 +153,11 @@ pub fn resolve_centered_virtual_desktop_pos(
 /// Resolve what should currently be shown (Dialogue > Lyrics > UnlockGuide > Hidden).
 pub fn resolve_render_content(state: &OverlayState, now: Instant) -> Option<RenderContent> {
     if let Some(ref dlg) = state.dialogue {
-        if now < dlg.expires_at && (state.subtitle_enabled || dlg.speaker == "效果预览") {
+        if now < dlg.expires_at
+            && (state.subtitle_enabled
+                || dlg.speaker == "效果预览"
+                || dlg.speaker == "GameMate 播报")
+        {
             let header = if state.unlocked {
                 format!("拖动调整位置 · 完成后点击锁定穿透 · {}", dlg.speaker)
             } else {
@@ -396,6 +400,24 @@ impl SubtitleOverlayController {
             if !st.subtitle_enabled {
                 return;
             }
+            st.dialogue = Some(DialogueSubtitle {
+                speaker: speaker.trim().to_string(),
+                body,
+                expires_at: Instant::now() + duration,
+            });
+        }
+        self.notify_refresh();
+    }
+
+    /// 播报官独立原生字幕：无需先开启游戏内字幕或启动主伴随会话，随播报起声显示、播完精准撤除。
+    pub fn push_announcer_dialogue(&self, speaker: &str, raw_answer: &str) {
+        let body = strip_performance_tags(raw_answer);
+        if body.is_empty() {
+            return;
+        }
+        let duration = Duration::from_millis(dialogue_duration_ms(&body));
+        {
+            let mut st = self.inner.state.lock().unwrap();
             st.dialogue = Some(DialogueSubtitle {
                 speaker: speaker.trim().to_string(),
                 body,

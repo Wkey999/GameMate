@@ -361,7 +361,20 @@ impl GameProcessWatcher {
     }
 }
 
+pub(crate) fn persistent_id(id:&str)->bool {
+    launcher_games::is_store_id(id) || id.strip_prefix("steam:").is_some_and(|x| x.parse::<u32>().is_ok_and(|n| n>0 && n.to_string()==x))
+}
+impl Session {
+    pub(crate) fn note_key(&self,game:&GameAttachStatus)->Option<String>{
+        self.target.as_ref().or(self.controls.as_ref()).filter(|t| &t.status==game && !t.path.as_os_str().is_empty()).map(|t|t.note_key())
+    }
+}
 impl Target {
+    fn note_key(&self)->String {
+        use sha2::{Digest,Sha256};
+        format!("manual:{:x}",Sha256::digest(self.path.as_os_str().as_encoded_bytes()))
+    }
+
     pub(super) fn matches_controls(&self, window: &VisibleWindow, path: &Path, birth: Option<u64>) -> bool {
         !window.excluded_shell && !window.foreground && window.pid == self.pid
             && window.hwnd == self.hwnd && path == self.path && birth == Some(self.started)
@@ -434,6 +447,22 @@ mod tests {
             },
             path,
         )
+    }
+
+    #[test]
+    fn controls_preserve_local_identity_without_a_capture_lease(){
+        let (mut session,path)=fixture();
+        let status=session.resolve(&path,None).unwrap();
+        let mut t=Target::fixture(status.clone(),4);
+        Arc::make_mut(&mut t).path=path.clone();
+        session.target=Some(t.clone());
+        let key=session.note_key(&status).unwrap();
+        session.controls=session.target.take();
+        assert_eq!(session.note_key(&status),Some(key.clone()));
+        assert!(session.target.is_none());
+        Arc::make_mut(&mut t).path=path.with_file_name("another.exe");
+        session.controls=Some(t);
+        assert_ne!(session.note_key(&status),Some(key));
     }
 
     #[test]

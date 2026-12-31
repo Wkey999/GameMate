@@ -909,7 +909,10 @@ pub fn execute_video_search_play(
     query: &str,
     platform: VideoPlatform,
     pot_port: u16,
+    valid: impl Fn()->bool,
 ) -> Result<String, String> {
+    let check=|| if valid(){Ok(())}else{Err("游戏或会话已切换，已取消视频请求。".to_owned())};
+    check()?;
     let clean = validate_search_query(query, 120)
         .map_err(|_| "视频搜索词包含不支持的字符。".to_owned())?;
     let detections = detect_desktop_plugins(pot_port);
@@ -932,7 +935,9 @@ pub fn execute_video_search_play(
             };
             format!("{prefix}{clean}")
         };
+        check()?;
         if let Ok(stream_url) = resolve_ytdlp_stream_url(&ytdlp_exe, &target) {
+            check()?;
             if Command::new(&mpv_exe)
                 .args(["--force-window=yes", "--title=GameMate 视频", &stream_url])
                 .stdin(Stdio::null())
@@ -941,13 +946,14 @@ pub fn execute_video_search_play(
                 .spawn()
                 .is_ok()
             {
-                return Ok(format!("已通过 mpv 播放视频：{clean}"));
+                return Ok(format!("已启动 mpv，等待播放器加载视频：{clean}"));
             }
         }
     }
 
     let fallback_url = build_video_fallback_url(&clean, platform)
         .map_err(|_| "无法构造安全的视频搜索链接。".to_owned())?;
+    check()?;
     open_url_in_browser(&fallback_url)
         .map_err(|_| "无法打开浏览器播放视频。".to_owned())?;
     Ok(format!("已为你打开浏览器搜索视频：{clean}"))
@@ -1272,6 +1278,12 @@ mod tests {
         assert_eq!(sanitize_city("  北京  ").unwrap(), "北京");
         assert!(sanitize_city("北京;whoami").is_err());
         assert!(sanitize_city("北京/../../etc").is_err());
+    }
+
+    #[test]
+    fn cancelled_video_does_not_start_a_player() {
+        assert!(execute_video_search_play("fixture",VideoPlatform::Auto,0,|| false).unwrap_err().contains("取消"));
+        assert!(execute_video_search_play("",VideoPlatform::Auto,0,|| true).is_err());
     }
 
     #[test]

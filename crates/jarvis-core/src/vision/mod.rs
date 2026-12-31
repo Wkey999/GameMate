@@ -4,6 +4,9 @@
 
 pub mod combat;
 pub mod death;
+#[cfg(any(windows, test))]
+pub(crate) mod dice_frame;
+pub(crate) mod dice_hud;
 pub(crate) mod ring_buffer;
 
 pub(crate) use ring_buffer::{BufferedKeyframe, FrameRingBuffer};
@@ -575,7 +578,7 @@ fn capture_gdi_region(x: i32, y: i32, width: i32, height: i32, hdr_detected: boo
 
 // Strict single-window path. Never retry with a display DC or DXGI desktop duplication.
 #[cfg(windows)]
-pub(crate) fn single_game_frame(pid:u32, hwnd:usize) -> Option<BufferedKeyframe> {
+fn verified_window_pixels(pid:u32, hwnd:usize, raw:bool) -> Option<(u32,u32,Vec<u8>)> {
     use windows::Win32::{Foundation::{HWND, RECT}, UI::WindowsAndMessaging::{GetForegroundWindow,GetWindowThreadProcessId,GetClientRect,IsIconic}};
     let window=HWND(hwnd as _);
     let bounds=|| unsafe {
@@ -588,8 +591,39 @@ pub(crate) fn single_game_frame(pid:u32, hwnd:usize) -> Option<BufferedKeyframe>
             .then_some((rect.right,rect.bottom))
     };
     let (width,height)=bounds()?;
-    let (w,h,rgba,_)=capture_dc(Some(window),0,0,width,height,false).ok()?;
+    let (w,h,rgba,_)=capture_dc_inner(Some(window),0,0,width,height,false,raw).ok()?;
     if bounds()? != (width,height) {return None}
+    Some((w,h,rgba))
+}
+
+#[cfg(windows)]
+pub(crate) fn auto_dice_scene(pid: u32) -> dice_hud::Scene {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let hwnd = unsafe { GetForegroundWindow() }.0 as usize;
+    let hdr = detect_display_hdr();
+    // On HDR displays, prefer DXGI Desktop Duplication + ACES HDR->SDR tone mapping cropped strictly
+    // to the verified foreground game window so bright dice HUD glyphs do not clip or wash out.
+    if hdr
+        && let Ok(((w, h, rgba, _), _)) = foreground_pixels(pid, false, true)
+    {
+        return dice_hud::read_rgba(w, h, &rgba);
+    }
+    // Fast SDR path: single-window GDI DC in BGRA (~1-3 ms). If exclusive fullscreen / DX12 flip
+    // yields an all-black frame or fails, automatically fall back to DXGI cropped to the game window.
+    if let Some((w, h, bgra)) = verified_window_pixels(pid, hwnd, true)
+        && !is_frame_all_black(&bgra)
+    {
+        return dice_hud::read_bgra(w, h, &bgra);
+    }
+    if let Ok(((w, h, rgba, _), _)) = foreground_pixels(pid, false, true) {
+        return dice_hud::read_rgba(w, h, &rgba);
+    }
+    dice_hud::Scene::Away
+}
+
+#[cfg(windows)]
+pub(crate) fn single_game_frame(pid:u32, hwnd:usize) -> Option<BufferedKeyframe> {
+    let (w,h,rgba)=verified_window_pixels(pid,hwnd,false)?;
     let thumb=gray_thumb(&rgba,w,h)?;
     build_keyframe(&rgba,w,h,false,(pid,false),thumb,0).ok()
 }
@@ -598,6 +632,13 @@ pub(crate) fn single_game_frame(_:u32,_:usize)->Option<BufferedKeyframe>{None}
 
 #[cfg(windows)]
 fn capture_dc(window:Option<windows::Win32::Foundation::HWND>, x: i32, y: i32, width: i32, height: i32, hdr_detected: bool)
+    -> Result<(u32, u32, Vec<u8>, &'static str), String>
+{
+    capture_dc_inner(window,x,y,width,height,hdr_detected,false)
+}
+
+#[cfg(windows)]
+fn capture_dc_inner(window:Option<windows::Win32::Foundation::HWND>, x: i32, y: i32, width: i32, height: i32, hdr_detected: bool, raw:bool)
     -> Result<(u32, u32, Vec<u8>, &'static str), String>
 {
     use windows::Win32::Graphics::Gdi::{
@@ -670,6 +711,7 @@ fn capture_dc(window:Option<windows::Win32::Foundation::HWND>, x: i32, y: i32, w
             return Err("GetDIBits failed".to_string());
         }
 
+        if raw { return Ok((width as u32,height as u32,buf,"GDI BGRA")); }
         for px in buf.chunks_exact_mut(4) {
             px.swap(0, 2);
             px[3] = 255;
@@ -774,7 +816,16 @@ pub(crate) fn capture_foreground_game_scene(_: &Path, _: u32) -> Result<CaptureR
 }
 
 #[cfg(windows)]
-fn capture_foreground_pixels(pid: u32, cloud_tab: bool)
+pub(crate) fn dice_pixels(pid:u32)->Result<(u32,u32,Vec<u8>),String>{
+    let ((w,h,pixels,_),_)=foreground_pixels(pid,false,false)?;
+    Ok((w,h,pixels))
+}
+#[cfg(windows)]
+fn capture_foreground_pixels(pid:u32,cloud_tab:bool)->Result<((u32,u32,Vec<u8>,&'static str),bool),String>{
+    foreground_pixels(pid,cloud_tab,true)
+}
+#[cfg(windows)]
+fn foreground_pixels(pid: u32, cloud_tab: bool, allow_desktop:bool)
     -> Result<((u32, u32, Vec<u8>, &'static str), bool), String>
 {
     use windows::Win32::Foundation::{POINT, RECT};
@@ -822,9 +873,31 @@ fn capture_foreground_pixels(pid: u32, cloud_tab: bool)
         return Err("game window is too small to read".into());
     }
     let hdr = primary && detect_display_hdr();
-    let mut pixels = capture_gdi_region(region.left, region.top, width, height, hdr)?;
+    let mut pixels = if allow_desktop && hdr {
+        // On HDR monitors, capture via DXGI f16 scRGB + ACES tone mapping first to avoid washed-out GDI pixels.
+        match capture_via_dxgi_duplication(true) {
+            Ok((w, h, rgba, backend))
+                if region.left >= 0
+                    && region.top >= 0
+                    && region.right as u32 <= w
+                    && region.bottom as u32 <= h =>
+            {
+                let crop = rgba
+                    .chunks_exact(w as usize * 4)
+                    .skip(region.top as usize)
+                    .take(height as usize)
+                    .flat_map(|row| &row[region.left as usize * 4..region.right as usize * 4])
+                    .copied()
+                    .collect();
+                (width as u32, height as u32, crop, backend)
+            }
+            _ => capture_gdi_region(region.left, region.top, width, height, hdr)?,
+        }
+    } else {
+        capture_gdi_region(region.left, region.top, width, height, hdr)?
+    };
     // Exclusive fullscreen can produce a blank GDI frame.
-    if primary && pixels.2.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]) {
+    if allow_desktop && primary && pixels.2.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]) {
         pixels = capture_via_dxgi_duplication(hdr)?;
         let (w, h, rgba, backend) = pixels;
         if region.left < 0 || region.top < 0 || region.right as u32 > w || region.bottom as u32 > h {

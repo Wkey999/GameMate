@@ -12,11 +12,15 @@ use tauri::{
 };
 
 mod custom_companion;
+mod heybox_companion;
+mod heybox_rpc;
 #[cfg(windows)]
 mod subtitle_composition;
 mod subtitle_d2d;
 mod subtitle_native;
 mod system_readings;
+#[cfg(windows)]
+mod windows_notifications;
 
 fn trusted_result_target(label: &str, url: &tauri::Url) -> bool {
     let packaged = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
@@ -55,8 +59,15 @@ async fn open_agent_saved_file(window: tauri::WebviewWindow, state: tauri::State
 
 #[tauri::command]
 async fn pick_and_import_local_song_audio(window: tauri::Window) -> Result<Option<String>, String> {
-    let picked = select_file_dialog(
-        &window,
+    let owner = window_owner(&window)?;
+    pick_and_import_local_song_audio_with_owner(owner).await
+}
+
+pub(crate) async fn pick_and_import_local_song_audio_with_owner(
+    owner: usize,
+) -> Result<Option<String>, String> {
+    let picked = select_file_dialog_with_owner(
+        owner,
         "选择本地歌曲（MP3 / WAV / FLAC / OGG）",
         "本地音频\0*.mp3;*.wav;*.flac;*.ogg\0\0",
     ).await?;
@@ -99,6 +110,13 @@ async fn delete_cached_musicdl_song(
     state: tauri::State<'_, JarvisRuntime>,
 ) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
     trusted_result_window(&window).map_err(|_| "仅应用主窗口可删除缓存歌曲。".to_owned())?;
+    delete_cached_musicdl_song_impl(&state, song_id).await
+}
+
+pub(crate) async fn delete_cached_musicdl_song_impl(
+    state: &JarvisRuntime,
+    song_id: String,
+) -> Result<jarvis_core::protocol::LocalSongLibraryInfo, String> {
     let tone = state.handle_command(CoreCommand::GetSnapshotStatus).await?.persona_config.tone;
     tauri::async_runtime::spawn_blocking(move || jarvis_core::audio::songs::delete_cached_musicdl_song(&song_id, &tone))
         .await.map_err(|error| error.to_string())?
@@ -274,6 +292,18 @@ struct ModelDownloadFinished {
     message: String,
 }
 
+/// 统一事件出口：桥接态改道到 NDJSON 事件流，桌面/受管 v1 走 Tauri 事件。
+fn emit_shell_event<T: serde::Serialize>(app: &tauri::AppHandle, event: &str, payload: T) {
+    let Ok(value) = serde_json::to_value(payload) else {
+        return;
+    };
+    if heybox_rpc::is_bridge_mode() {
+        heybox_rpc::emit_bridge_event(event, value);
+    } else {
+        let _ = app.emit(event, value);
+    }
+}
+
 /// 首启模型下载（P0-4）：立即返回，进度通过 `model-download-progress` 事件推送，前端不轮询。
 #[tauri::command]
 fn start_model_download(app: tauri::AppHandle) -> Result<(), String> {
@@ -281,14 +311,14 @@ fn start_model_download(app: tauri::AppHandle) -> Result<(), String> {
     let done_app = app.clone();
     jarvis_core::start_model_download(
         move |progress| {
-            let _ = progress_app.emit("model-download-progress", progress);
+            emit_shell_event(&progress_app, "model-download-progress", progress);
         },
         move |result| {
             let payload = match result {
                 Ok(message) => ModelDownloadFinished { ok: true, message },
                 Err(message) => ModelDownloadFinished { ok: false, message },
             };
-            let _ = done_app.emit("model-download-finished", payload);
+            emit_shell_event(&done_app, "model-download-finished", payload);
         },
     )
 }
@@ -306,8 +336,13 @@ fn model_download_active() -> bool {
 /// 离线导入：选 `model.int8.onnx`、含两文件的目录内任意文件、或 `sensevoice-model.zip`。
 #[tauri::command]
 async fn pick_and_import_model(window: tauri::Window) -> Result<Option<String>, String> {
-    let picked = select_file_dialog(
-        &window,
+    let owner = window_owner(&window)?;
+    pick_and_import_model_with_owner(owner).await
+}
+
+pub(crate) async fn pick_and_import_model_with_owner(owner: usize) -> Result<Option<String>, String> {
+    let picked = select_file_dialog_with_owner(
+        owner,
         "选择语音模型（model.int8.onnx 或 sensevoice-model.zip）",
         "语音模型\0model.int8.onnx;*.zip\0所有文件\0*.*\0\0",
     )
@@ -318,17 +353,34 @@ async fn pick_and_import_model(window: tauri::Window) -> Result<Option<String>, 
     jarvis_core::import_local_model(std::path::Path::new(&path)).map(Some)
 }
 
-/// 通用单文件选择器（windows-sys GetOpenFileNameW）。
-#[tauri::command]
-async fn pick_directory_dialog(window: tauri::Window) -> Result<Option<String>, String> {
+/// 取窗口 HWND 作为原生对话框 owner；桥接态无窗口时传 0（NULL parent）。
+fn window_owner(window: &tauri::Window) -> Result<usize, String> {
+    #[cfg(windows)]
+    {
+        window.hwnd().map(|hwnd| hwnd.0 as usize).map_err(|_| "窗口不可用".to_string())
+    }
     #[cfg(not(windows))]
     {
         let _ = window;
+        Ok(0)
+    }
+}
+
+/// 通用单文件选择器（windows-sys GetOpenFileNameW）。
+#[tauri::command]
+async fn pick_directory_dialog(window: tauri::Window) -> Result<Option<String>, String> {
+    let owner = window_owner(&window)?;
+    pick_directory_dialog_with_owner(owner).await
+}
+
+pub(crate) async fn pick_directory_dialog_with_owner(owner: usize) -> Result<Option<String>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = owner;
         Err("请手动输入目录。".into())
     }
     #[cfg(windows)]
     {
-        let owner = window.hwnd().map_err(|_| "窗口不可用")?.0 as usize;
         tauri::async_runtime::spawn_blocking(move || {
             use windows::Win32::{
                 Foundation::{ERROR_CANCELLED, HWND},
@@ -362,12 +414,11 @@ async fn pick_directory_dialog(window: tauri::Window) -> Result<Option<String>, 
 }
 
 #[cfg(windows)]
-async fn select_file_dialog(
-    window: &tauri::Window,
+async fn select_file_dialog_with_owner(
+    owner: usize,
     title: &str,
     filter: &str,
 ) -> Result<Option<String>, String> {
-    let owner = window.hwnd().map_err(|_| "无法打开文件选择器。")?.0 as usize;
     let title: String = title.to_string();
     let filter: String = filter.to_string();
     tauri::async_runtime::spawn_blocking(move || {
@@ -406,8 +457,8 @@ async fn select_file_dialog(
 }
 
 #[cfg(not(windows))]
-async fn select_file_dialog(
-    _window: &tauri::Window,
+async fn select_file_dialog_with_owner(
+    _owner: usize,
     _title: &str,
     _filter: &str,
 ) -> Result<Option<String>, String> {
@@ -769,18 +820,29 @@ async fn install_elden_ring_companion(
 async fn select_elden_ring_mod_launcher(
     window: tauri::Window,
 ) -> Result<Option<String>, &'static str> {
-    choose_program(window, false).await
+    select_elden_ring_mod_launcher_with_owner(window_owner(&window).map_err(|_| "无法打开文件选择器。")?).await
 }
 
 #[tauri::command]
 async fn select_offline_game(window: tauri::Window) -> Result<Option<String>, &'static str> {
-    choose_program(window, true).await
+    select_offline_game_with_owner(window_owner(&window).map_err(|_| "无法打开文件选择器。")?).await
 }
 
-async fn choose_program(window: tauri::Window, game: bool) -> Result<Option<String>, &'static str> {
+pub(crate) async fn select_elden_ring_mod_launcher_with_owner(
+    owner: usize,
+) -> Result<Option<String>, &'static str> {
+    choose_program_with_owner(owner, false).await
+}
+
+pub(crate) async fn select_offline_game_with_owner(
+    owner: usize,
+) -> Result<Option<String>, &'static str> {
+    choose_program_with_owner(owner, true).await
+}
+
+async fn choose_program_with_owner(owner: usize, game: bool) -> Result<Option<String>, &'static str> {
     #[cfg(windows)]
     {
-        let owner = window.hwnd().map_err(|_| "无法打开文件选择器。")?.0 as usize;
         tauri::async_runtime::spawn_blocking(move || {
             use windows_sys::Win32::UI::Controls::Dialogs::{
                 CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
@@ -819,7 +881,8 @@ async fn choose_program(window: tauri::Window, game: bool) -> Result<Option<Stri
     }
     #[cfg(not(windows))]
     {
-        let _ = window;
+        let _ = owner;
+        let _ = game;
         Err("请在 Windows 桌面版选择启动脚本。")
     }
 }
@@ -907,6 +970,18 @@ async fn dispatch_core_command(
     state: tauri::State<'_, JarvisRuntime>,
     cmd: CoreCommand,
 ) -> Result<SnapshotStatus, &'static str> {
+    #[cfg(windows)]
+    match &cmd {
+        CoreCommand::AnnouncerRequestWinNotifyAccess => {
+            windows_notifications::request_access(state.inner()).await;
+            return state.handle_command(CoreCommand::AnnouncerGetState).await;
+        }
+        CoreCommand::AnnouncerRunWinNotifyDiagnostics => {
+            windows_notifications::run_diagnostics(state.inner()).await;
+            return state.handle_command(CoreCommand::AnnouncerGetState).await;
+        }
+        _ => {}
+    }
     state.handle_command(cmd).await
 }
 
@@ -963,6 +1038,10 @@ fn show_main_model_settings(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn hide_to_tray(window: tauri::Window) -> Result<(), String> {
+    // 受管模式不得藏进托盘导致宿主误判退出；仅最小化，窗口仍可由 focus 恢复。
+    if heybox_companion::is_companion_mode() {
+        return window.minimize().map_err(|e| e.to_string());
+    }
     window.hide().map_err(|e| e.to_string())
 }
 
@@ -1071,7 +1150,77 @@ fn preview_subtitle_overlay(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_app(None, None, false);
+}
+
+/// 小黑盒受管模式入口：`GameMate.exe --heybox-companion`。
+/// stdout 专供单行 NDJSON 协议帧，其它日志全部改道 stderr。
+pub fn run_heybox_companion() {
+    let sink = heybox_companion::prepare_companion_process();
+    run_app(Some(sink), None, false);
+}
+
+/// 判定是否启动播报官后台管线与 Windows 通知监听：
+/// 独立桌面版启用；小黑盒无头桥接模式（`--heybox-bridge`）严格停用，实现双向静默隔离。
+fn should_start_announcer_services(bridge_enabled: bool) -> bool {
+    !bridge_enabled
+}
+
+/// 纯 PC 一体化无头受管桥接引擎：`GameMate.exe --heybox-bridge`。
+/// 在 `JarvisRuntime::new` 之前先抢按用户 SID 隔离的命名互斥体并排查旧版进程；冲突时输出错误帧后退出。
+pub fn run_heybox_bridge() {
+    let sink = heybox_companion::prepare_companion_process();
+    heybox_rpc::mark_bridge_mode();
+    match heybox_rpc::acquire_bridge_lock() {
+        heybox_rpc::BridgeLockOutcome::AlreadyRunning => {
+            heybox_rpc::write_already_running_frame(sink);
+            std::process::exit(0);
+        }
+        heybox_rpc::BridgeLockOutcome::Failed(err) => {
+            heybox_companion::log_stderr_safe(&format!(
+                "[heybox] 无法获取实例互斥锁：error={err:?}，已拒绝启动。"
+            ));
+            heybox_rpc::write_lock_failed_frame(sink);
+            std::process::exit(0);
+        }
+        heybox_rpc::BridgeLockOutcome::Acquired(lock) => run_app(Some(sink), Some(lock), true),
+    }
+}
+
+fn run_app(
+    companion_sink: Option<heybox_companion::StdoutSink>,
+    bridge_lock: Option<heybox_companion::instance_lock::InstanceLock>,
+    bridge_enabled: bool,
+) {
+    // 独立版与 --heybox-bridge 共用同一实例互斥体：已有实例运行时不再重复加载配置/SQLite/麦克风。
+    let _standalone_lock = if companion_sink.is_none() {
+        match heybox_companion::instance_lock::acquire() {
+            heybox_companion::instance_lock::LockOutcome::Acquired(lock) => Some(lock),
+            heybox_companion::instance_lock::LockOutcome::AlreadyRunning => {
+                eprintln!("[GameMate] 检测到本机已有另一个 GameMate 实例正在运行，本次启动退出。");
+                return;
+            }
+            heybox_companion::instance_lock::LockOutcome::Failed(err) => {
+                eprintln!("[GameMate] 无法获取实例互斥锁（error={err:?}），本次启动退出。");
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let runtime = JarvisRuntime::new();
+    let companion_enabled = companion_sink.is_some();
+    let mut bridge_lock = bridge_lock;
+    let companion_slot: std::sync::Arc<
+        std::sync::OnceLock<std::sync::Arc<heybox_companion::Companion>>,
+    > = std::sync::Arc::new(std::sync::OnceLock::new());
+    let companion_slot_setup = companion_slot.clone();
+    let companion_slot_event = companion_slot.clone();
+    // 桥接态跳过 main 窗口创建：保留 Tauri 主线程事件循环与原生电影字幕窗，绝不弹出重复桌面主窗。
+    let mut context = tauri::generate_context!();
+    if bridge_enabled {
+        context.config_mut().app.windows.clear();
+    }
 
     tauri::Builder::default()
         .manage(runtime.clone())
@@ -1082,6 +1231,8 @@ pub fn run() {
             let overlay = subtitle_native::SubtitleOverlayController::start(app.handle().clone());
             app.manage(overlay.clone());
 
+            // 受管模式不创建托盘图标：避免退出后残留托盘或走托盘退出绕过受管清理。
+            if !companion_enabled {
             let show_item = MenuItem::with_id(app, "show", "显示控制台", true, None::<&str>)?;
             let toggle_subtitle_item =
                 MenuItem::with_id(app, "toggle_subtitle", "切换电影字幕", true, None::<&str>)?;
@@ -1158,9 +1309,10 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             tray_builder.build(app)?;
+            }
 
-            // 兜底：前端 5 秒内未主动显示（异常/崩溃）则强制显示，避免"启动了却看不到窗口"。
-            {
+            // 兜底：仅独立版保留「前端 5 秒内未主动显示则强制显示」；受管/桥接态绝不自动弹出主窗。
+            if !companion_enabled {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(5));
@@ -1172,12 +1324,53 @@ pub fn run() {
                 });
             }
 
+            let bridge_state: Option<std::sync::Arc<heybox_rpc::Bridge>> =
+                if let Some(sink) = companion_sink {
+                    if bridge_enabled {
+                        let bridge = heybox_rpc::Bridge::start(
+                            app.handle().clone(),
+                            runtime.clone(),
+                            overlay.clone(),
+                            sink,
+                            bridge_lock.take(),
+                        );
+                        Some(bridge)
+                    } else {
+                        // v1 受管模式：立即显示已有主窗并启动 companion 协议。
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            MAIN_WINDOW_SHOWN.store(true, Ordering::SeqCst);
+                        }
+                        let companion = heybox_companion::Companion::start(
+                            app.handle().clone(),
+                            runtime.clone(),
+                            overlay.clone(),
+                            sink,
+                        );
+                        let _ = companion_slot_setup.set(companion);
+                        None
+                    }
+                } else {
+                    None
+                };
+
             let runtime_bg = runtime.clone();
             let app_handle = app.handle().clone();
             let overlay_bg = overlay.clone();
+            let bridge_bg = bridge_state;
+            let enable_announcer = should_start_announcer_services(bridge_bg.is_some());
             tauri::async_runtime::spawn(async move {
                 let mut rx = runtime_bg.subscribe();
-                runtime_bg.spawn_background_tasks().await;
+                runtime_bg
+                    .spawn_background_tasks_with_announcer(enable_announcer)
+                    .await;
+                #[cfg(windows)]
+                if enable_announcer {
+                    windows_notifications::start(app_handle.clone(), runtime_bg.clone()).await;
+                }
+                let mut dice_subtitle_active = false;
+                let mut active_announcer_playback_id: Option<String> = None;
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
@@ -1193,21 +1386,65 @@ pub fn run() {
                                         .map(persona_display_name)
                                         .unwrap_or("GameMate");
                                     overlay_bg.push_dialogue(speaker, &rec.answer);
+                                    dice_subtitle_active = false;
+                                    active_announcer_playback_id = None;
                                 }
                                 jarvis_core::protocol::CoreEvent::VoicePhaseChanged {
                                     phase: jarvis_core::protocol::VoicePhase::Interrupted,
                                     ..
                                 } => {
+                                    dice_subtitle_active = false;
+                                    active_announcer_playback_id = None;
                                     overlay_bg.clear_dialogue();
                                 }
                                 jarvis_core::protocol::CoreEvent::MusicLyricChanged(snapshot) => {
                                     overlay_bg.update_lyrics(snapshot.clone());
                                 }
+                                jarvis_core::protocol::CoreEvent::DiceAutoChanged(status) => {
+                                    if !status.cue.is_empty() {
+                                        overlay_bg.push_dialogue("方块对决", &status.cue);
+                                        dice_subtitle_active = true;
+                                        active_announcer_playback_id = None;
+                                    } else if dice_subtitle_active {
+                                        overlay_bg.clear_dialogue();
+                                        dice_subtitle_active = false;
+                                    }
+                                }
+                                jarvis_core::protocol::CoreEvent::AnnouncerStateChanged(announcer_state) => {
+                                    if enable_announcer {
+                                        // 播报官字幕：按 playback_id 去重推原生字幕，播放结束或清空时精准撤除。
+                                        match announcer_state.subtitle.as_ref() {
+                                            Some(sub) if !sub.text.is_empty() => {
+                                                if active_announcer_playback_id.as_deref()
+                                                    != Some(sub.playback_id.as_str())
+                                                {
+                                                    overlay_bg.push_announcer_dialogue("GameMate 播报", &sub.text);
+                                                    active_announcer_playback_id =
+                                                        Some(sub.playback_id.clone());
+                                                }
+                                            }
+                                            _ => {
+                                                if active_announcer_playback_id.take().is_some() {
+                                                    overlay_bg.clear_dialogue();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
-                            let _ = app_handle.emit("jarvis-core-event", &ev);
+                            if let Some(bridge) = &bridge_bg {
+                                bridge.forward_core_event(&ev);
+                            } else {
+                                let _ = app_handle.emit("jarvis-core-event", &ev);
+                            }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            if let Some(bridge) = &bridge_bg {
+                                bridge.emit_resync(skipped);
+                            }
+                            continue;
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
@@ -1215,9 +1452,29 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::Destroyed = event {
+                if companion_enabled {
+                    match event {
+                        tauri::WindowEvent::CloseRequested { api, .. } => {
+                            if let Some(companion) = companion_slot_event.get() {
+                                companion.emit_bye("window-closed");
+                                companion.shutdown();
+                            } else {
+                                window.app_handle().exit(0);
+                            }
+                            api.prevent_close();
+                        }
+                        tauri::WindowEvent::Destroyed => {
+                            if let Some(companion) = companion_slot_event.get() {
+                                companion.shutdown();
+                            } else {
+                                window.app_handle().exit(0);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let tauri::WindowEvent::Destroyed = event {
                     window.app_handle().exit(0);
                 }
             }
@@ -1276,7 +1533,7 @@ pub fn run() {
             set_window_theme,
             show_main_window
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running GameMate tauri application");
 }
 
@@ -1397,4 +1654,50 @@ mod tests {
         let _ = std::fs::remove_file(&fake_dll);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn continuity_ipc_requires_current_game() {
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets};
+    let app = mock_builder()
+        .manage(JarvisRuntime::new_synthetic())
+        .invoke_handler(tauri::generate_handler![dispatch_core_command])
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let result = get_ipc_response(&window, tauri::webview::InvokeRequest {
+        cmd: "dispatch_core_command".into(),
+        callback: tauri::ipc::CallbackFn(0),
+        error: tauri::ipc::CallbackFn(1),
+        url: "http://tauri.localhost".parse().unwrap(),
+        body: tauri::ipc::InvokeBody::Json(serde_json::json!({"cmd":{"cmd":"dice",
+            "payload":{"faces":"1153","bank":500,"enemy":750,"mode":"normal","settle":true}}})),
+        headers: Default::default(),
+        invoke_key: tauri::test::INVOKE_KEY.to_string(),
+    }).unwrap().deserialize::<serde_json::Value>().unwrap();
+    assert!(result["dice"]["text"].as_str().unwrap().contains("结算可斩杀"));
+    for action in ["load", "save", "diagnose", "forget"] {
+        let result = get_ipc_response(&window, tauri::webview::InvokeRequest {
+            cmd: "dispatch_core_command".into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: "http://tauri.localhost".parse().unwrap(),
+            body: tauri::ipc::InvokeBody::Json(serde_json::json!({"cmd":{"cmd":"continuity",
+                "payload":{"game_id":"elden_ring","revision":0,"action":action,"goal":"fixture"}}})),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.to_string(),
+        });
+        assert_eq!(result.err(), Some(serde_json::json!("game_changed")));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn heybox_bridge_disables_announcer_background_and_win_notify() {
+    assert!(!should_start_announcer_services(true));
+    assert!(should_start_announcer_services(false));
+    // 确认小黑盒桥接态全部播报官核心命令同样被白名单拒绝。
+    assert!(heybox_rpc::filter_core_command(CoreCommand::AnnouncerGetState).is_err());
+    assert!(heybox_rpc::filter_core_command(CoreCommand::AnnouncerRequestWinNotifyAccess).is_err());
 }

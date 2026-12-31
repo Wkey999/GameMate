@@ -1,0 +1,64 @@
+{
+  "checks": {
+    "darkInitial": {
+      "theme": "dark",
+      "gameShown": true,
+      "scrollWidth": 1280,
+      "innerWidth": 1280
+    },
+    "lightSwitchOk": true,
+    "editAndCtrlEnterSave": {
+      "progressUpdated": true,
+      "goalUpdated": true,
+      "actionLog": "save: progress=\"已击败噩兆，停在史东薇尔城正门。\" | goal=\"探索城内并挑战接肢葛瑞克。\""
+    },
+    "editEscapeCancel": {
+      "exitedEdit": true,
+      "keptSaved": true,
+      "discardedDraft": true
+    },
+    "gameSwitchIsolation": {
+      "wukongClosedEdit": true,
+      "wukongNoLeak": true,
+      "wukongHasOwnData": true,
+      "eldenNoAbandonedDraft": true
+    },
+    "errorRecovery": {
+      "errorShown": true,
+      "draftPreservedOnError": true,
+      "retrySucceeded": true
+    },
+    "forgetConfirm": {
+      "dialogVisible": true,
+      "defaultFocusedCancel": true,
+      "closedByEsc": true,
+      "focusReturnedToForget": true,
+      "clearedAfterConfirm": true
+    },
+    "quickActions": {
+      "mutedToggled": true,
+      "diagnoseCalled": true,
+      "completeCalled": true
+    },
+    "emptyState": {
+      "emptyTextShown": true,
+      "buttonCount": 5,
+      "allDisabled": true
+    },
+    "compact360x800": {
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "overflowX": false
+    }
+  },
+  "screenshots": {
+    "continuity-compact-360x800-light.png": 119131,
+    "continuity-desktop-dark.png": 210346,
+    "continuity-desktop-edit-error.png": 232076,
+    "continuity-desktop-forget-confirm.png": 254220,
+    "continuity-desktop-light.png": 136665,
+    "continuity-empty-dark.png": 175772
+  },
+  "blocked": [],
+  "errors": []
+}

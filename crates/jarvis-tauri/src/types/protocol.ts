@@ -117,6 +117,8 @@ export interface PersonaConfig {
   idle_banter_enabled?: boolean;
   idle_banter_after_secs?: number;
   pickup_intro_enabled?: boolean;
+  /** 是否开启随《鸣潮》附着自动就绪的方块对决指导（持久化偏好）。 */
+  auto_wuwa_dice_enabled?: boolean;
 }
 
 export interface ApiProviderConfig {
@@ -409,7 +411,22 @@ export interface ConversationArchive {
   updated_at_ms: number;
 }
 
+export interface GameNote {
+  revision: number;
+  game_id: string;
+  progress: string;
+  goal: string;
+  source: string;
+  updated_ms: number;
+  completed: boolean;
+  muted: boolean;
+  diagnostic?: string;
+}
 export interface SnapshotStatus {
+  announcer?: import('./announcer').AnnouncerState;
+  dice_auto?: DiceAuto;
+  dice?: DiceReport | null;
+  continuity?: GameNote | null;
   minecraft_pack?: MinecraftPack | null;
   mcp_statuses?: import('./mcp').McpServerStatus[];
   mcp_revision?: number;
@@ -458,6 +475,11 @@ export interface SnapshotStatus {
 }
 
 export type CoreCommand =
+  | import('./announcer').AnnouncerCommand
+  | { cmd: 'dice_auto'; payload: boolean }
+  | { cmd: 'dismiss_dice'; payload: number }
+  | { cmd: 'dice'; payload: DiceBoard }
+  | { cmd: 'continuity'; payload: { revision: number; game_id: string; action: string; progress?: string; goal?: string } }
   | { cmd: 'bind_offline_game'; payload: { executable: string | null; name: string } }
   | { cmd: 'request_save_backup' | 'open_save_backups' }
   | AgentCommand
@@ -545,6 +567,7 @@ export interface MicCheck {
 }
 
 export type CoreEvent =
+  | { event: 'announcer_state_changed'; payload: import('./announcer').AnnouncerState }
   | { event: 'plugin_install_stage'; payload: { plugin_id: string; component: string } }
   | { event: 'mic_check'; payload: MicCheck }
   | { event: 'system_activity_added'; payload: SystemActivityItem }
@@ -560,6 +583,11 @@ export type CoreEvent =
   | { event: 'conversation_storage_failed' }
   | { event: 'conversation_storage_recovered' }
   | { event: 'memory_suggestion_changed'; payload: MemorySuggestion | null }
+  | { event: 'dice_auto_changed'; payload: DiceAuto }
+  | { event: 'dice_dismissed'; payload: number }
+  | { event: 'dice_changed'; payload: DiceReport }
+  | { event: 'continuity_changed'; payload: GameNote | null }
+  | { event: 'continuity_notice'; payload: { game_id: string; text: string } }
   | { event: 'memories_changed'; payload: MemoryItem[] }
   | { event: 'reminders_changed'; payload: PendingReminder[] }
   | { event: 'player_preferences_updated'; payload: string }
@@ -596,4 +624,20 @@ export type CoreEvent =
   | { event: 'media_chat_updated'; payload: QaEvidenceRecord }
   | { event: 'qa_playback_started'; payload: { id: string; playback_start_ms: number; fish_streaming?: boolean } };
 export type { CustomAgentSpec, ExternalAgentsConfig } from './agents';
+export * from './announcer';
 import type { AgentCommand, AgentDetection, AgentTask, ExternalAgentsConfig, PendingToolApproval } from './agents';
+
+export type DiceAuto = {
+  enabled: boolean;
+  message: string;
+  voice_error: boolean;
+  active?: boolean;
+  cue?: string;
+  /** companion / sapi / none */
+  voice_source?: string;
+};
+export type DiceBoard = {
+ faces:string; mode:string; outside?:number|null; bank?:number|null; own?:number|null; enemy?:number|null;
+ settle?:boolean; full_stop?:boolean|null; disabled?:boolean; laurel?:number|null; star?:number|null; weights?:number[]; capture?:boolean;
+};
+export type DiceReport = {board: DiceBoard; text:string; spoken?:string; at:number; preview:boolean};

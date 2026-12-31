@@ -2,6 +2,13 @@ use super::*;
 
 impl JarvisRuntime {
     pub async fn spawn_background_tasks(&self) {
+        self.spawn_background_tasks_with_announcer(true).await;
+    }
+
+    /// 启动核心后台任务；当宿主处于受管精简模式（如小黑盒 `--heybox-bridge`）时传入
+    /// `enable_announcer = false`，跳过播报官命名管道、回环 Webhook 与仲裁消费循环，
+    /// 其余游戏附着、语音、字幕、记忆与搭档主功能保持 100% 不变。
+    pub async fn spawn_background_tasks_with_announcer(&self, enable_announcer: bool) {
         let mut started = self.watcher_started.lock().await;
         if *started {
             return;
@@ -11,6 +18,10 @@ impl JarvisRuntime {
         self.spawn_modpack_refresh();
         self.spawn_pbz_companion();
         self.spawn_proactive();
+        self.spawn_auto_dice();
+        if enable_announcer {
+            self.spawn_announcer();
+        }
 
         {
             let mut hk_guard = self.hotkey_handle.lock().await;
@@ -60,6 +71,7 @@ impl JarvisRuntime {
             let watcher = runtime.game_watcher.clone();
             let mut pending_launch: Option<(u32, String, Instant)> = None;
             let mut attempts = reminders::BossAttempts::default();
+            let mut resume_cooldown:HashMap<String,Instant>=HashMap::new();
             let mut mc_health=crate::minecraft::HealthEdge::default();
             loop {
                 let (pvp_enabled, save_cfg, current_game_id) = {
@@ -121,7 +133,15 @@ impl JarvisRuntime {
                         || guard.coop_voice_active != proc_snap.coop_voice_active;
 
                     let mut pvp_interrupt = None;
-                    if game_changed || pid_changed { runtime.vault_epoch.fetch_add(1, Ordering::SeqCst); }
+                    if game_changed || pid_changed {
+                        guard.continuity = None;
+                        runtime.stop_dice_voice();
+                        runtime.reset_auto_dice(&mut guard);
+                        if let Some(old) = guard.dice.take() {
+                            let _ = runtime.events_tx.send(CoreEvent::DiceDismissed(old.at));
+                        }
+                        runtime.vault_epoch.fetch_add(1, Ordering::SeqCst);
+                    }
                     if game_changed {
                         runtime.clear_companion_context();
                         guard.game_status = proc_snap.game_status.clone();
@@ -148,6 +168,22 @@ impl JarvisRuntime {
                         runtime.emit_diagnostics(&guard);
                     }
                     drop(guard);
+                    if game_changed || pid_changed {
+                        if let Some(id) = active_gid_for_save.clone() {
+                            if let Ok(snapshot)=runtime.continuity_command(id.clone(),"load",None,None,None,None).await
+                                && let Some(note)=snapshot.continuity
+                                && !note.completed && !note.goal.is_empty()
+                                && (0..=7*86_400_000).contains(&(chrono::Local::now().timestamp_millis()-note.updated_ms))
+                                && resume_cooldown.get(&id).is_none_or(|t|t.elapsed()>=Duration::from_secs(1800)) {
+                                let current=runtime.state.read().await;
+                                if current.running && current.continuity.as_ref()==Some(&note)
+                                    && runtime.game_event_allowed(&current,chrono::Local::now().naive_local()) {
+                                    resume_cooldown.insert(id.clone(),Instant::now());
+                                    let _=runtime.events_tx.send(CoreEvent::ContinuityNotice{game_id:id,text:format!("上回目标 · {}（记忆设置可更正或完成）",note.goal)});
+                                }
+                            }
+                        }
+                    }
                     if !allow_save_probe && let Some((_, cancel)) = runtime.mic_check.lock().await.as_ref() {
                         cancel.store(true, Ordering::Release);
                     }
@@ -351,7 +387,9 @@ impl JarvisRuntime {
                                         latency: None,
                                     })
                                     .await;
-                                runtime.speak_with_ducking(&alert, false).await;
+                                if runtime.game_event_allowed(&*runtime.state.read().await,chrono::Local::now().naive_local()){
+                                    runtime.speak_with_ducking(&alert, false).await;
+                                }
                             }
                         }
                     }
@@ -363,7 +401,8 @@ impl JarvisRuntime {
                     let attached = matches!(guard.game_status, GameAttachStatus::Attached { .. });
                     (
                         guard.running && attached,
-                        guard.running && attached_to_elden_ring && guard.persona_config.death_tease_enabled,
+                        guard.running && attached_to_elden_ring && guard.persona_config.death_tease_enabled
+                            && runtime.game_event_allowed(&guard,chrono::Local::now().naive_local()),
                         guard.persona_config.tone.clone(),
                         guard.persona_config.death_tease_cooldown_secs,
                     )
@@ -475,7 +514,7 @@ impl JarvisRuntime {
                 }
 
                 let telemetry_has_hp = fresh_tel.as_ref().and_then(|t| t.hp).is_some();
-                if telemetry_has_hp {
+                if telemetry_has_hp && runtime.game_event_allowed(&*runtime.state.read().await,chrono::Local::now().naive_local()) {
                     let tel = fresh_tel.as_ref().unwrap();
                     let died = {
                         let mut prev_hp = runtime.prev_telemetry_hp.lock().await;
@@ -489,9 +528,14 @@ impl JarvisRuntime {
                             .trigger_death_tease(tone.clone(), cooldown_secs, false)
                             .await;
                     }
-                } else if should_check_death {
+                } else if should_check_death && !telemetry_has_hp {
                     *runtime.prev_telemetry_hp.lock().await = None;
-                    let matched = tokio::task::spawn_blocking(|| {
+                    let owner=runtime.clone();
+                    let epoch=runtime.vault_epoch.load(Ordering::SeqCst);
+                    let matched = tokio::task::spawn_blocking(move || {
+                        let s=owner.state.blocking_read();
+                        if owner.vault_epoch.load(Ordering::SeqCst)!=epoch || !owner.game_event_allowed(&s,chrono::Local::now().naive_local()) || !s.persona_config.death_tease_enabled {return false}
+                        drop(s);
                         capture_downsampled_320x180_rgba()
                             .ok()
                             .map(|buf| detect_death_banner_rgba(&buf, LOW_RES_W, LOW_RES_H).matched)
@@ -500,8 +544,10 @@ impl JarvisRuntime {
                     .await
                     .unwrap_or(false);
 
+                    let valid=matched && runtime.vault_epoch.load(Ordering::SeqCst)==epoch
+                        && runtime.game_event_allowed(&*runtime.state.read().await,chrono::Local::now().naive_local());
                     let mut streak = runtime.death_streak_frames.lock().await;
-                    if matched {
+                    if valid {
                         *streak = streak.saturating_add(1);
                         if *streak == 2 {
                             drop(streak);
@@ -542,6 +588,8 @@ impl JarvisRuntime {
         }
         let (next_death_count, active_game_id) = {
             let mut guard = self.state.write().await;
+            if !ignore_cooldown && (!guard.persona_config.death_tease_enabled || !self.game_event_allowed(&guard,chrono::Local::now().naive_local())
+                || !matches!(&guard.game_status,GameAttachStatus::Attached{game_id,..} if game_id=="elden_ring")) {return;}
             guard.death_count += 1;
             let game_id = match &guard.game_status {
                 GameAttachStatus::Attached { game_id, .. } => Some(game_id.clone()),
@@ -624,7 +672,9 @@ impl JarvisRuntime {
         })
         .await;
 
-        self.speak_with_ducking(&line, true).await;
+        if ignore_cooldown || self.game_event_allowed(&*self.state.read().await,chrono::Local::now().naive_local()){
+            self.speak_with_ducking(&line, true).await;
+        }
     }
 
     pub(super) async fn speak_telemetry_event_line(
@@ -635,6 +685,8 @@ impl JarvisRuntime {
         line: String,
         tone: crate::protocol::PersonaTone,
     ) {
+        let epoch=self.vault_epoch.load(Ordering::SeqCst);
+        if !self.game_event_allowed(&*self.state.read().await,chrono::Local::now().naive_local()){return;}
         let tts_tag = {
             let api = self.state.read().await.advanced_settings.api.clone();
             let request = make_tts_request_from_config(api, tone.clone(), "", true);
@@ -657,7 +709,9 @@ impl JarvisRuntime {
         })
         .await;
 
-        self.speak_with_ducking(&line, true).await;
+        if self.vault_epoch.load(Ordering::SeqCst)==epoch && self.game_event_allowed(&*self.state.read().await,chrono::Local::now().naive_local()){
+            self.speak_with_ducking(&line, true).await;
+        }
     }
 
     pub(super) async fn maybe_speak_elden_ring_proactive(
@@ -665,7 +719,7 @@ impl JarvisRuntime {
         tel: &crate::telemetry::LiveTelemetrySnapshot,
     ) {
         let mut status = self.state.write().await;
-        if !proactive_voice_ready(
+        if !self.game_event_allowed(&status,chrono::Local::now().naive_local()) || !proactive_voice_ready(
             &status,
             &self.mic_flags,
             self.qa_in_flight.load(Ordering::Acquire),
@@ -793,7 +847,7 @@ impl JarvisRuntime {
 
     pub(super) async fn tick_frame_sampler(&self, last_sample_at_ms: &mut u64) {
         let status = self.state.read().await.clone();
-        let active_target = if !status.running
+        let active_target = if !status.running || (status.dice_auto.enabled && dice::wuwa(&status))
             || matches!(status.game_status, GameAttachStatus::PausedForPvp { .. })
         {
             None
@@ -830,6 +884,10 @@ impl JarvisRuntime {
             self.clear_frame_buffer();
             return;
         };
+        if !self.game_event_allowed(&status,chrono::Local::now().naive_local()){
+            self.clear_frame_buffer();
+            return;
+        }
         let policy = companion::Adapter::for_capture(&status.game_status, is_wuwa);
         let fast_wuwa = watch_active && is_wuwa;
         let Some(interval) = policy.sample_interval_ms(fast_wuwa) else { return };
@@ -847,11 +905,12 @@ impl JarvisRuntime {
         .ok()
         .flatten();
         let current_status = self.state.read().await.clone();
-        if !current_status.running
+        if !current_status.running || (current_status.dice_auto.enabled && dice::wuwa(&current_status))
             || matches!(
                 current_status.game_status,
                 GameAttachStatus::PausedForPvp { .. }
             )
+            || !self.game_event_allowed(&current_status,chrono::Local::now().naive_local())
             || current_status.game_status != status.game_status
         {
             self.clear_frame_buffer();
@@ -907,6 +966,10 @@ impl JarvisRuntime {
         candidate: GrayThumb,
         snapshot: SnapshotStatus,
     ) {
+        {
+            let current=self.state.read().await;
+            if current.game_status!=snapshot.game_status || !self.game_event_allowed(&current,chrono::Local::now().naive_local()){return;}
+        }
         let input_generation = self.wuwa_input_generation.load(Ordering::Acquire);
         let generation = self.speech_generation.load(Ordering::SeqCst);
         let mut interrupts = self.qa_interrupts.subscribe();
@@ -951,6 +1014,7 @@ impl JarvisRuntime {
             if watch.mode != wuthering::watch::Mode::Active
                 || watch.epoch != epoch
                 || watch.target != Some(target)
+                || !self.game_event_allowed(&status,chrono::Local::now().naive_local())
                 || !proactive_voice_ready(
                     &status,
                     &self.mic_flags,
@@ -986,6 +1050,7 @@ impl JarvisRuntime {
         if watch.mode != wuthering::watch::Mode::Active
             || watch.epoch != epoch
             || watch.target != Some(target)
+            || !self.game_event_allowed(&status,chrono::Local::now().naive_local())
             || status.game_status != snapshot.game_status
             || status.conversation_revision != snapshot.conversation_revision
             || self.speech_generation.load(Ordering::SeqCst) != generation

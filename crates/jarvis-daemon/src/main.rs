@@ -9,6 +9,7 @@ fn command_response(result: Result<SnapshotStatus, &'static str>) -> (u16, &'sta
     let body = result
         .and_then(|mut status| {
             status.pending_reminders.clear();
+            status.continuity = None; status.dice=None;
             status.recent_qa.retain(|r| !r.id.starts_with("reminder-"));
             serde_json::to_string(&status).map_err(|_| "serialization_failed")
         });
@@ -83,6 +84,7 @@ async fn route_authenticated(
             command_response(runtime.handle_command(CoreCommand::GetSnapshotStatus).await)
         }
         ("POST", "/command") => match serde_json::from_str::<CoreCommand>(body) {
+            Ok(CoreCommand::Dice(_) | CoreCommand::Continuity { .. }) => (403, "403 Forbidden", r#"{"error":"desktop_only"}"#.into()),
             Ok(cmd) => command_response(runtime.handle_command(cmd).await),
             Err(_) => (
                 400,

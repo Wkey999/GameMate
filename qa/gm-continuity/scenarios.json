@@ -1,0 +1,269 @@
+{
+  "suite": "gm-continuity",
+  "worktree": "<worktree>/gm-continuity",
+  "branch": "Wkey999/gm-continuity",
+  "base_commit": "890706b",
+  "isolation": {
+    "storage": "每个用例使用独立临时目录 memory.db（MemoryStore::at），不读写真实用户记忆库",
+    "games": "合成游戏 ID：elden_ring / minecraft_java / steam:42 / epic:<24hex> / manual:1",
+    "external": "不启动游戏、不读真实密钥/存档/隐私、不接管桌面、不改真实设置、不付费、不外发",
+    "clock": "时间固定为合成时间戳（如 1767225600000），跨天场景直接写入旧时间记录"
+  },
+  "scenarios": [
+    {
+      "id": "cross-day-goal-followup",
+      "category": "跨天目标跟进",
+      "title": "前一天保存的目标次日仍可读，并受提醒门控约束",
+      "status": "covered",
+      "synthetic_setup": {
+        "game_id": "elden_ring",
+        "day1_ms": 1767225600000,
+        "note": { "progress": "到达王城", "goal": "击败恶兆", "source": "玩家确认" },
+        "boss_followup": { "boss_key": "elden_ring/玛莲妮亚", "due": "day1 + 18h", "text": "上次遇到的玛莲妮亚，今天想再试试吗？" }
+      },
+      "steps": [
+        "attach elden_ring，save(progress=到达王城, goal=击败恶兆)",
+        "用旧时间戳写入同一条记录，模拟前一天",
+        "新 runtime 复用同一 memory.db，attach elden_ring 后 load",
+        "schedule_reminder(kind=boss_followup, due=次日, boss_key=elden_ring/玛莲妮亚) 两次",
+        "分别对 mute / unmute+complete 后的状态调用 continuity_ready"
+      ],
+      "expect": [
+        "重启后 load 得到 progress=到达王城、goal=击败恶兆、updated_ms=day1_ms",
+        "首次建跟进提醒成功；同首领 7 天内第二次返回 boss_duplicate",
+        "到期前可读到该跟进；超过 due+48h 后不再返回（过期不补播）",
+        "正常状态 continuity_ready=true；静默或已完成时 false（非 elden_ring 也 false）"
+      ],
+      "real_code_test": ["qa_cross_day_goal_persists_and_followup_is_gated", "qa_telemetry_streak_suggests_goal_once_and_never_writes_note"],
+      "notes": "跨天跟进只对艾尔登法环首领生效；其他游戏仅持久化目标，不发次日主动提醒。是否要扩展到其他游戏需龙娘定口径。"
+    },
+    {
+      "id": "telemetry-suggestion-no-autowrite",
+      "category": "跨天目标跟进",
+      "title": "连续三次阵亡只给一次建议，绝不自动写入笔记",
+      "status": "covered",
+      "synthetic_setup": {
+        "game_id": "elden_ring",
+        "frames": "3 次 100→0 血量死亡帧，首领名「“米凯拉的锋刃”玛莲妮亚」",
+        "running": true,
+        "quiet_hours_enabled": false
+      },
+      "steps": [
+        "attach elden_ring，喂入 3 轮死亡帧到 BossAttempts::tick",
+        "读取事件流与 pending_reminders，并 load 笔记",
+        "继续喂入 2 轮死亡帧",
+        "mute 后再喂入 3 轮死亡帧"
+      ],
+      "expect": [
+        "仅 1 条 ContinuityNotice，文案含「多次挑战玛莲妮亚」与「记住目标」建议",
+        "pending_reminders 仅 1 条 boss_followup",
+        "笔记 progress/goal 仍为空（自动信号不代替玩家确认）",
+        "继续阵亡不新增提醒、不重复通知",
+        "静默后不再产生遥测建议与提醒"
+      ],
+      "real_code_test": ["qa_telemetry_streak_suggests_goal_once_and_never_writes_note"],
+      "notes": "对应「自动识别只建议、手动确认才落库」。"
+    },
+    {
+      "id": "repeated-signal-dedup",
+      "category": "连续信号去重",
+      "title": "重复保存/读取与重复首领信号不产生重复内容或提醒",
+      "status": "partial",
+      "synthetic_setup": {
+        "game_id": "elden_ring",
+        "note": { "progress": "到达王城", "goal": "击败恶兆" },
+        "boss_key": "elden_ring/玛莲妮亚"
+      },
+      "steps": [
+        "连续 3 次 save 相同 progress/goal",
+        "连续 2 次 load",
+        "同 boss_key 连续 schedule_reminder 两次"
+      ],
+      "expect": [
+        "库中只保留一条该游戏记录，progress/goal/source/updated_ms 稳定",
+        "两次 load 内容一致",
+        "同 boss_key 第二次返回 boss_duplicate，pending_reminders 只有 1 条"
+      ],
+      "real_code_test": ["qa_repeated_signals_dedup_and_do_not_duplicate_followups"],
+      "notes": "内容与提醒层已去重；事件层当前每次 load/save 都会递增 revision 并广播 ContinuityChanged（见 README 发现 3），是否要求事件级去重需确认。"
+    },
+    {
+      "id": "low-confidence-signal",
+      "category": "低置信度",
+      "title": "低置信或不可信信号不得落库、不得覆盖既有笔记",
+      "status": "partial",
+      "synthetic_setup": {
+        "bad_game_ids": ["unknown_game", "steam:042", "epic:short"],
+        "manual_without_target": "manual:1",
+        "sensitive_utterance": "记住进度 密码123456"
+      },
+      "steps": [
+        "attach 非法/非规范游戏 ID 后尝试 save",
+        "attach manual:1（无已核验窗口目标）后尝试 save",
+        "已有笔记时输入敏感口令",
+        "对引述/否定句（他说忘掉游戏进度 / 不要完成目标）调用 continuity_input"
+      ],
+      "expect": [
+        "非法 ID 返回 unknown_game，不创建笔记",
+        "manual 无目标返回 game_changed",
+        "敏感口令返回「未保存…」且原笔记 progress/goal 不变",
+        "引述/否定句不触发任何命令或通知"
+      ],
+      "real_code_test": ["qa_game_identity_validation_auto_vs_manual", "qa_voice_commands_privacy_and_length_limits"],
+      "notes": "当前实现没有「自动推断目标并带置信度写入」的通道，所以真正的低置信度自动信号场景尚无产品接口可测；已覆盖其安全等价物（不可信 ID、敏感内容、非命令句）。若后续加入自动提取，需龙娘给出置信度阈值与落库/提示口径后补测。"
+    },
+    {
+      "id": "same-goal-name-different-games",
+      "category": "不同游戏同名目标",
+      "title": "两款游戏使用同名目标互不串写",
+      "status": "covered",
+      "synthetic_setup": {
+        "games": ["elden_ring", "steam:42"],
+        "goal": "通关第一章",
+        "progress": { "elden_ring": "第一关", "steam:42": "基地建造" }
+      },
+      "steps": [
+        "分别 attach 两个游戏并 save 相同 goal",
+        "读取 steam:42 笔记",
+        "forget steam:42 后重启，分别读取两款游戏"
+      ],
+      "expect": [
+        "steam:42 读到自己的 progress=基地建造",
+        "forget 只清除 steam:42",
+        "重启后 elden_ring 仍为 progress=第一关、goal=通关第一章；steam:42 为空且 updated_ms=0"
+      ],
+      "real_code_test": ["qa_same_goal_name_isolated_between_games"],
+      "notes": "存储键为游戏 ID；手动绑定使用路径哈希键（Target::note_key），其稳定性单测需在 universal.rs 内补，见 README。"
+    },
+    {
+      "id": "forget-after-restart",
+      "category": "重启后忘记",
+      "title": "忘记记录与清空记忆在重启后不回魂",
+      "status": "covered",
+      "synthetic_setup": {
+        "game_id": "minecraft_java",
+        "note": { "progress": "铁器时代", "goal": "造下界传送门" }
+      },
+      "steps": [
+        "save 后执行 forget，检查返回笔记",
+        "新 runtime 复用同一 memory.db，attach 后 load",
+        "再次 save，调用 Purge（memory_command_with_save 注入无副作用保存闭包）",
+        "第三次新 runtime load"
+      ],
+      "expect": [
+        "forget 返回 progress/goal/source 为空、completed=false、updated_ms=0",
+        "重启后 load 仍为空",
+        "Purge 后 state.continuity=None 且事件流收到 ContinuityChanged(None)",
+        "再次重启 load 仍为空"
+      ],
+      "real_code_test": ["qa_forget_survives_restart_and_purge_clears_notes"],
+      "notes": "静默状态下 forget 会保留带 muted 的空壳记录（墓碑），避免静默设置丢失；本用例覆盖非静默路径。"
+    },
+    {
+      "id": "mute-reminders",
+      "category": "关闭提醒",
+      "title": "静默只撤销本游戏待跟进提醒并跨重启生效",
+      "status": "covered",
+      "synthetic_setup": {
+        "games": ["elden_ring", "minecraft_java"],
+        "reminders": [
+          { "kind": "boss_followup", "boss_key": "elden_ring/玛莲妮亚" },
+          { "kind": "user_promise", "text": "喝水" }
+        ]
+      },
+      "steps": [
+        "attach elden_ring save，插入 boss_followup 与 user_promise 提醒并刷新",
+        "mute elden_ring，检查 pending_reminders",
+        "重启后 load，再 unmute，检查旧跟进不复活",
+        "同 boss_key 7 天内重新建单",
+        "attach minecraft_java save 并 mute，检查 elden_ring 的新跟进仍在",
+        "attach elden_ring 执行 complete，检查 boss_followup 被撤销"
+      ],
+      "expect": [
+        "mute 后 boss_followup 被取消，user_promise（喝水）保留",
+        "重启后 muted=true、goal 保留；已取消跟进不复活",
+        "unmute 不复活旧跟进；同首领 7 天内重新建单返回 boss_duplicate",
+        "其他游戏静默不影响 elden_ring 跟进提醒",
+        "complete 同样撤销 elden_ring 的待跟进提醒"
+      ],
+      "real_code_test": ["qa_mute_cancels_elden_ring_boss_followup_only"],
+      "notes": "只有 key==elden_ring 的 mute/complete/forget 会撤销 boss_followup；手动绑定的法环可执行文件（manual:<hash>）不会触发撤销，见 README 发现 4。"
+    },
+    {
+      "id": "late-event-after-switch",
+      "category": "切游戏后迟到事件",
+      "title": "切游戏后旧游戏或旧 revision 的迟到命令不生效",
+      "status": "covered",
+      "synthetic_setup": {
+        "from_game": "elden_ring",
+        "to_game": "steam:42",
+        "late_goal": "迟到目标"
+      },
+      "steps": [
+        "elden_ring save 两次，记录两次 revision",
+        "用第一次的旧 revision 再 save",
+        "attach steam:42 后，用 elden_ring 的 game_id 发 save",
+        "用切换前快照调用 continuity_input(记住目标 迟到目标)",
+        "重新 attach elden_ring 与读取 steam:42"
+      ],
+      "expect": [
+        "旧 revision 返回 game_changed 且不写入",
+        "切游戏后旧 game_id 命令返回 game_changed",
+        "旧快照语音不写记录、不发 ContinuityNotice",
+        "steam:42 仍为空；elden_ring 仍为 到达王城/击败恶兆"
+      ],
+      "real_code_test": ["qa_late_signal_after_game_switch_is_rejected"],
+      "notes": "对应 background 切游戏时清空 continuity 并 load 新游戏笔记；IPC 与语音两条迟到路径都覆盖。"
+    },
+    {
+      "id": "auto-vs-manual",
+      "category": "自动识别与手动",
+      "title": "自动识别 ID 校验、手动绑定门槛与自动建议/手动确认分离",
+      "status": "partial",
+      "synthetic_setup": {
+        "valid_auto_ids": ["elden_ring", "minecraft_java", "phantom_blade_zero", "wuthering_waves", "steam:42", "epic:<24hex>"],
+        "invalid_ids": ["unknown_game", "steam:042", "epic:short"],
+        "manual": "manual:1"
+      },
+      "steps": [
+        "对 persistent_id 跑真值表",
+        "非法 ID 与 manual:1（无目标）分别 save",
+        "合法 steam:42 save 并检查返回 game_id",
+        "参考 telemetry-suggestion-no-autowrite：自动遥测只建议，玩家口令确认才写"
+      ],
+      "expect": [
+        "内置游戏与规范 steam/store ID 通过；非规范 steam、短哈希、manual、unknown 不通过",
+        "非法 ID 返回 unknown_game；manual 无目标返回 game_changed",
+        "steam:42 正常保存",
+        "自动建议不直接落库，需手动确认"
+      ],
+      "real_code_test": ["qa_game_identity_validation_auto_vs_manual", "qa_telemetry_streak_suggests_goal_once_and_never_writes_note"],
+      "notes": "手动绑定 note_key（同路径稳定、不同路径不同、重启 epoch 变化仍稳定）需在 crates/jarvis-core/src/universal.rs 的测试模块内构造 Target 验证；当前未提供可直接调用的测试钩子，列入待补。"
+    },
+    {
+      "id": "diagnose-failure-cancel",
+      "category": "诊断失败/取消",
+      "title": "诊断只读、不持久化；取消/过期语音代次与未识别游戏被拒绝",
+      "status": "covered",
+      "synthetic_setup": {
+        "game_id": "elden_ring",
+        "note": { "progress": "到达王城", "goal": "击败恶兆" }
+      },
+      "steps": [
+        "save 后执行 diagnose",
+        "用过期的 speech_generation 调用 continuity_input(忘掉游戏进度)",
+        "重新 attach 并 load",
+        "切到 NoGame 后执行 diagnose"
+      ],
+      "expect": [
+        "diagnose 返回含「检测」的文本（检测成功或检测失败均可）",
+        "progress/goal/source/updated_ms 与诊断前一致",
+        "过期代次不产生 ContinuityChanged/ContinuityNotice，也不改写记录",
+        "重新 load 后 diagnostic 为 None（不落库）",
+        "无游戏时 diagnose 返回 game_changed"
+      ],
+      "real_code_test": ["qa_diagnose_readonly_and_cancel_does_not_mutate"],
+      "notes": "检测失败分支依赖本机 PATH/安装目录；现有 continuity::tests::failure_recovery_and_diagnostic 通过 ToolRegistry::from_path(\"\") 覆盖。取消语义目前只有语音代次/切游戏/切 revision 三种拒绝路径。"
+    }
+  ]
+}

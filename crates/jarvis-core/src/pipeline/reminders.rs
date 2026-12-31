@@ -473,14 +473,20 @@ impl BossAttempts {
             self.last = None;
             return None;
         };
+        let revision=s.continuity.as_ref().map(|n|n.revision);
+        let ready=rt.continuity_ready(&s,now.naive_local());
+        if !ready { self.last=None; self.counts.clear(); }
         let (name, won) = self.observe(s.conversation_revision, t)?;
+        if !won && !ready { return None; }
         let source = rt.conversation.lock().await.active_topic_id();
         drop(s);
         let key = format!("elden_ring/{name}");
         let _gate = rt.memory_gate.lock().await;
-        if !won && rt.conversation.lock().await.active_topic_id() != source {
+        let guard=rt.state.read().await;
+        if !won && (revision!=guard.continuity.as_ref().map(|n|n.revision) || !rt.continuity_ready(&guard,now.naive_local()) || rt.conversation.lock().await.active_topic_id() != source) {
             return None;
         }
+        drop(guard);
         let db = rt.memory_store.clone();
         let ms = now.timestamp_millis();
         let result = tokio::task::spawn_blocking(move || {
@@ -505,6 +511,13 @@ impl BossAttempts {
         .await;
         if matches!(result, Ok(Ok(()))) {
             let _ = rt.refresh_reminders(ms).await;
+            let state=rt.state.read().await;
+            if !won && rt.continuity_ready(&state,now.naive_local()) {
+                let _=rt.events_tx.send(CoreEvent::ContinuityNotice{
+                    game_id:"elden_ring".into(),
+                    text:format!("离线遥测 · 多次挑战{name}。想留到下次？可以说「记住目标 再战{name}」。"),
+                });
+            }
         }
         won.then_some(name)
     }
@@ -845,7 +858,8 @@ mod tests {
         let rt = fixture().await;
         let state = rt.state.read().await.clone();
         let fence = fc::FcFence::new(&state, 0);
-        let now_dt = at();
+        // The FC path uses Local::now; a historical fixture would expire the earlier timers.
+        let now_dt = Local::now();
         let now_ms = now_dt.timestamp_millis();
 
         // (1) "两分钟后叫我一声"

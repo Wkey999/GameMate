@@ -2,6 +2,15 @@ use super::*;
 use crate::audio::bailian;
 use crate::protocol::CompanionVoiceProvider;
 
+/// 播报官发声结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AnnouncerSpeakOutcome {
+    Played,
+    Busy,
+    Cancelled,
+    Failed,
+}
+
 /// The first sentence and the model's cancellation probe share one owner.
 #[derive(Clone)]
 pub(super) struct StreamingSpeechTurn {
@@ -391,7 +400,16 @@ impl JarvisRuntime {
         if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
             return;
         }
+        let _ = self.dice_speech_generation.compare_exchange(
+            speech_gen, 0, Ordering::AcqRel, Ordering::Acquire,
+        );
         let _ = self.proactive_speech_generation.compare_exchange(
+            speech_gen,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        let _ = self.announcer_speech_generation.compare_exchange(
             speech_gen,
             0,
             Ordering::AcqRel,
@@ -997,6 +1015,399 @@ impl JarvisRuntime {
             false, "Bailian turn fallback", timing).await;
     }
 
+    /// 构造强制本地 SAPI 的播报请求：严禁经过 companion_tts_config / make_tts_request_from_config，
+    /// 确保未授权云 TTS 的来源（即使当前角色为 Custom 或配置了 Fish/Bailian）零密钥、零远程端点、零外呼。
+    pub(super) fn build_local_sapi_announcer_request(
+        text: &str,
+        tone: PersonaTone,
+    ) -> TtsSpeakRequest {
+        TtsSpeakRequest {
+            text: text.to_string(),
+            provider: "local-sapi".into(),
+            voice: String::new(),
+            base_url: String::new(),
+            model: String::new(),
+            api_key: None,
+            tone,
+            persistent_cache: false,
+        }
+    }
+
+    pub(super) async fn build_announcer_tts_request(
+        &self,
+        text: &str,
+        local_tts_only: bool,
+    ) -> TtsSpeakRequest {
+        if local_tts_only {
+            let tone = self.state.read().await.persona_config.tone.clone();
+            Self::build_local_sapi_announcer_request(text, tone)
+        } else {
+            self.build_tts_request(text, false).await
+        }
+    }
+
+    pub(super) fn announcer_channel_idle(&self, s: &SnapshotStatus) -> bool {
+        matches!(
+            s.voice_phase,
+            VoicePhase::Listening | VoicePhase::Idle | VoicePhase::Interrupted
+        ) && self.announcer_channel_safe_while_speaking(s)
+    }
+
+    pub(super) fn announcer_channel_safe_while_speaking(&self, s: &SnapshotStatus) -> bool {
+        !self.qa_in_flight.load(Ordering::Acquire)
+            && !self.mic_flags.recording.load(Ordering::Acquire)
+            && !self.mic_flags.ptt_held.load(Ordering::Acquire)
+            && s.pending_tool_approval.is_none()
+            && !(s.coop_voice_active && s.audio_config.auto_protect_coop_voice)
+            && !s.media_status.playing
+            && !self.tts.music_state().is_some_and(|m| !m.paused)
+            && self.pbz.try_lock().is_ok_and(|t| !t.boss_active())
+    }
+
+    /// 播报官专用发声通道：独立门禁、原子 CAS 抢占（绝不覆盖并发发声者）、不 stop_now / 不抢 BGM，
+    /// 起声时推原生电影字幕（同一播放 ID），结束/失败/打断精准清理。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn speak_announcer_text(
+        &self,
+        text: &str,
+        playback_id: &str,
+        expected_revision: u64,
+        cancel_gen: u64,
+        batch_id: Option<u64>,
+        local_tts_only: bool,
+        source: (&str, &str),
+    ) -> AnnouncerSpeakOutcome {
+        self.announcer_speak_reserved(
+            text,
+            playback_id,
+            Some(expected_revision),
+            cancel_gen,
+            batch_id,
+            local_tts_only,
+            Some(source),
+            false,
+        )
+        .await
+    }
+
+    /// 测试播报：绕过 enabled / desktop_mode，但严格保留战斗 / PvP / 静音档 / 通道空闲保护。
+    pub(super) async fn speak_announcer_text_test(
+        &self,
+        text: &str,
+        playback_id: &str,
+        expected_revision: u64,
+        cancel_gen: u64,
+        batch_id: Option<u64>,
+    ) -> AnnouncerSpeakOutcome {
+        self.announcer_speak_reserved(
+            text,
+            playback_id,
+            Some(expected_revision),
+            cancel_gen,
+            batch_id,
+            false,
+            None,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn announcer_speak_reserved(
+        &self,
+        text: &str,
+        playback_id: &str,
+        expected_revision: Option<u64>,
+        cancel_gen: u64,
+        batch_id: Option<u64>,
+        local_tts_only: bool,
+        source: Option<(&str, &str)>,
+        is_test: bool,
+    ) -> AnnouncerSpeakOutcome {
+        let valid = |s: &SnapshotStatus| -> bool {
+            let now = crate::pipeline::announcer::now_ms();
+            if is_test {
+                expected_revision.is_none_or(|rev| s.announcer.config.revision == rev)
+                    && crate::pipeline::announcer::test_gate_allows(s, now).is_ok()
+            } else {
+                match expected_revision {
+                    Some(rev) => self.announcer_gate_ok(s, rev),
+                    None => true,
+                }
+            }
+        };
+
+        // 参照 speak_dice：持锁确认空闲后原子 CAS 抢占 speech_generation，绝不用 fetch_add 误抢其它发声者。
+        let speech_gen = {
+            let expected = self.speech_generation.load(Ordering::SeqCst);
+            let s = self.state.read().await;
+            if self.announcer.cancel_gen() != cancel_gen {
+                return AnnouncerSpeakOutcome::Cancelled;
+            }
+            if !self.announcer_channel_idle(&s) {
+                return AnnouncerSpeakOutcome::Busy;
+            }
+            if !valid(&s) {
+                return AnnouncerSpeakOutcome::Cancelled;
+            }
+            if !self.synthetic && crate::pipeline::announcer::input::probe().locked {
+                return AnnouncerSpeakOutcome::Cancelled;
+            }
+            let next = expected.wrapping_add(1);
+            if self
+                .speech_generation
+                .compare_exchange(expected, next, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return AnnouncerSpeakOutcome::Busy;
+            }
+            self.announcer_speech_generation.store(next, Ordering::Release);
+            next
+        };
+
+        // 合成前重读同步权威配置：核验代次、batch_id、来源与云 TTS 权限未被下调，下调则立即中止绝不外呼。
+        let Some(effective_local_tts_only) = self.announcer_pre_tts_policy(
+            expected_revision,
+            cancel_gen,
+            batch_id,
+            source,
+            local_tts_only,
+            is_test,
+        ) else {
+            let _ = self.announcer_speech_generation.compare_exchange(
+                speech_gen,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return AnnouncerSpeakOutcome::Cancelled;
+        };
+
+        // 合成/离线运行时没有真实音频设备：门禁与合成前权威复核通过即视为已播（测试夹具用）。
+        if self.synthetic {
+            let _ = self.announcer_speech_generation.compare_exchange(
+                speech_gen,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return AnnouncerSpeakOutcome::Played;
+        }
+        if !self.activate_announcer_speaking(speech_gen, cancel_gen).await {
+            let _ = self.announcer_speech_generation.compare_exchange(
+                speech_gen,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            self.finish_speaking_if_current(speech_gen).await;
+            return AnnouncerSpeakOutcome::Busy;
+        }
+
+        // 异步激活后、真正发起 TTS 合成前再次重读权威配置，封死激活期间的权限下调窗口。
+        let Some(effective_local_tts_only) = self.announcer_pre_tts_policy(
+            expected_revision,
+            cancel_gen,
+            batch_id,
+            source,
+            effective_local_tts_only,
+            is_test,
+        ) else {
+            self.announcer_playback_finished(playback_id);
+            self.finish_speaking_if_current(speech_gen).await;
+            return AnnouncerSpeakOutcome::Cancelled;
+        };
+
+        let request = self
+            .build_announcer_tts_request(text, effective_local_tts_only)
+            .await;
+        // P0-4：把最终权威权限/代次/batch_id 校验下沉到 spawn_blocking 闭包内、实际发起外呼的前一刻，
+        // 若排队期间发生撤权或云 TTS 权限下调，立即返回 None 取消、零云端外呼。
+        let announcer_ctrl = Arc::clone(&self.announcer);
+        let speech_gen_atomic = Arc::clone(&self.speech_generation);
+        let owned_source = source.map(|(k, id)| (k.to_string(), id.to_string()));
+        let prepared = tokio::task::spawn_blocking(move || {
+            prepare_announcer_tts_guarded(
+                &announcer_ctrl,
+                &speech_gen_atomic,
+                speech_gen,
+                expected_revision,
+                cancel_gen,
+                batch_id,
+                owned_source
+                    .as_ref()
+                    .map(|(k, id)| (k.as_str(), id.as_str())),
+                effective_local_tts_only,
+                is_test,
+                request,
+                prepare_tts_audio,
+            )
+        })
+        .await;
+        let prep = match prepared {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                self.announcer_playback_finished(playback_id);
+                self.finish_speaking_if_current(speech_gen).await;
+                return AnnouncerSpeakOutcome::Cancelled;
+            }
+            Err(_) => {
+                self.announcer_playback_finished(playback_id);
+                self.finish_speaking_if_current(speech_gen).await;
+                return AnnouncerSpeakOutcome::Failed;
+            }
+        };
+
+        // 播放前（第 4 次）复核权限、状态、revision、cancel_gen、锁屏与 speech_generation；
+        // 严禁持 state.read() 锁调用 finish_speaking_if_current（内部会抢 state.write() 造成死锁）。
+        let still_valid = {
+            let s = self.state.read().await;
+            self.speech_generation.load(Ordering::SeqCst) == speech_gen
+                && self.announcer.cancel_gen() == cancel_gen
+                && valid(&s)
+                && self.announcer_channel_safe_while_speaking(&s)
+                && (self.synthetic || !crate::pipeline::announcer::input::probe().locked)
+        };
+        if !still_valid {
+            if !prep.persistent
+                && let Some(ref p) = prep.path
+            {
+                let _ = fs::remove_file(p);
+            }
+            self.announcer_playback_finished(playback_id);
+            self.finish_speaking_if_current(speech_gen).await;
+            return AnnouncerSpeakOutcome::Cancelled;
+        }
+
+        let Some((play_gen, outcome, playback_done_rx)) =
+            self.start_announcer_prepared_audio(prep, speech_gen).await
+        else {
+            self.announcer_playback_finished(playback_id);
+            self.finish_speaking_if_current(speech_gen).await;
+            return AnnouncerSpeakOutcome::Cancelled;
+        };
+        if outcome.playback_started_at.is_none() {
+            let _ = self.announcer_play_gen.compare_exchange(
+                play_gen,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            self.announcer_playback_finished(playback_id);
+            self.finish_speaking_if_current(speech_gen).await;
+            return AnnouncerSpeakOutcome::Failed;
+        }
+        // 起声：推原生电影字幕（同一播放 ID）；按真实音频播放结束/取消回执清字幕，估时仅作上限兜底。
+        self.announcer_playback_started(playback_id, text);
+        let max_wait_ms = (outcome.duration_ms + 300).clamp(900, 30_000);
+        wait_for_playback_done_or_cancel(
+            &self.speech_generation,
+            speech_gen,
+            playback_done_rx,
+            max_wait_ms,
+        )
+        .await;
+        let _ = self.announcer_play_gen.compare_exchange(
+            play_gen,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        self.announcer_playback_finished(playback_id);
+        let still_current = self.speech_generation.load(Ordering::SeqCst) == speech_gen
+            && self.announcer.cancel_gen() == cancel_gen;
+        self.finish_speaking_if_current(speech_gen).await;
+        if still_current {
+            AnnouncerSpeakOutcome::Played
+        } else {
+            AnnouncerSpeakOutcome::Cancelled
+        }
+    }
+
+    async fn start_announcer_prepared_audio(
+        &self,
+        prep: crate::audio::PreparedTtsAudio,
+        speech_gen: u64,
+    ) -> Option<(
+        u64,
+        crate::audio::TtsPlayOutcome,
+        tokio::sync::oneshot::Receiver<()>,
+    )> {
+        let tts = Arc::clone(&self.tts);
+        let cur = tts.playback_generation();
+        if self.speech_generation.load(Ordering::SeqCst) != speech_gen {
+            if let Some(path) = prep.path.filter(|_| !prep.persistent) {
+                let _ = fs::remove_file(path);
+            }
+            return None;
+        }
+        let Some(play_gen) = tts.claim_playback(cur) else {
+            if let Some(path) = prep.path.filter(|_| !prep.persistent) {
+                let _ = fs::remove_file(path);
+            }
+            return None;
+        };
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        self.announcer_play_gen.store(play_gen, Ordering::Release);
+        let outcome = tokio::task::spawn_blocking(move || {
+            tts.play_prepared_audio_with_done(prep, Some(play_gen), Some(done_tx))
+        })
+        .await
+        .unwrap_or_else(|e| crate::audio::TtsPlayOutcome {
+            engine_label: "error".to_string(),
+            voice_used: String::new(),
+            duration_ms: 1200,
+            playback_started_at: None,
+            fallback_reason: Some(e.to_string()),
+        });
+        if self.speech_generation.load(Ordering::SeqCst) == speech_gen {
+            Some((play_gen, outcome, done_rx))
+        } else {
+            let _ = self.announcer_play_gen.compare_exchange(
+                play_gen,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            None
+        }
+    }
+
+    async fn activate_announcer_speaking(&self, speech_gen: u64, cancel_gen: u64) -> bool {
+        if !self.frame_playback_valid().await {
+            return false;
+        }
+        let (duck_enabled, duck_pct) = {
+            let mut guard = self.state.write().await;
+            if self.speech_generation.load(Ordering::SeqCst) != speech_gen
+                || self.announcer.cancel_gen() != cancel_gen
+            {
+                return false;
+            }
+            if !self.announcer_channel_idle(&guard) {
+                return false;
+            }
+            self.tts.set_music_volume(0.20);
+            self.mic_flags.suppress_auto_vad.store(true, Ordering::Relaxed);
+            guard.voice_phase = VoicePhase::Speaking;
+            let _ = self.events_tx.send(CoreEvent::VoicePhaseChanged {
+                phase: VoicePhase::Speaking,
+                mic_level: guard.mic_level,
+            });
+            (
+                guard.audio_config.audio_ducking_enabled,
+                guard.audio_config.ducking_percent,
+            )
+        };
+        if duck_enabled
+            && let Some(pid) = *self.attached_pid.read().await
+        {
+            let _ = self.ducker.lock().await.duck_pid(pid, duck_pct);
+        }
+        self.speech_generation.load(Ordering::SeqCst) == speech_gen
+            && self.announcer.cancel_gen() == cancel_gen
+    }
+
     pub(super) async fn speak_with_ducking(&self, text: &str, persistent_cache: bool) {
         self.speak_with_ducking_and_bgm(text, persistent_cache, None)
             .await;
@@ -1058,6 +1469,55 @@ impl JarvisRuntime {
         // 任何语音播报都算一次「活跃」：闲置闲聊靠它自然拉开两次搭话的间隔。
         *self.last_activity_at.lock().await = Instant::now();
         let speech_gen = self.begin_speaking_with_ducking().await;
+        self.narrate_reserved(text, persistent_cache, bgm, speech_gen).await;
+    }
+
+    // Only cancel the narration reserved for this board. Never interrupt an
+    // unrelated answer or clear a tool approval when editing a die.
+    pub(super) fn stop_dice_voice(&self) {
+        let id = self.dice_speech_generation.swap(0, Ordering::AcqRel);
+        if id == 0 { return; }
+        let next = id.wrapping_add(1);
+        if self.speech_generation.compare_exchange(id, next, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+        self.mic_flags.suppress_auto_vad.store(false, Ordering::Relaxed);
+        self.tts.stop_now();
+        self.tts.set_music_volume(1.0);
+        let rt = self.clone();
+        tokio::spawn(async move { rt.finish_speech_interrupt(next).await; });
+    }
+
+    pub(super) async fn speak_dice(
+        &self, text: &str, report_at: Option<u64>, expected: u64, game_epoch: u64,
+    ) {
+        let id = expected.wrapping_add(1);
+        {
+            let state = self.state.read().await;
+            if self.vault_epoch.load(Ordering::SeqCst) != game_epoch { return; }
+            if let Some(at) = report_at {
+                if state.dice.as_ref().is_none_or(|r| r.at != at || r.spoken != text)
+                    || now_epoch_ms().saturating_sub(at) >= 90_000
+                { return; }
+            }
+            if self.speech_generation.compare_exchange(expected, id, Ordering::SeqCst, Ordering::SeqCst).is_err()
+            { return; }
+            self.dice_speech_generation.store(id, Ordering::Release);
+        }
+        #[cfg(test)]
+        if self.synthetic { return; }
+        if !self.activate_speaking(id).await {
+            let _ = self.dice_speech_generation.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+            return;
+        }
+        *self.last_activity_at.lock().await = Instant::now();
+        self.narrate_reserved(text, false, None, id).await;
+    }
+
+    async fn narrate_reserved(&self, text: &str, persistent_cache: bool,
+        bgm: Option<(std::path::PathBuf, u16)>, speech_gen: u64,
+    ) {
+        if self.speech_generation.load(Ordering::SeqCst) != speech_gen { return; }
         let has_bgm = if let Some((bgm_path, bgm_vol)) = bgm {
             self.tts.start_bgm(bgm_path, bgm_vol);
             true
@@ -1204,5 +1664,325 @@ impl JarvisRuntime {
             }
             runtime.finish_speaking_if_current(speech_gen).await;
         });
+    }
+}
+
+/// 阻塞线程内 TTS 合成前的最终权威策略守卫：在真正发起云端或本地合成的前一刻同步核验代次、
+/// `speech_generation`、`batch_id` 与 `allow_cloud_tts`，失效则立刻返回 `None`，保证零云端外呼。
+#[allow(clippy::too_many_arguments)]
+fn prepare_announcer_tts_guarded<F, T>(
+    announcer: &announcer::Control,
+    speech_generation: &AtomicU64,
+    speech_gen: u64,
+    expected_revision: Option<u64>,
+    cancel_gen: u64,
+    batch_id: Option<u64>,
+    source: Option<(&str, &str)>,
+    initial_local_tts_only: bool,
+    is_test: bool,
+    request: TtsSpeakRequest,
+    prepare_fn: F,
+) -> Option<T>
+where
+    F: FnOnce(&TtsSpeakRequest, u64) -> T,
+{
+    if speech_generation.load(Ordering::SeqCst) != speech_gen {
+        return None;
+    }
+    let effective_local = announcer.check_pre_tts_sync(
+        expected_revision,
+        cancel_gen,
+        batch_id,
+        source,
+        initial_local_tts_only,
+        is_test,
+    )?;
+    if effective_local && !request.provider.eq_ignore_ascii_case("local-sapi") {
+        return None;
+    }
+    Some(prepare_fn(&request, speech_gen))
+}
+
+/// 等待音频真实播放结束/取消回执；`max_wait_ms` 仅作上限兜底，绝不硬等满估时。
+async fn wait_for_playback_done_or_cancel(
+    speech_generation: &AtomicU64,
+    expected_gen: u64,
+    done_rx: tokio::sync::oneshot::Receiver<()>,
+    max_wait_ms: u64,
+) {
+    tokio::select! {
+        _ = done_rx => {}
+        _ = sleep_unless_cancelled(speech_generation, expected_gen, max_wait_ms) => {}
+    }
+}
+
+#[cfg(test)]
+mod dice_delivery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dismiss_only_the_current_board_and_its_own_narration() {
+        let rt = JarvisRuntime::new_synthetic();
+        let r = rt.handle_command(CoreCommand::Dice(dice::Board {
+            mode: "normal".into(), faces: "1153".into(), ..Default::default()
+        })).await.unwrap().dice.unwrap();
+        rt.speech_generation.store(7, Ordering::SeqCst);
+        let snapshot = rt.state.read().await.clone();
+        assert!(rt.dice_input("新开一局", &snapshot, false, 6).await);
+        assert_eq!(rt.state.read().await.dice.as_ref().unwrap().board.faces, "1153");
+        rt.dice_speech_generation.store(7, Ordering::SeqCst);
+        assert!(rt.handle_command(CoreCommand::DismissDice(r.at - 1)).await.unwrap().dice.is_some());
+        assert_eq!(rt.speech_generation.load(Ordering::SeqCst), 7);
+        assert!(rt.handle_command(CoreCommand::DismissDice(r.at)).await.unwrap().dice.is_none());
+        assert_eq!(rt.speech_generation.load(Ordering::SeqCst), 8);
+        rt.speak_dice(&r.spoken, Some(r.at), 8, rt.vault_epoch.load(Ordering::SeqCst)).await;
+        assert_eq!(rt.speech_generation.load(Ordering::SeqCst), 8);
+        rt.dice_speech_generation.store(7, Ordering::SeqCst);
+        rt.stop_dice_voice();
+        assert_eq!(rt.speech_generation.load(Ordering::SeqCst), 8);
+    }
+
+    #[tokio::test]
+    async fn dice_notices_never_replace_a_newer_turn_or_survive_a_switch() {
+        let rt = JarvisRuntime::new_synthetic();
+        let epoch = rt.vault_epoch.load(Ordering::SeqCst);
+        let g = rt.speech_generation.load(Ordering::SeqCst);
+        rt.speak_dice("上一手已过期", None, g, epoch).await;
+        assert_eq!(rt.dice_speech_generation.load(Ordering::SeqCst), g + 1);
+        rt.stop_dice_voice();
+        let current = rt.speech_generation.load(Ordering::SeqCst);
+        assert_eq!(current, g + 2);
+        rt.speak_dice("旧冲突", None, g, epoch).await;
+        rt.vault_epoch.fetch_add(1, Ordering::SeqCst);
+        rt.speak_dice("旧对手", None, current, epoch).await;
+        assert_eq!(rt.speech_generation.load(Ordering::SeqCst), current);
+        assert_eq!(rt.dice_speech_generation.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn announcer_local_tts_only_never_routes_to_cloud_under_custom_bailian_or_fish() {
+        let rt = JarvisRuntime::new_synthetic();
+        {
+            let mut s = rt.state.write().await;
+            s.persona_config.tone = PersonaTone::Custom;
+            s.persona_config.custom_companion = Some(crate::protocol::CustomCompanion {
+                name: "自定义搭档".into(),
+                fish_voice_id: "0123456789abcdef0123456789abcdef".into(),
+                artwork_id: "abcdef0123456789abcdef0123456789".into(),
+            });
+            s.advanced_settings.api.tts_provider = bailian::PROVIDER.into();
+            s.advanced_settings.api.tts_base_url = "https://cloud-tts.invalid".into();
+            s.advanced_settings.api.character_voice_providers.insert(
+                PersonaTone::GentleBuddy.as_id().to_string(),
+                CompanionVoiceProvider::Bailian,
+            );
+            s.advanced_settings.api.character_voice_providers.insert(
+                PersonaTone::TsundereTease.as_id().to_string(),
+                CompanionVoiceProvider::Fish,
+            );
+        }
+
+        // Custom 角色下 local_tts_only=true 绝不被 companion_tts_config 覆盖回 fish-tts。
+        let req_custom = rt.build_announcer_tts_request("微信来了两条新消息。", true).await;
+        assert_eq!(req_custom.provider, "local-sapi");
+        assert!(req_custom.voice.is_empty());
+        assert!(req_custom.base_url.is_empty());
+        assert!(req_custom.model.is_empty());
+        assert!(req_custom.api_key.is_none());
+        assert!(!req_custom.persistent_cache);
+
+        // Bailian / Fish 角色覆盖下 local_tts_only=true 同样纯本地零外呼。
+        for tone in [PersonaTone::GentleBuddy, PersonaTone::TsundereTease] {
+            rt.state.write().await.persona_config.tone = tone;
+            let req = rt.build_announcer_tts_request("微信来了新消息。", true).await;
+            assert_eq!(req.provider, "local-sapi");
+            assert!(req.voice.is_empty());
+            assert!(req.base_url.is_empty());
+            assert!(req.model.is_empty());
+            assert!(req.api_key.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn announcer_speak_respects_busy_guards_and_never_hijacks_speech_generation() {
+        let rt = JarvisRuntime::new_synthetic();
+        {
+            let mut s = rt.state.write().await;
+            s.running = true;
+            s.announcer.config.enabled = true;
+            s.announcer.config.desktop_mode_enabled = true;
+        }
+        let rev = rt.state.read().await.announcer.config.revision;
+        let cancel_gen = rt.announcer.cancel_gen();
+        let initial_gen = rt.speech_generation.load(Ordering::SeqCst);
+
+        // qa_in_flight -> Busy，不推进 speech_generation。
+        rt.qa_in_flight.store(true, Ordering::Release);
+        assert_eq!(
+            rt.speak_announcer_text("hello", "p1", rev, cancel_gen, None, true, ("hook", "codex")).await,
+            AnnouncerSpeakOutcome::Busy
+        );
+        assert_eq!(rt.speech_generation.load(Ordering::SeqCst), initial_gen);
+        rt.qa_in_flight.store(false, Ordering::Release);
+
+        // recording -> Busy。
+        rt.mic_flags.recording.store(true, Ordering::Release);
+        assert_eq!(
+            rt.speak_announcer_text("hello", "p2", rev, cancel_gen, None, true, ("hook", "codex")).await,
+            AnnouncerSpeakOutcome::Busy
+        );
+        rt.mic_flags.recording.store(false, Ordering::Release);
+
+        // ptt_held -> Busy。
+        rt.mic_flags.ptt_held.store(true, Ordering::Release);
+        assert_eq!(
+            rt.speak_announcer_text("hello", "p3", rev, cancel_gen, None, true, ("hook", "codex")).await,
+            AnnouncerSpeakOutcome::Busy
+        );
+        rt.mic_flags.ptt_held.store(false, Ordering::Release);
+
+        // coop_voice_active && auto_protect_coop_voice -> Busy。
+        {
+            let mut s = rt.state.write().await;
+            s.coop_voice_active = true;
+            s.audio_config.auto_protect_coop_voice = true;
+        }
+        assert_eq!(
+            rt.speak_announcer_text("hello", "p4", rev, cancel_gen, None, true, ("hook", "codex")).await,
+            AnnouncerSpeakOutcome::Busy
+        );
+        assert_eq!(rt.speech_generation.load(Ordering::SeqCst), initial_gen);
+
+        // P0-4：合成前重读权威配置，云 TTS 权限下调时必须直接中止绝不外呼。
+        {
+            let mut s = rt.state.write().await;
+            s.coop_voice_active = false;
+        }
+        let mut cfg = rt.announcer_test_config().await;
+        cfg.enabled = true;
+        cfg.desktop_mode_enabled = true;
+        cfg.win_notify_enabled = true;
+        cfg.win_notify_apps[0].allow_cloud_tts = false;
+        rt.announcer_test_set_config(cfg).await;
+        let rev2 = rt.announcer_test_config().await.revision;
+        let cg2 = rt.announcer.cancel_gen();
+        assert_eq!(
+            rt.announcer_pre_tts_policy(Some(rev2), cg2, None, Some(("win_notify", "Weixin")), false, false),
+            None,
+            "云 TTS 权限被下调后合成前复核必须直接拒绝"
+        );
+        assert_eq!(
+            rt.announcer_pre_tts_policy(Some(rev2), cg2, None, Some(("win_notify", "Weixin")), true, false),
+            Some(true),
+            "本地 SAPI 请求仍允许继续"
+        );
+    }
+
+    #[tokio::test]
+    async fn blocking_tts_guard_blocks_cloud_call_after_barrier_revocation() {
+        let rt = JarvisRuntime::new_synthetic();
+        {
+            let mut s = rt.state.write().await;
+            s.running = true;
+        }
+        let mut apps = crate::protocol::AnnouncerConfig::default().win_notify_apps;
+        apps[0].allow_cloud_tts = true;
+        rt.handle_command(CoreCommand::AnnouncerUpdateConfig {
+            expected_revision: 0,
+            patch: serde_json::json!({
+                "enabled": true,
+                "desktop_mode_enabled": true,
+                "win_notify_enabled": true,
+                "win_notify_apps": apps,
+            }),
+        })
+        .await
+        .unwrap();
+
+        let rev = rt.announcer_test_config().await.revision;
+        let cancel_gen = rt.announcer.cancel_gen();
+        let speech_gen = rt.speech_generation.load(Ordering::SeqCst);
+        let batch_id = 42u64;
+        {
+            let cfg = rt.announcer_test_config().await;
+            rt.announcer.sync_policy_snapshot(&cfg, Some(batch_id));
+        }
+
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let cloud_calls = Arc::new(AtomicUsize::new(0));
+
+        let announcer_ctrl = Arc::clone(&rt.announcer);
+        let speech_gen_atomic = Arc::clone(&rt.speech_generation);
+        let entered_bg = Arc::clone(&entered);
+        let release_bg = Arc::clone(&release);
+        let calls_bg = Arc::clone(&cloud_calls);
+
+        let blocking_task = tokio::task::spawn_blocking(move || {
+            // 模拟已排队进入阻塞线程、即将发起云 TTS 外呼的前一刻。
+            entered_bg.wait();
+            release_bg.wait();
+            let cloud_req = TtsSpeakRequest {
+                text: "微信来了新消息。".into(),
+                provider: "fish-tts".into(),
+                voice: "v1".into(),
+                base_url: "https://cloud.invalid".into(),
+                model: "s2.1".into(),
+                api_key: Some("fake-key".into()),
+                tone: PersonaTone::GentleBuddy,
+                persistent_cache: false,
+            };
+            prepare_announcer_tts_guarded(
+                &announcer_ctrl,
+                &speech_gen_atomic,
+                speech_gen,
+                Some(rev),
+                cancel_gen,
+                Some(batch_id),
+                Some(("win_notify", "Weixin")),
+                false,
+                false,
+                cloud_req,
+                move |_req, _g| {
+                    calls_bg.fetch_add(1, Ordering::SeqCst);
+                    "fake-cloud-audio"
+                },
+            )
+        });
+
+        // 等阻塞任务进入排队点，立刻下调 allow_cloud_tts = false。
+        entered.wait();
+        let mut downgraded = rt.announcer_test_config().await.win_notify_apps;
+        downgraded[0].allow_cloud_tts = false;
+        rt.handle_command(CoreCommand::AnnouncerUpdateConfig {
+            expected_revision: rev,
+            patch: serde_json::json!({ "win_notify_apps": downgraded }),
+        })
+        .await
+        .unwrap();
+
+        // 释放屏障，验证阻塞线程在真正发起网络请求前一刻中止且云调用次数严格为 0。
+        release.wait();
+        let res = blocking_task.await.unwrap();
+        assert_eq!(res, None, "云 TTS 撤权后阻塞任务必须返回 None 取消");
+        assert_eq!(cloud_calls.load(Ordering::SeqCst), 0, "假云端传输调用次数必须严格为 0");
+    }
+
+    #[tokio::test]
+    async fn announcer_wait_clears_immediately_on_real_playback_done_signal() {
+        let gen_counter = AtomicU64::new(7);
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let started = Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = tx.send(());
+        });
+        // 即使估时上限高达 10s，收到真实播放结束回执后必须毫秒级唤醒返回。
+        wait_for_playback_done_or_cancel(&gen_counter, 7, rx, 10_000).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "应按真实结束回执及时收尾，实际耗时 {:?}",
+            started.elapsed()
+        );
     }
 }

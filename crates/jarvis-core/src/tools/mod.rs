@@ -1017,6 +1017,10 @@ impl ActionGate {
         }).collect()
     }
     pub(crate) fn state_of(&self, id: &str) -> Option<TaskState> {
+        if self.musicdl_pending.as_ref().is_some_and(|p|p.task_id==id)
+            || self.desktop_plugin_pending.as_ref().is_some_and(|(p,_)|p.task_id==id) {
+            return Some(TaskState::PendingApproval);
+        }
         if self.vault.as_ref().is_some_and(|(p,..)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.shader_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
         if self.mcmod_pending.as_ref().is_some_and(|(p,_,_)| p.task_id == id) { return Some(TaskState::PendingApproval); }
